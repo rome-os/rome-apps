@@ -71,10 +71,20 @@ export function testContext() {
   return { ctx, native };
 }
 export const guardian = {
+  actorKind: "guardian" as const,
   channelContext: {
     channel: "feishu",
     threadId: "private",
     threadType: "private" as const,
     senderBondLevel: "guardian",
+  },
+};
+
+export const webchatGuardian = {
+  actorKind: "guardian" as const,
+  channelContext: {
+    channel: "webchat",
+    threadId: "private",
+    threadType: "private" as const,
   },
 };

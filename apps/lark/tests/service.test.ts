@@ -145,12 +145,14 @@ test("group/non-guardian calls cannot reach CLI, even through app context", asyn
   });
   for (const context of [
     {
+      ...guardian,
       channelContext: {
         ...guardian.channelContext,
         threadType: "group" as const,
       },
     },
     {
+      ...guardian,
       callerAppId: "lark",
       channelContext: { ...guardian.channelContext, senderBondLevel: "other" },
     },

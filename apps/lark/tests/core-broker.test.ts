@@ -144,6 +144,80 @@ test("Core reads use no CLI and persist no document body in the app database", a
   assert.equal(service.repo.activity().length, 0);
   native.close();
 });
+
+const pendingRead = {
+  status: "pending_approval" as const,
+  executionId: "execution-read",
+  approval: {
+    approvalId: "approval-read",
+    actionName: "core:app_connection_read_with_approval",
+    description: "Fixture read approval",
+  },
+};
+
+test("Core read approval keeps the flat and nested approval ID without a write request ID", async () => {
+  const { capability, calls } = gateway();
+  capability.invoke = async (input) => {
+    calls.push(input);
+    return pendingRead;
+  };
+  assert.deepEqual(await readDocument(new CoreBrokerClient(capability), "bot-A", "DocumentA"), {
+    ...pendingRead,
+    connectionId: "bot-A",
+    identity: "bot",
+    approvalId: "approval-read",
+    ok: false,
+    retryAllowed: false,
+    instruction: "Review the approval card in the originating chat, or in Concierge chat for requests submitted from the app UI. Do not resubmit.",
+  });
+  assert.deepEqual(calls, [{
+    connectionId: "bot-A",
+    identity: "app",
+    operation: "feishu.document.read",
+    input: { documentId: "DocumentA" },
+  }]);
+});
+
+test("scope approval is distinct from denied access or a malformed response", async () => {
+  const { capability } = gateway();
+  const broker = new CoreBrokerClient(capability);
+  capability.invoke = async () => pendingRead;
+  assert.deepEqual(await broker.permissions("bot-A"), {
+    ...pendingRead,
+    connectionId: "bot-A",
+    approvalId: "approval-read",
+  });
+  capability.invoke = async () => ({
+    ...pendingRead,
+    approval: { ...pendingRead.approval, approvalId: "" },
+  });
+  assert.deepEqual(await broker.permissions("bot-A"), {
+    connectionId: "bot-A",
+    status: "query_failed",
+    error: "invalid_core_response",
+  });
+  await assert.rejects(readDocument(broker, "bot-A", "DocumentA"), /invalid_core_response/);
+  capability.invoke = async () => {
+    throw { detail: { code: "access_denied", message: "Denied", retryable: false } };
+  };
+  assert.deepEqual(await broker.permissions("bot-A"), {
+    connectionId: "bot-A",
+    status: "unauthorized",
+    error: "access_denied",
+  });
+});
+
+test("Core read rejects outcomes reserved for writes", async () => {
+  const { capability } = gateway();
+  const broker = new CoreBrokerClient(capability);
+  for (const result of [
+    { status: "duplicate", executionId: "execution-read", outcome: "succeeded" },
+    { status: "outcome_unknown", executionId: "execution-read" },
+  ] as const) {
+    capability.invoke = async () => result;
+    await assert.rejects(readDocument(broker, "bot-A", "DocumentA"), /unexpected_core_read_result/);
+  }
+});
 test("denied and failed provider reads never become successful access checks or CLI fallback", async () => {
   const { ctx, native } = testContext();
   const { capability } = gateway();

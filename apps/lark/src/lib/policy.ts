@@ -15,10 +15,20 @@ export class LarkError extends Error {
     super(code);
   }
 }
+type GuardianContext = Omit<CurrentActionContext, "channelContext"> & {
+  channelContext?: Partial<NonNullable<CurrentActionContext["channelContext"]>> & {
+    channelType?: string;
+    isPrivate?: boolean;
+  };
+};
+
 export function assertGuardian(
-  context: CurrentActionContext | undefined,
+  context: GuardianContext | undefined,
   approvedWrite = false,
 ): void {
+  // App API and approval replay roots may lack actor attribution.
+  if (context?.actorKind !== undefined && context.actorKind !== "guardian")
+    throw new LarkError("guardian_context_required");
   const thread = context?.channelContext;
   if (!thread) {
     if (context?.callerAppId === "lark") return;
@@ -30,13 +40,20 @@ export function assertGuardian(
       context.executionId
     )
       return;
-    throw new LarkError("guardian_context_required");
   }
-  if (thread.threadType !== "private")
-    throw new LarkError("private_chat_required");
-  if (thread.senderBondLevel === "guardian") return;
-  if (thread.channel === "webchat" && !thread.senderBondLevel) return;
-  throw new LarkError("guardian_context_required");
+  if (context?.actorKind !== "guardian")
+    throw new LarkError("guardian_context_required");
+  if (thread) {
+    if (
+      thread.isPrivate === false ||
+      (thread.threadType !== undefined
+        ? thread.threadType !== "private"
+        : thread.isPrivate !== true)
+    )
+      throw new LarkError("private_chat_required");
+    if (thread.senderBondLevel !== undefined && thread.senderBondLevel !== "guardian")
+      throw new LarkError("guardian_context_required");
+  }
 }
 export interface Invocation {
   spec: CommandSpec;

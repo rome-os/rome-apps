@@ -55,8 +55,8 @@ export const M = {
     "The request is in progress. Keep the same request ID and wait.",
   ],
   inProgressWriteNote: [
-    "请在 Rome 活动中确认原请求已结束，再发起另一项写入。请保留原请求 ID，避免重复提交。",
-    "Confirm the original request has finished in Rome Activity before starting another write. Keep its request ID and avoid resubmitting it.",
+    "请保留原请求 ID，等待请求结束后再发起另一项写入。如果请求正在等待审批，请在礼宾对话中查看审批卡片。",
+    "Keep the original request ID and wait for the request to finish before starting another write. If it is awaiting approval, review its card in Concierge chat.",
   ],
   duplicate: [
     "此请求已经处理，请查看原执行记录。",
@@ -85,6 +85,10 @@ export const M = {
   accessUnknown: [
     "未能确认访问权限，请检查链接或调用错误",
     "Access could not be confirmed; check the URL or request error",
+  ],
+  accessProbeApprovalRequired: [
+    "此操作每次调用均需审批。为避免审批重放返回文档内容，已跳过检查。准备好读取文档时，请用 docs.fetch 请求审批。",
+    "This operation requires approval for each call. The probe was skipped to keep document content out of the approval replay. Use docs.fetch to request approval when you are ready to read the document.",
   ],
   copyFailed: [
     "复制失败，请手动选择清单复制",
@@ -131,6 +135,12 @@ export const M = {
     "Core-granted Feishu connections",
   ],
   refreshConnections: ["刷新连接状态", "Refresh connections"],
+  refreshStatus: ["刷新状态", "Refresh status"],
+  refreshScopes: ["刷新权限", "Refresh scopes"],
+  recheckScopesAfterApproval: [
+    "审批完成后重新查询",
+    "Re-check after approval",
+  ],
   managedNote: [
     "仅列出 Core 已授权此 App 使用的连接。不读取或复制密钥，实际权限由调用结果确认。",
     "Browse Rome connections. Inspect region, identities and permissions without reading or copying credentials.",
@@ -298,7 +308,8 @@ export const M = {
     "等待 Rome 审批；尚未向飞书执行写入。",
     "Waiting for Rome approval. No write has been sent to Lark.",
   ],
-  review: ["查看 Rome 审批", "Review in Rome"],
+  waitingForApproval: ["等待审批", "Waiting for approval"],
+  reviewInConcierge: ["前往礼宾对话审批", "Review in Concierge chat"],
   uncertain: [
     "执行结果不确定。请先到飞书检查目标，不要直接重试。",
     "The outcome is uncertain. Inspect the target in Lark before retrying.",

@@ -6,6 +6,3 @@ dist/
 20[0-9][0-9]/[0-9][0-9]/
 .verification/
 .test-dist/
-
-.build/
-vendor/lark-cli-sidecar-*

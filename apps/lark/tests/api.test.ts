@@ -6,6 +6,7 @@ import {
 } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api/index.js";
 import { createAction as createPreview } from "../src/actions/preview/index.js";
+import { createAction as createRead } from "../src/actions/read/index.js";
 import { LarkService } from "../src/lib/service.js";
 import { guardian, testContext } from "./helpers.js";
 function request(
@@ -88,25 +89,33 @@ test("write API dispatches the approved action, never directly to CLI", async ()
     native.prepare("select count(*) as n from lark__invocations").get()?.n,
     0,
   );
-  const legacyIds: string[] = [];
-  for (const connectionId of [undefined, "local-cli"]) {
-    const legacy = await api.handle(
+  native.close();
+});
+test.each(["local-cli", undefined])("local writes require an explicit request ID (connection %s)", async (connectionId) => {
+  const { ctx, native } = testContext();
+  const runAction = vi.fn(ctx.runAction);
+  ctx.runAction = runAction;
+  try {
+    const response = await createApiHandler(ctx).handle(
       request("invoke", {
         method: "POST",
         body: new TextEncoder().encode(
-          JSON.stringify({ ...value, connectionId, requestId: undefined }),
+          JSON.stringify({
+            connectionId,
+            command: "docs.create",
+            identity: "user",
+            parameters: { title: "Fixture", content: "Fixture only" },
+            connectionRevision: 0,
+          }),
         ),
       }),
     );
-    assert.equal(legacy.status, 202);
-    const { requestId } = await legacy.json();
-    assert.match(requestId, /^[a-f0-9]{64}$/);
-    legacyIds.push(requestId);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_parameters" });
+    expect(runAction).not.toHaveBeenCalled();
+  } finally {
+    native.close();
   }
-  assert.equal(captured[1]?.name, "lark:write");
-  assert.equal(captured[2]?.name, "lark:write");
-  assert.equal(legacyIds[0], legacyIds[1]);
-  native.close();
 });
 test("API input validation rejects invalid jobs, raw operations and nonboolean preferences", async () => {
   const { ctx, native } = testContext();
@@ -213,6 +222,74 @@ test("unavailable Core-selected write is rejected before the API can request app
   assert.match((await response.json()).error, /^core_gateway_unavailable$/);
   assert.equal(calls, 0);
   native.close();
+});
+
+test("HTTP Core reads configured for approval return a 202 receipt without a request ID", async () => {
+  const { ctx, native } = testContext();
+  const approval = {
+    approvalId: "approval-read",
+    actionName: "core:app_connection_read_with_approval",
+    description: "Fixture read approval",
+  };
+  const invoke = vi.fn(async () => ({
+    status: "pending_approval" as const,
+    executionId: "execution-read",
+    approval,
+  }));
+  ctx.connections = {
+    describe: async () => ({
+      connection: { connectionId: "bot-A", connectionKind: "feishu", label: "A" },
+      identity: { name: "app" },
+      act: { state: "available" },
+    }),
+    operations: async () => ({
+      operations: [{
+        name: "feishu.document.read",
+        sideEffects: "read",
+        approval: "required",
+        access: "granted",
+      }],
+    }),
+    invoke,
+  } as unknown as typeof ctx.connections;
+  const action = createRead({ name: "read" } as never, { appContext: ctx });
+  ctx.runAction = (async (name: string, params: Record<string, unknown>) => {
+    expect(name).toBe("lark:read");
+    return action.execute(params);
+  }) as typeof ctx.runAction;
+  setCurrentActionContextResolver(() => ({ callerAppId: "lark" }));
+  try {
+    const response = await createApiHandler(ctx).handle(
+      request("invoke", {
+        method: "POST",
+        body: new TextEncoder().encode(JSON.stringify({
+          connectionId: "bot-A",
+          command: "docs.fetch",
+          identity: "bot",
+          parameters: { doc: "DocumentA" },
+        })),
+      }),
+    );
+    expect(response.status).toBe(202);
+    const receipt = await response.json();
+    expect(receipt).toMatchObject({
+      status: "pending_approval",
+      approvalId: approval.approvalId,
+      approval,
+      executionId: "execution-read",
+      data: { status: "pending_approval", retryAllowed: false },
+    });
+    expect(receipt).not.toHaveProperty("requestId");
+    expect(invoke.mock.calls).toEqual([[{
+      connectionId: "bot-A",
+      identity: "app",
+      operation: "feishu.document.read",
+      input: { documentId: "DocumentA" },
+    }]]);
+  } finally {
+    setCurrentActionContextResolver(null);
+    native.close();
+  }
 });
 
 test("guardian HTTP Core writes require caller IDs and preserve pending and duplicate receipts", async () => {

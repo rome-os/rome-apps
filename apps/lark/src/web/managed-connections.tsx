@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ConnectionInspector } from "./connection-inspector.js";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Button } from "@rome-os/ui/button";
@@ -8,10 +8,11 @@ import { Spinner } from "@rome-os/ui/spinner";
 import { navigateRome } from "@rome-os/app-web-sdk";
 import {
   projectGrantedConnections,
+  shouldLoadMoreConnections,
 } from "../shared/managed-connections.js";
 import { useI18n, type MessageKey } from "./i18n.js";
 
-export function useManagedConnections() {
+export function useManagedConnections(fillEmptySelector = false) {
   const query = useInfiniteQuery({
     queryKey: ["managed-connections"],
     initialPageParam: undefined as string | undefined,
@@ -35,7 +36,20 @@ export function useManagedConnections() {
     },
     getNextPageParam: (last) => last.nextCursor,
   });
-  return { ...query, data: query.data?.pages.flatMap((page) => page.items) };
+  const data = query.data?.pages.flatMap((page) => page.items);
+  const loadedPages = query.data?.pages.length ?? 0;
+  const { fetchNextPage } = query;
+  const loadMore = fillEmptySelector && shouldLoadMoreConnections({
+    connectionCount: data?.length,
+    pageCount: loadedPages,
+    hasNextPage: query.hasNextPage,
+    isFetching: query.isFetching,
+    isError: query.isError,
+  });
+  useEffect(() => {
+    if (loadMore) void fetchNextPage({ cancelRefetch: false });
+  }, [loadMore, fetchNextPage, loadedPages]);
+  return { ...query, data };
 }
 
 export function ManagedConnections() {

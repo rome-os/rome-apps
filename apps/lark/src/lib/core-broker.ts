@@ -1,4 +1,4 @@
-import { type AppConnectionsCapability, z } from "@rome-os/app-runtime";
+import { type AppConnectionInvokeResult, type AppConnectionsCapability, z } from "@rome-os/app-runtime";
 import { SCOPE_OPERATION } from "../shared/catalog.js";
 import type { CoreConnection } from "../shared/core-access.js";
 import { LarkError, type Invocation } from "./policy.js";
@@ -16,8 +16,22 @@ const scopeData = z.object({
   ),
   checkedAt: z.string(),
 });
+type PendingApproval = Extract<AppConnectionInvokeResult, { status: "pending_approval" }>;
+
+function pendingApproval(result: PendingApproval) {
+  if (typeof result.approval?.approvalId !== "string" || !result.approval.approvalId)
+    throw new LarkError("invalid_core_response");
+  return {
+    status: result.status,
+    executionId: result.executionId,
+    approvalId: result.approval.approvalId,
+    approval: result.approval,
+  };
+}
+
 export type ScopeSnapshot =
   | ({ connectionId: string; status: "checked" } & z.infer<typeof scopeData>)
+  | ({ connectionId: string } & ReturnType<typeof pendingApproval>)
   | {
       connectionId: string;
       status: "unauthorized" | "query_failed";
@@ -202,33 +216,26 @@ export class CoreBrokerClient {
           executionId,
           data: coreOutput(call, input, result.data),
         };
-      if (!requestId) throw new LarkError("unexpected_core_read_result");
-      const common = {
-        ...base,
-        status: result.status,
-        executionId,
-        retryAllowed: false,
-      };
+      if (result.status === "pending_approval")
+        return {
+          ...base,
+          ...pendingApproval(result),
+          ok: false,
+          retryAllowed: false,
+          instruction:
+            "Review the approval card in the originating chat, or in Concierge chat for requests submitted from the app UI. Do not resubmit.",
+        };
+      if (call.spec.risk === "read")
+        throw new LarkError("unexpected_core_read_result");
       switch (result.status) {
-        case "pending_approval":
-          if (
-            typeof result.approval?.approvalId !== "string" ||
-            !result.approval.approvalId
-          )
-            throw new LarkError("invalid_core_response");
-          return {
-            ...common,
-            ok: false,
-            approvalId: result.approval.approvalId,
-            approval: result.approval,
-            instruction:
-              "Review the pending request in Rome Activity. Do not resubmit.",
-          };
         case "duplicate":
           if (result.outcome !== "succeeded" && result.outcome !== "failed")
             throw new LarkError("invalid_core_response");
           return {
-            ...common,
+            ...base,
+            status: result.status,
+            executionId,
+            retryAllowed: false,
             ok: result.outcome === "succeeded",
             outcome: result.outcome,
             error: result.errorCode,
@@ -241,7 +248,7 @@ export class CoreBrokerClient {
           throw new LarkError("invalid_core_response");
       }
     } catch (error) {
-      if (!requestId || !(error instanceof LarkError)) throw error;
+      if (call.spec.risk === "read" || !(error instanceof LarkError)) throw error;
       if (error.code === "request_in_progress")
         return {
           ...base,
@@ -275,6 +282,8 @@ export class CoreBrokerClient {
   async permissions(connectionId: string): Promise<ScopeSnapshot> {
     try {
       const result = await this.invoke(connectionId, SCOPE_OPERATION, {});
+      if (result.status === "pending_approval")
+        return { connectionId, ...pendingApproval(result) };
       if (result.status !== "ok")
         throw new LarkError("unexpected_core_read_result");
       const parsed = scopeData.safeParse(result.data);

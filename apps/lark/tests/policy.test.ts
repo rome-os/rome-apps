@@ -7,18 +7,31 @@ import {
 } from "../src/lib/policy.js";
 import { COMMANDS, commandSchema } from "../src/shared/catalog.js";
 import { verificationLink } from "../src/lib/setup.js";
-import { guardian } from "./helpers.js";
+import { guardian, webchatGuardian } from "./helpers.js";
 test("guardian identity is runtime-bound and fails closed", () => {
   assert.doesNotThrow(() => assertGuardian(guardian));
-  assert.doesNotThrow(() =>
-    assertGuardian({
-      channelContext: {
-        channel: "webchat",
-        threadId: "x",
-        threadType: "private",
-      },
-    }),
-  );
+  assert.doesNotThrow(() => assertGuardian(webchatGuardian));
+  const webchat = { channelType: "webchat", isPrivate: true };
+  assert.doesNotThrow(() => assertGuardian({ ...guardian, channelContext: webchat }));
+  for (const context of [
+    {
+      actorKind: "visitor" as const,
+      callerAppId: "lark",
+      channelContext: { ...webchat, senderBondLevel: "guardian" },
+    },
+    { channelContext: webchat },
+    { callerAppId: "lark", channelContext: webchat },
+    {
+      ...guardian,
+      channelContext: { channelType: "feishu", isPrivate: true, senderBondLevel: "acquaintance" },
+    },
+    { actorKind: "visitor" as const, callerAppId: "lark" },
+  ])
+    assert.throws(() => assertGuardian(context), /guardian_context_required/);
+  assert.throws(() => assertGuardian({
+    ...guardian,
+    channelContext: { ...webchatGuardian.channelContext, isPrivate: false },
+  }), /private_chat_required/);
   assert.doesNotThrow(() => assertGuardian({ callerAppId: "lark" }));
   for (const context of [
     undefined,
@@ -26,6 +39,7 @@ test("guardian identity is runtime-bound and fails closed", () => {
     { callerAppId: "other" },
     { channelContext: { channel: "feishu", threadId: "x" } },
     {
+      ...guardian,
       channelContext: {
         channel: "feishu",
         threadId: "x",
@@ -33,16 +47,20 @@ test("guardian identity is runtime-bound and fails closed", () => {
       },
     },
     {
+      ...guardian,
       channelContext: {
         ...guardian.channelContext,
         threadType: "group" as const,
+        isPrivate: true,
       },
     },
     {
+      ...guardian,
       callerAppId: "lark",
       channelContext: {
         channel: "webchat",
         threadId: "x",
+        threadType: "private" as const,
         senderBondLevel: "other",
       },
     },
@@ -205,6 +223,7 @@ test("approval replay can regain only the explicitly approved write authority", 
   const replay = { actionName: "lark:approve_local_write", executionId: "fixture-execution" };
   assert.throws(() => assertGuardian(replay));
   assert.doesNotThrow(() => assertGuardian(replay, true));
+  assert.throws(() => assertGuardian({ ...replay, actorKind: "visitor" }, true));
   assert.throws(() =>
     assertGuardian(
       { actionName: "lark:read", executionId: "fixture-execution" },
@@ -227,6 +246,7 @@ test("known guardian without a confirmed private thread is denied", () => {
   assert.throws(
     () =>
       assertGuardian({
+        ...guardian,
         channelContext: {
           channel: "feishu",
           threadId: "unknown-thread",

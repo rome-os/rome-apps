@@ -6,6 +6,7 @@ import {
   type WriteIntentStore,
 } from "./write-result.js";
 import { emptyReadSubmission, readSubmission } from "./read-submission.js";
+import { ReadApprovalNotice } from "./read-approval.js";
 import "./styles.css";
 import {
   useEffect,
@@ -83,7 +84,7 @@ import {
 import { LOCAL_CONNECTION_ID } from "../shared/managed-connections.js";
 const client = new QueryClient({
   defaultOptions: {
-    queries: { refetchInterval: 15000, refetchOnWindowFocus: true, retry: 1 },
+    queries: { retry: 1 },
     mutations: { retry: false },
   },
 });
@@ -142,7 +143,10 @@ function Shell({ writeIntents }: { writeIntents: WriteIntentStore }) {
   const status = useQuery({
     queryKey: ["status"],
     queryFn: () => api<Status>("status"),
-    refetchInterval: 5000,
+    refetchInterval: ({ state }) =>
+      state.data?.job?.state === "running" ? 5000 : false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   return (
     <Page className="min-h-full bg-[var(--app-canvas)]">
@@ -150,7 +154,17 @@ function Shell({ writeIntents }: { writeIntents: WriteIntentStore }) {
         <PageHeading>
           <PageTitle>Lark</PageTitle>
         </PageHeading>
-        <Badge variant="outline">CLI 1.0.98</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline">CLI 1.0.98</Badge>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={status.isFetching}
+            onClick={() => void status.refetch()}
+          >
+            {t("refreshStatus")}
+          </Button>
+        </div>
       </PageHeader>
       <PageNav aria-label="Lark">
         {(["connection", "commands", "activity"] as const).map((item) => (
@@ -617,7 +631,7 @@ function CommandDetail({
 }) {
   const { t, pair, error: formatError } = useI18n();
   const query = useQueryClient();
-  const managed = useManagedConnections();
+  const managed = useManagedConnections(true);
   const [connectionId, setConnectionId] = useState(
     () => writeIntents.connectionFor(localSpec.id) ?? LOCAL_CONNECTION_ID,
   );
@@ -652,6 +666,7 @@ function CommandDetail({
     approvalId,
     executionId,
   } = writeResult(intent?.receipt ?? null);
+  const readApproval = read.result?.status === "pending_approval" ? read.result : null;
   const receiptLocked = waiting || unknown || inProgress || duplicate;
   const coreIssue = managedMode
     ? coreAccessIssue(spec, identity, core.data)
@@ -726,10 +741,10 @@ function CommandDetail({
   const [inputError, setInputError] = useState<Error | null>(null);
   function submit(preview: boolean) {
     const write = !preview && spec.risk === "write";
-    if (busy || (preview ? coreUnavailable : disabled)) return;
+    if (busy || (preview ? coreUnavailable : disabled || !!readApproval)) return;
     if (write && writeIntents.get(connectionId, spec.id)) return;
     if (!submission.begin(preview, false)) return;
-    if (spec.risk === "read") updateRead({ type: "start" });
+    if (spec.risk === "read" && !readApproval) updateRead({ type: "start" });
     setInputError(null);
     setValidation(null);
     execute.reset();
@@ -802,6 +817,29 @@ function CommandDetail({
           </SelectContent>
         </Select>
       </Label>
+      <div className="flex flex-wrap gap-2">
+        {managed.hasNextPage ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={managed.isFetching}
+            onClick={() => void managed.fetchNextPage()}
+          >
+            {t("moreConnections")}
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={managed.isFetching || (managedMode && core.isFetching)}
+          onClick={() => {
+            void managed.refetch();
+            if (managedMode) void core.refetch();
+          }}
+        >
+          {t("refreshConnections")}
+        </Button>
+      </div>
       {connectionId !== LOCAL_CONNECTION_ID ? (
         <p className="text-sm text-muted-foreground">{t("phaseOneScope")}</p>
       ) : null}
@@ -890,7 +928,7 @@ function CommandDetail({
           {t("validate")}
         </Button>
         <Button
-          disabled={disabled || busy || !!intent}
+          disabled={disabled || busy || !!intent || !!readApproval}
           onClick={() => submit(false)}
         >
           {busy ? <Spinner /> : null}
@@ -919,11 +957,14 @@ function CommandDetail({
         <Alert>
           <AlertTitle>{t("pending")}</AlertTitle>
           <AlertDescription>
-            <a href="/activity" className="underline">
-              {t("review")}
+            <a href="/message" className="underline">
+              {t("reviewInConcierge")}
             </a>
           </AlertDescription>
         </Alert>
+      ) : null}
+      {readApproval ? (
+        <ReadApprovalNotice approvalId={String(readApproval.approvalId)} />
       ) : null}
       {unknown ? (
         <Alert variant="warning">
@@ -957,7 +998,7 @@ function CommandDetail({
           )}
         </dl>
       ) : null}
-      {result && !coreUnavailable ? (
+      {result && !coreUnavailable && !readApproval ? (
         <div className="min-w-0">
           <h3 className="mb-2 text-sm font-medium">{t("result")}</h3>
           <pre className="max-h-96 overflow-auto rounded-md border border-border bg-muted/30 p-3 text-xs leading-relaxed">

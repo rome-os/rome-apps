@@ -7,6 +7,7 @@ import { api } from "./api.js";
 import { SCOPE_OPERATION } from "../shared/catalog.js";
 import type { ScopeSnapshot, CoreConnection } from "../lib/core-broker.js";
 import { useI18n } from "./i18n.js";
+import { ReadApprovalNotice } from "./read-approval.js";
 export function useCoreConnection(connectionId: string) {
   return useQuery({
     queryKey: ["core-connection", connectionId],
@@ -14,7 +15,6 @@ export function useCoreConnection(connectionId: string) {
       api<CoreConnection>(`connections/${encodeURIComponent(connectionId)}`),
     enabled: connectionId !== "local-cli",
     retry: false,
-    refetchInterval: 10000,
   });
 }
 export function ConnectionInspector({
@@ -36,7 +36,9 @@ export function ConnectionInspector({
       ),
     enabled: !!canUse(SCOPE_OPERATION),
     retry: false,
-    refetchInterval: 30000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: ({ state }) => state.data?.status === "pending_approval" ? Infinity : 0,
   });
   const [doc, setDoc] = useState("");
   const access = useMutation({
@@ -44,7 +46,9 @@ export function ConnectionInspector({
       api<{
         status: string;
         error?: string;
-        data?: { access: string; error?: string };
+        data?:
+          | { access: "pending_approval"; approvalId: string }
+          | { access: "confirmed" | "denied" | "unknown"; status?: "approval_required"; error?: string };
       }>("check-access", {
         method: "POST",
         body: JSON.stringify({ connectionId, identity: "bot", doc }),
@@ -77,6 +81,8 @@ export function ConnectionInspector({
             </ul>
             {!scopes.data.scopes.length && <p>{t("emptyScopes")}</p>}
           </div>
+        ) : scopes.data?.status === "pending_approval" ? (
+          <ReadApprovalNotice approvalId={scopes.data.approvalId} />
         ) : scopes.data ? (
           <p role="alert">
             {t(
@@ -95,6 +101,20 @@ export function ConnectionInspector({
         <p>
           {t("coreGrant")} <code>{SCOPE_OPERATION}</code>
         </p>
+      ) : null}
+      {canUse(SCOPE_OPERATION) ? (
+        <Button
+          variant="outline"
+          className="self-start"
+          disabled={scopes.isFetching}
+          onClick={() => void scopes.refetch({ cancelRefetch: false })}
+        >
+          {t(
+            scopes.data?.status === "pending_approval"
+              ? "recheckScopesAfterApproval"
+              : "refreshScopes",
+          )}
+        </Button>
       ) : null}
       <Button
         variant="outline"
@@ -121,7 +141,8 @@ export function ConnectionInspector({
           !canUse("feishu.document.read") ||
           !!core.error ||
           core.isFetching ||
-          access.isPending
+          access.isPending ||
+          access.data?.data?.access === "pending_approval"
         }
         onClick={() => access.mutate()}
       >
@@ -129,13 +150,19 @@ export function ConnectionInspector({
       </Button>
       {access.error ? <p role="alert">{error(access.error.message)}</p> : null}
       {access.data && canUse("feishu.document.read") ? (
-        <p role="status">
-          {access.data.status === "error"
-            ? error(access.data.error ?? "unknown")
-            : access.data.data?.access === "confirmed"
-              ? t("accessConfirmed")
-              : error(access.data.data?.error ?? t("accessUnknown"))}
-        </p>
+        access.data.data?.access === "pending_approval" ? (
+          <ReadApprovalNotice approvalId={access.data.data.approvalId} />
+        ) : (
+          <p role="status">
+            {access.data.status === "error"
+              ? error(access.data.error ?? "unknown")
+              : access.data.data?.access === "confirmed"
+                ? t("accessConfirmed")
+                : access.data.data?.status === "approval_required"
+                  ? t("accessProbeApprovalRequired")
+                  : error(access.data.data?.error ?? t("accessUnknown"))}
+          </p>
+        )
       ) : null}
     </div>
   );

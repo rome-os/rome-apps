@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { useEffect } from "react";
+import { InfiniteQueryObserver, QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { useManagedConnections } from "../src/web/managed-connections.js";
 import { formatError } from "../src/web/i18n.js";
 import {
   createSubmissionGate,
@@ -13,7 +16,19 @@ import {
 } from "../src/shared/core-access.js";
 import { findCommand } from "../src/shared/catalog.js";
 import { commandDetails } from "../src/lib/command-details.js";
-import { projectGrantedConnections } from "../src/shared/managed-connections.js";
+import {
+  projectGrantedConnections,
+  shouldLoadMoreConnections,
+} from "../src/shared/managed-connections.js";
+
+vi.mock("react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react")>(),
+  useEffect: vi.fn(),
+}));
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tanstack/react-query")>(),
+  useInfiniteQuery: vi.fn(),
+}));
 
 const granted = {
   act: { state: "available" },
@@ -137,6 +152,22 @@ it("clears the prior read result during a rerun and shows only the localized fai
   expect(rejected.result).toBeNull();
   expect(formatError(rejected.error!.message, 0)).toContain("应用权限");
   expect(readSubmission(previous, { type: "revoke" })).toEqual(pending);
+});
+
+it("keeps the read approval receipt without a previous document or an error", () => {
+  const previous = readSubmission(emptyReadSubmission, {
+    type: "success",
+    result: { status: "ok", data: "previous document" },
+  });
+  const approval = {
+    status: "pending_approval",
+    approvalId: "approval-A",
+    executionId: "execution-A",
+  };
+  expect(readSubmission(previous, { type: "success", result: approval })).toEqual({
+    result: approval,
+    error: null,
+  });
 });
 
 it("gates exact operations, selected identity, missing descriptors and revoked Act state", () => {
@@ -286,4 +317,80 @@ it("rejects a reserved local-cli identity from the Core directory", () => {
       ],
     }),
   ).toThrow();
+});
+
+it("auto-pages past filtered connection pages until a Feishu connection is found", () => {
+  const other = projectGrantedConnections({
+    connections: [{ connectionKind: "other", identity: "app", connectionId: "other-A" }],
+  });
+  const feishu = projectGrantedConnections({
+    connections: [{ connectionKind: "feishu", identity: "app", connectionId: "bot-A" }],
+  });
+  const state = {
+    connectionCount: other.length,
+    pageCount: 1,
+    hasNextPage: true,
+    isFetching: false,
+    isError: false,
+  };
+  expect(shouldLoadMoreConnections(state)).toBe(true);
+  expect(shouldLoadMoreConnections({ ...state, pageCount: 4 })).toBe(true);
+  for (const stop of [
+    { connectionCount: feishu.length },
+    { connectionCount: undefined },
+    { pageCount: 5 },
+    { hasNextPage: false },
+    { isFetching: true },
+    { isError: true },
+  ]) {
+    expect(shouldLoadMoreConnections({ ...state, ...stop })).toBe(false);
+  }
+});
+
+it.each([
+  { feishuPage: 3, lastPage: 8, expected: [1, 2, 3] },
+  { feishuPage: 8, lastPage: 8, expected: [1, 2, 3, 4, 5] },
+  { feishuPage: 8, lastPage: 2, expected: [1, 2] },
+])("auto-pages from settled renders through $expected", async ({ feishuPage, lastPage, expected }) => {
+  const client = new QueryClient();
+  const visited: number[] = [];
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: ["managed-connections"],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      visited.push(pageParam);
+      return { items: projectGrantedConnections({
+        connections: [{
+          connectionKind: pageParam === feishuPage ? "feishu" : "other",
+          identity: "app",
+          connectionId: `bot-${pageParam}`,
+        }],
+      }) };
+    },
+    getNextPageParam: (_last, pages) => pages.length < lastPage ? pages.length + 1 : undefined,
+  });
+  const fetchNextPage = vi.fn(observer.fetchNextPage);
+  vi.mocked(useInfiniteQuery).mockImplementation(() => ({
+    ...observer.getCurrentResult(),
+    fetchNextPage,
+  }) as ReturnType<typeof useInfiniteQuery>);
+  let previous: readonly unknown[] = [];
+  vi.mocked(useEffect).mockImplementation((effect, deps) => {
+    // Each render observes a settled page, so isFetching never toggles.
+    if (deps?.some((dep, index) => !Object.is(dep, previous[index]))) effect();
+    previous = deps ?? [];
+  });
+  try {
+    await observer.refetch();
+    for (let render = 0; render < expected.length; render++) {
+      useManagedConnections(true);
+      await fetchNextPage.mock.results.at(-1)?.value;
+    }
+    expect(visited).toEqual(expected);
+    expect(fetchNextPage).toHaveBeenCalledTimes(expected.length - 1);
+  } finally {
+    vi.mocked(useEffect).mockReset();
+    vi.mocked(useInfiniteQuery).mockReset();
+    client.clear();
+  }
 });

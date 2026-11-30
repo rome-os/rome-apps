@@ -1,5 +1,4 @@
 import { commandDetails } from "../lib/command-details.js";
-import { createHash } from "node:crypto";
 import type {
   RomeAppApiHandler,
   RomeAppApiRequest,
@@ -152,28 +151,6 @@ class LarkApi implements RomeAppApiHandler {
       if (method === "POST" && route === "invoke") {
         const value = body(request);
         const spec = findCommand(String(value.command));
-        if (
-          spec.risk === "write" &&
-          value.requestId === undefined &&
-          (value.connectionId === undefined ||
-            value.connectionId === LOCAL_CONNECTION_ID)
-        ) {
-          // Preserve the legacy reservation for independent CLI submissions.
-          const params = Object.entries(value.parameters ?? {}).sort(
-            ([a], [b]) => a.localeCompare(b),
-          );
-          value.requestId = createHash("sha256")
-            .update(
-              JSON.stringify([
-                LOCAL_CONNECTION_ID,
-                value.identity,
-                spec.id,
-                value.connectionRevision,
-                params,
-              ]),
-            )
-            .digest("hex");
-        }
         const parsed = (
           spec.risk === "write" ? writeSchema : invocationSchema
         ).safeParse(value);
@@ -209,23 +186,24 @@ class LarkApi implements RomeAppApiHandler {
             },
             { status: 202 },
           );
-        if (name === "lark:core_write" && result.status === "ok") {
-          const write = result.data as Awaited<
+        if (isCore && result.status === "ok") {
+          const receipt = result.data as Awaited<
             ReturnType<CoreBrokerClient["execute"]>
           >;
-          return Response.json(
-            {
-              ...result,
-              status: write.status ?? "ok",
-              requestId: write.requestId,
-              ...("executionId" in write && { executionId: write.executionId }),
-              ...("approval" in write && {
-                approvalId: write.approvalId,
-                approval: write.approval,
-              }),
-            },
-            { status: write.status === "pending_approval" ? 202 : 200 },
-          );
+          if (name === "lark:core_write" || receipt.status === "pending_approval")
+            return Response.json(
+              {
+                ...result,
+                status: receipt.status ?? "ok",
+                requestId: receipt.requestId,
+                ...("executionId" in receipt && { executionId: receipt.executionId }),
+                ...("approval" in receipt && {
+                  approvalId: receipt.approvalId,
+                  approval: receipt.approval,
+                }),
+              },
+              { status: receipt.status === "pending_approval" ? 202 : 200 },
+            );
         }
         return Response.json(
           spec.risk === "write" ? { ...result, requestId } : result,

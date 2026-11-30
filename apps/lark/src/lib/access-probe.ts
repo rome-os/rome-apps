@@ -12,9 +12,12 @@ export async function checkDocumentAccess(
       command: "docs.fetch",
       parameters: { doc: input.doc, scope: "full" },
     },
-    "read",
+    "check_access",
   );
+  if ("approval" in result)
+    return { ...result, access: "pending_approval" as const };
   const error = "error" in result ? result.error : undefined;
+  const skipped = "operation" in result && result.status === "approval_required";
   return {
     connectionId: input.connectionId,
     identity: input.identity,
@@ -29,6 +32,12 @@ export async function checkDocumentAccess(
         ? "denied"
         : "unknown",
     error,
+    ...(skipped && {
+      status: result.status,
+      operation: result.operation,
+      instruction:
+        "This operation requires approval for each call. The probe was skipped to keep document content out of the approval replay. Use docs.fetch when you are ready to request approval to read the document.",
+    }),
     // Content is deliberately discarded. This proves effective read access to
     // one document, not a global ACL inventory or write permission.
   };

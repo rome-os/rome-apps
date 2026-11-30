@@ -106,10 +106,10 @@ export class LarkService {
       requestId?: string;
       connectionRevision?: number;
     },
-    action: "read" | "write" | "core_write",
+    action: "read" | "write" | "core_write" | "check_access",
     context: CurrentActionContext | undefined = getCurrentActionContext(),
   ) {
-    const risk = action === "read" ? "read" : "write";
+    const risk = action === "write" || action === "core_write" ? "write" : "read";
     assertGuardian(context, risk === "write");
 
     const isLocal =
@@ -142,6 +142,14 @@ export class LarkService {
     const brokerInput = isLocal ? undefined : coreInput(invocation);
     const connection = await resolveConnection(input, risk, this.broker);
     const connectionId = connection?.connectionId ?? LOCAL_CONNECTION_ID;
+    if (connection && action === "check_access") {
+      const policy = connection.operations.find((op) => op.name === invocation.spec.coreOperation);
+      // Core replays approved operations outside the probe's content filter.
+      if (policy?.approval === "required")
+        return { ok: false, status: "approval_required" as const, operation: policy.name };
+      if (policy?.approval !== "not_required")
+        throw new LarkError("invalid_core_response");
+    }
     if (connection)
       return this.broker.execute(
         connectionId,
