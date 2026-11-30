@@ -137,9 +137,9 @@ export const M = {
   refreshConnections: ["刷新连接状态", "Refresh connections"],
   refreshStatus: ["刷新状态", "Refresh status"],
   refreshScopes: ["刷新权限", "Refresh scopes"],
-  recheckScopesAfterApproval: [
-    "审批完成后重新查询",
-    "Re-check after approval",
+  requestScopeApproval: [
+    "请求审批以查询权限",
+    "Request approval to check scopes",
   ],
   managedNote: [
     "仅列出 Core 已授权此 App 使用的连接。不读取或复制密钥，实际权限由调用结果确认。",
@@ -309,6 +309,10 @@ export const M = {
     "Waiting for Rome approval. No write has been sent to Lark.",
   ],
   waitingForApproval: ["等待审批", "Waiting for approval"],
+  readApprovalResult: [
+    "审批通过后，结果会发送到礼宾对话。再次查询需要重新审批。",
+    "After approval, the result appears in Concierge chat. Running the query again requires a new approval.",
+  ],
   reviewInConcierge: ["前往礼宾对话审批", "Review in Concierge chat"],
   uncertain: [
     "执行结果不确定。请先到飞书检查目标，不要直接重试。",

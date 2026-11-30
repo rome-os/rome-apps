@@ -1,6 +1,6 @@
 # Lark
 
-Lark 0.4.0 connects Rome to Feishu documents, Drive, Wiki, Base, Sheets, calendars and chat history. In the command catalog, select a Rome Feishu connection to use its bot. The app checks the specific operation grant and sends each request through Core with the app identity. Open the connection inspector to query tenant scopes.
+Lark 0.4.0 connects Rome to Feishu documents, Drive, Wiki, Base, Sheets, calendars and chat history. In the command catalog, select a Rome Feishu connection to use its bot. The app checks the specific operation grant and sends each request through Core with the app identity. Open the connection inspector to query tenant scopes. For reads set to Ask every time, including tenant scope checks, explicitly request approval and find the result in Concierge chat.
 
 For document creation, updates and event creation, Core binds the approval to the connection, exact input and request ID. Review the approval card in chat (or Concierge chat for Web UI requests). If the outcome is uncertain, inspect the target in Feishu before taking further action.
 

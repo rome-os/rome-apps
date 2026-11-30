@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { useEffect } from "react";
-import { InfiniteQueryObserver, QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { createElement, useEffect } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, useInfiniteQuery } from "@tanstack/react-query";
+import { ConnectionInspector } from "../src/web/connection-inspector.js";
 import { useManagedConnections } from "../src/web/managed-connections.js";
 import { formatError } from "../src/web/i18n.js";
 import {
@@ -14,7 +16,7 @@ import {
   coreAccessIssue,
   type CoreConnection,
 } from "../src/shared/core-access.js";
-import { findCommand } from "../src/shared/catalog.js";
+import { findCommand, SCOPE_OPERATION } from "../src/shared/catalog.js";
 import { commandDetails } from "../src/lib/command-details.js";
 import {
   projectGrantedConnections,
@@ -168,6 +170,34 @@ it("keeps the read approval receipt without a previous document or an error", ()
     result: approval,
     error: null,
   });
+});
+
+it("sends the guardian to Concierge instead of offering another scope query while approval is pending", () => {
+  const client = new QueryClient();
+  const connectionId = "conn_A";
+  client.setQueryData(["core-connection", connectionId], {
+    ...granted,
+    grantedOperations: [SCOPE_OPERATION],
+    operations: [{ name: SCOPE_OPERATION, approval: "required" }],
+  });
+  const render = () => renderToStaticMarkup(createElement(
+    QueryClientProvider,
+    { client },
+    createElement(ConnectionInspector, { connectionId }),
+  ));
+
+  expect(render()).toContain("请求审批以查询权限");
+  client.setQueryData(["scopes", connectionId, true], {
+    status: "pending_approval",
+    approvalId: "approval-A",
+  });
+
+  const pending = render();
+  expect(pending).toContain("审批通过后，结果会发送到礼宾对话");
+  expect(pending).toContain('href="/message"');
+  expect(pending).toContain("approval-A");
+  expect(pending).not.toMatch(/请求审批以查询权限|重新查询|刷新权限/);
+  client.clear();
 });
 
 it("gates exact operations, selected identity, missing descriptors and revoked Act state", () => {

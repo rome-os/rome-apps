@@ -28,17 +28,23 @@ export function ConnectionInspector({
     !core.error &&
     core.data?.act.state === "available" &&
     core.data.grantedOperations.includes(op);
+  const canQueryScopes = canUse(SCOPE_OPERATION);
+  const scopeApprovalRequired = core.data?.operations.some(
+    (op) => op.name === SCOPE_OPERATION && op.approval === "required",
+  ) ?? false;
   const scopes = useQuery({
-    queryKey: ["scopes", connectionId],
+    queryKey: ["scopes", connectionId, scopeApprovalRequired],
     queryFn: () =>
       api<ScopeSnapshot>(
         `connections/${encodeURIComponent(connectionId)}/permissions`,
       ),
-    enabled: !!canUse(SCOPE_OPERATION),
+    enabled: (query) =>
+      !!canQueryScopes &&
+      !scopeApprovalRequired &&
+      query.state.data?.status !== "pending_approval",
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    staleTime: ({ state }) => state.data?.status === "pending_approval" ? Infinity : 0,
   });
   const [doc, setDoc] = useState("");
   const access = useMutation({
@@ -57,7 +63,7 @@ export function ConnectionInspector({
   return (
     <div className="flex min-w-0 flex-col gap-3 border-t border-border pt-3">
       <p className="text-sm">{t("phaseOneScope")}</p>
-      {canUse(SCOPE_OPERATION) ? (
+      {canQueryScopes ? (
         scopes.error ? (
           <p role="alert">
             {t("scopeFailed")} {error(scopes.error.message)}
@@ -93,7 +99,7 @@ export function ConnectionInspector({
             {error(scopes.data.error)}
           </p>
         ) : (
-          <p>{t("loading")}</p>
+          <p>{t(scopes.isFetching ? "loading" : "providerInventoryUnknown")}</p>
         )
       ) : core.data &&
         !core.error &&
@@ -102,18 +108,14 @@ export function ConnectionInspector({
           {t("coreGrant")} <code>{SCOPE_OPERATION}</code>
         </p>
       ) : null}
-      {canUse(SCOPE_OPERATION) ? (
+      {canQueryScopes && scopes.data?.status !== "pending_approval" ? (
         <Button
           variant="outline"
           className="self-start"
           disabled={scopes.isFetching}
           onClick={() => void scopes.refetch({ cancelRefetch: false })}
         >
-          {t(
-            scopes.data?.status === "pending_approval"
-              ? "recheckScopesAfterApproval"
-              : "refreshScopes",
-          )}
+          {t(scopeApprovalRequired ? "requestScopeApproval" : "refreshScopes")}
         </Button>
       ) : null}
       <Button
