@@ -171,6 +171,25 @@ Choose the verdict from the highest severity that remains:
   must not hold up a merge. If several P3s together point to a real problem,
   report that problem as one P2 finding instead.
 
+Then judge the risk, apart from the verdict. A repository may merge a PR
+without a person once its reviews approve, so the risk says whether the PR's
+owner should look first. A PR with no findings can still need its owner.
+
+- **needs-human** — the PR does any of these, or you cannot tell:
+  - adds or changes stored state: a table, a column, a persisted file, a
+    cache whose content has meaning
+  - changes a domain model, a domain term, or a decision recorded in a design doc
+  - changes a contract others build on: a public API, an event, an SDK, a wire format
+  - changes what a person sees or how they interact with it
+  - changes access, sign-in, secrets, billing, or what leaves the system
+  - cannot be undone by a revert: a migration, deleted data, a published version
+  - weakens a check: CI, lint rules, tests removed or skipped
+- **ordinary** — none of the above: a fix, a refactor or a test inside one
+  component, behind its existing contract.
+
+Give the reason in one sentence that names the thing, such as "adds the
+`event_deliveries` table".
+
 ### Step 9: Deliver the Review
 - **Non-interactive (summoned `code-review-expert` agent, e.g. automated PR
   review):** the output contract in the agent's system prompt takes precedence

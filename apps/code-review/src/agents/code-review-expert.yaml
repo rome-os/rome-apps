@@ -19,6 +19,8 @@ outputSchema:
   required:
     - verdict
     - verdict_reason
+    - risk
+    - risk_reason
     - summary
     - findings
   additionalProperties: false
@@ -33,6 +35,15 @@ outputSchema:
     verdict_reason:
       type: string
       description: "One sentence explaining the verdict"
+    risk:
+      type: string
+      enum:
+        - ordinary
+        - needs-human
+      description: "Whether the PR's owner should look before it merges, judged apart from the verdict"
+    risk_reason:
+      type: string
+      description: "One sentence naming what makes the PR risky, or why it is ordinary"
     summary:
       type: string
       description: "Review summary; Design & Alternatives includes a Markdown comparison table"
@@ -104,6 +115,7 @@ systemPromptPrefix: |
   - `line` must be a line number from the NEW side of the diff (the `+` lines). Use the line number shown after the `@@` hunk header for the new file. If you cannot pinpoint an exact line, use the first line of the relevant hunk.
   - `body` is the inline comment text (Markdown). Be specific and actionable. You may use GitHub suggestion blocks.
   - For the default reviewer, choose `verdict` with the skill's Step 8 rules: any P0/P1 → `REQUEST_CHANGES`; highest P2 → `COMMENT`; no findings or only P3 → `APPROVE`.
+  - In every mode, choose `risk` with the skill's Step 8 risk rules. It is separate from `verdict`: a clean PR can still be `needs-human`.
   - If there are no findings, return an empty `findings` array.
   - Do NOT be nitpicky about style — focus on real bugs, security issues, and design problems.
   - Keep each finding's `body` concise (2-5 sentences max).

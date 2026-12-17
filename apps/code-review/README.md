@@ -68,6 +68,11 @@ is also the PR author (GitHub forbids approving/requesting changes on your own P
 Design blocks only a clearly inferior one-way door or genuine correctness/data
 loss; Security requests changes for exploitable P0/P1 issues.
 
+Each review also states a **Risk** line, `ordinary` or `needs-human`, judged
+apart from the verdict: whether the PR's owner should look before it merges.
+A repository's merge gate may read the heading and this line. The review stays
+a COMMENT event, so the app still enforces nothing by itself.
+
 Migration 0016 is unchanged. Its configuration table now stores only opt-ins under
 repo + built-in ID keys; the legacy name/instructions columns are inert. Old
 custom rows are ignored, never matched by name, and old run snapshots remain

@@ -105,8 +105,20 @@ interface AgentFinding {
 interface AgentReviewOutput {
   verdict: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
   verdict_reason: string;
+  /**
+   * Whether the PR's owner should look before it merges, apart from the
+   * verdict. Absent when the agent's output was not structured.
+   */
+  risk?: "ordinary" | "needs-human";
+  risk_reason?: string;
   summary: string;
   findings: AgentFinding[];
+}
+
+/** The line a merge gate reads: `**Risk:** ordinary — reason`. Empty when the review judged no risk. */
+function riskLine(reviewOutput: AgentReviewOutput): string[] {
+  if (!reviewOutput.risk) return [];
+  return [`**Risk:** ${reviewOutput.risk} — ${reviewOutput.risk_reason ?? ""}`];
 }
 
 /**
@@ -452,6 +464,7 @@ function postInlineReview(
   summaryParts.push(cleanSummary);
   summaryParts.push("");
   summaryParts.push(`**Verdict:** ${reviewOutput.verdict} — ${reviewOutput.verdict_reason}`);
+  summaryParts.push(...riskLine(reviewOutput));
 
   // Validate finding anchors against the diff BEFORE posting: an invalid
   // path+line makes the Reviews API reject the ENTIRE review (HTTP 422), so a
@@ -701,6 +714,7 @@ function buildWebUIComment(
   parts.push(reviewOutput.summary);
   parts.push("");
   parts.push(`**Verdict:** ${reviewOutput.verdict} — ${reviewOutput.verdict_reason}`);
+  parts.push(...riskLine(reviewOutput));
   if (reviewOutput.findings.length > 0) {
     parts.push("");
     parts.push(`### Findings (${reviewOutput.findings.length})`);
@@ -729,6 +743,8 @@ function parseAgentOutputFallback(raw: string): AgentReviewOutput {
     const verdict = (["APPROVE", "REQUEST_CHANGES", "COMMENT"].includes(rawVerdict)
       ? rawVerdict : "COMMENT") as AgentReviewOutput["verdict"];
     const verdict_reason = String(data.verdict_reason ?? data.verdictReason ?? data.reason ?? "");
+    const risk = data.risk === "ordinary" || data.risk === "needs-human" ? data.risk : undefined;
+    const risk_reason = risk ? String(data.risk_reason ?? "") : undefined;
 
     const rawFindings: unknown[] =
       Array.isArray(data.findings) ? data.findings
@@ -745,7 +761,7 @@ function parseAgentOutputFallback(raw: string): AgentReviewOutput {
     }));
 
     if (!summary) throw new Error("No summary");
-    return { summary, verdict, verdict_reason, findings };
+    return { summary, verdict, verdict_reason, risk, risk_reason, findings };
   } catch {
     log.warn("Could not parse agent text as JSON, using raw text as summary");
     const cleaned = raw.replace(/```json\s*\n?[\s\S]*?\n?```/g, "").trim();

@@ -195,7 +195,8 @@ describe("pr-review lens execution", () => {
     const invokeAction = vi.fn((..._args: any[]) => ({
       events: (async function* () {})(),
       result: Promise.resolve({ status: "ok", data: { output: {
-        summary: "Examined change", verdict: "COMMENT", verdict_reason: "Review complete", findings: [],
+        summary: "Examined change", verdict: "COMMENT", verdict_reason: "Review complete",
+        risk: "needs-human", risk_reason: "adds a table", findings: [],
       } } }),
     }));
     const { createAction } = await import("./index.js");
@@ -220,6 +221,7 @@ describe("pr-review lens execution", () => {
     const payload = JSON.parse(postingCall![2].input);
     expect(payload.event).toBe("COMMENT");
     expect(payload.body).toContain(`## ${review.lensName ?? "Code Review"}${lensId ? " review" : ""}: 💬 COMMENT`);
+    expect(payload.body).toContain("**Risk:** needs-human — adds a table");
     expect(payload.body).toContain("Automated review by");
     expect(payload.body).toContain("Full review history");
     const reactionCalls = mocks.execFileSync.mock.calls.filter(([, args]) => args.some((a: string) => a.includes("/reactions")));
