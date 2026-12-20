@@ -1,0 +1,9 @@
+name: monid_account
+type: custom
+description: >-
+  Check the configured Monid wallet balance and held funds without revealing credentials.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: medium
+sideEffects: read-only

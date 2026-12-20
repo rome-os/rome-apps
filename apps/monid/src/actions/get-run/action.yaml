@@ -1,0 +1,9 @@
+name: monid_get_run
+type: custom
+description: >-
+  Check an existing Monid run from this installation by its remote ID. Never submits another paid request.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: medium
+sideEffects: read-only

@@ -1,0 +1,14 @@
+title: Monid
+description: Find public data APIs, check prices and track Monid runs.
+long_description: |
+  Compare data providers by price and health. Inspect inputs, preview a public lookup and follow asynchronous runs to completion.
+  Review recent requests and reported charges from the dashboard or ask your private Rome agent.
+categories:
+  - Developer Tools
+  - Productivity
+keywords:
+  - monid
+  - search
+  - social data
+  - API
+noindex: false

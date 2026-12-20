@@ -1,0 +1,9 @@
+name: monid_search_endpoints
+type: custom
+description: >-
+  Search Monid for data tools and prices by natural language. Requires the configured API key. Inspect a result before calling it.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: medium
+sideEffects: read-only

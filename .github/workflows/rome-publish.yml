@@ -18,6 +18,7 @@ on:
           - learning
           - linkedin
           - memory
+          - monid
           - news
           - reddit
           - replay
@@ -27,6 +28,7 @@ on:
           - survey
           - summary
           - teach
+          - treg
           - utility
           - x-manager
           - xiaohongshu

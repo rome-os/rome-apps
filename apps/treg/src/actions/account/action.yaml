@@ -1,0 +1,9 @@
+name: treg_account
+type: custom
+description: >-
+  Check the configured treg team balance without revealing credentials.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: medium
+sideEffects: read-only

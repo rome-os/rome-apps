@@ -48,6 +48,7 @@ Each directory under [`apps/`](apps/) is an independent app package with an `app
 | [Learning](apps/learning/) | Provides learning and vocabulary actions |
 | [LinkedIn](apps/linkedin/) | Automates LinkedIn research, messaging, and job workflows |
 | [Memory](apps/memory/) | Adds reusable memory and relationship-management skills |
+| [Monid](apps/monid/) | Compares data providers, previews public reads and tracks asynchronous runs and charges |
 | [News](apps/news/) | Ingests news and Reddit sources into scheduled workflows |
 | [Reddit Radar](apps/reddit/) | Monitors Reddit topics with scheduled ingestion and a web dashboard |
 | [RomeTable](apps/rome-table/) | Browses Rome system and app database tables |
@@ -57,6 +58,7 @@ Each directory under [`apps/`](apps/) is an independent app package with an `app
 | [AI Survey Builder](apps/survey/) | Turns research goals into conversational AI-native surveys |
 | [Teach](apps/teach/) | Provides personalized lessons, missions, and spaced-repetition review |
 | [TikHub](apps/tikhub/) | Discovers social-data API contracts, previews supported public reads, and tracks bounded call/cost estimates |
+| [treg](apps/treg/) | Searches data tools and runs public lookups with a per-request gateway budget |
 | [Utility](apps/utility/) | Adds licensed visual design, frontend, MCP, skill-authoring, artifact, and testing skills |
 | [X Manager](apps/x-manager/) | Manages X content, replies, brand voice, and metrics |
 | [Xiaohongshu](apps/xiaohongshu/) | Automates Xiaohongshu research, engagement, drafts, and publishing |
