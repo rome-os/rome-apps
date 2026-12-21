@@ -57,11 +57,18 @@ export type RunStatus =
   | "failed"
   | "unknown"
   | "expired";
+// Highest reported charges are in microdollars. They are evidence, never a final debit.
+export type MonidEvidence = {
+  monidDispatchPossible: boolean;
+  monidGatewayMax: number;
+  monidVendorMax: number;
+  monidWorkspaceMayCharge: boolean;
+};
 export type Outcome = {
   status: "pending" | "ok" | "failed" | "unknown";
   actual: number | null;
   remoteId?: string;
-  monidDispatchPossible?: boolean;
+  monidEvidence?: MonidEvidence;
   provider?: string;
   biller?: string;
   data?: unknown;

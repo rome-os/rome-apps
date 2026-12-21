@@ -1,5 +1,5 @@
 import { z } from "@rome-os/app-runtime";
-import type { Endpoint, Field, Input, Outcome } from "./types.js";
+import type { Endpoint, Field, Input, MonidEvidence, Outcome } from "./types.js";
 import {
   fieldSchema,
   dollars,
@@ -391,24 +391,50 @@ function credentialEvidence(row: Record<string, unknown>) {
   return { calls, source, workspace, conflict };
 }
 
-function pendingRun(row: Record<string, unknown>, entry: Endpoint, remoteId: string): Outcome {
+function succeeded(code: unknown) {
+  return typeof code === "number" && code >= 200 && code < 300;
+}
+
+function pendingRun(
+  row: Record<string, unknown>,
+  entry: Endpoint,
+  remoteId: string,
+  prior: MonidEvidence,
+): Outcome {
   // A workspace key can invalidate the spending cap before any charge is final.
   // Omit the biller on a neutral poll so it cannot reset earlier evidence.
-  const { source, workspace, conflict } = credentialEvidence(row);
+  const { calls, source, workspace, conflict } = credentialEvidence(row);
+  const charges = gatewayCharges(row);
+  const vendor = usd(row.vendorReportedCost);
+  // A key selection alone can precede a legitimate refusal and platform retry.
+  // A successful workspace response or a vendor charge contradicts that history.
+  const workspaceResponse =
+    source === "workspace" || (source == null && (workspace || entry.biller.endsWith(workspaceKeySuffix)));
+  const workspaceSuccess =
+    calls.some((c) => c.credentialSource === "workspace" && succeeded(c.httpStatus)) ||
+    (workspaceResponse && succeeded(record(row.providerResponse).httpStatus));
+  const vendorChargePossible = row.vendorReportedCost !== undefined && vendor !== 0;
   const pending: Outcome = {
     remoteId,
     status: "pending",
     actual: null,
-    monidDispatchPossible: hasDispatchEvidence(row),
+    monidEvidence: {
+      monidDispatchPossible: prior.monidDispatchPossible || hasDispatchEvidence(row, charges),
+      monidGatewayMax: Math.max(prior.monidGatewayMax, ...charges.map((cost) => micro(cost ?? 0))),
+      monidVendorMax: Math.max(prior.monidVendorMax, micro(vendor ?? 0)),
+      monidWorkspaceMayCharge: prior.monidWorkspaceMayCharge || workspaceSuccess || vendorChargePossible || conflict,
+    },
   };
-  if (source === "workspace" && !conflict) pending.biller = entry.provider + workspaceKeySuffix;
-  else if (workspace || conflict) pending.biller = uncertainBiller;
+  if (conflict || charges.includes(null)) pending.biller = uncertainBiller;
+  else if (source === "workspace") pending.biller = entry.provider + workspaceKeySuffix;
+  else if (workspace || vendorChargePossible) pending.biller = uncertainBiller;
   return pending;
 }
 
 function settlement(
   row: Record<string, unknown>,
   entry: Endpoint,
+  prior: MonidEvidence,
   provider402 = false,
 ): Pick<Outcome, "actual" | "biller"> {
   const { provider } = entry;
@@ -417,12 +443,17 @@ function settlement(
   const { calls, source, workspace, conflict } = credentialEvidence(row);
   const uncertain = { actual: null, biller: uncertainBiller };
   if (conflict || charges.some((amount) => amount === null || amount !== gatewayCost)) return uncertain;
+  // Never settle below an amount already reported, including implicit zeroes
+  // from provider refusals and timeouts. The guardian can reconcile corrections.
+  if (micro(gatewayCost ?? 0) < prior.monidGatewayMax) return uncertain;
   if (source === "workspace") {
     // The gateway can charge zero while the upstream account is charged independently.
     const vendorCost = usd(row.vendorReportedCost);
-    if (gatewayCost !== null && gatewayCost !== 0) return uncertain;
+    if ((gatewayCost !== null && gatewayCost !== 0) || micro(vendorCost ?? 0) < prior.monidVendorMax)
+      return uncertain;
     return { actual: vendorCost === null ? null : micro(vendorCost), biller: provider + workspaceKeySuffix };
   }
+  if (prior.monidWorkspaceMayCharge) return uncertain;
   // The last key alone cannot rule out an earlier workspace charge. Require
   // the ordered refusal and retry before accepting a platform fallback.
   if (workspace || entry.biller !== monidPlatformBiller) {
@@ -481,7 +512,7 @@ const blockedCredential = z.strictObject({
 
 // A block is free only if neither this receipt nor an earlier poll suggests
 // a vendor attempt. A selected credential on its own is not an attempt.
-function hasDispatchEvidence(row: Record<string, unknown>) {
+function hasDispatchEvidence(row: Record<string, unknown>, charges = gatewayCharges(row)) {
   return (
     (row.vendorCalls !== undefined && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0)) ||
     row.credentialSource !== undefined ||
@@ -491,8 +522,10 @@ function hasDispatchEvidence(row: Record<string, unknown>) {
     row.fallbackSkippedReason !== undefined ||
     row.fallbackEstimate !== undefined ||
     row.output != null ||
+    [row.billedUnits, row.resultCount, row.outputSizeBytes].some((value) => value !== undefined && value !== 0) ||
+    (row.resources !== undefined && (!Array.isArray(row.resources) || row.resources.length > 0)) ||
     row.providerResponse != null ||
-    gatewayCharges(row).some((amount) => amount !== 0)
+    charges.some((amount) => amount !== 0)
   );
 }
 
@@ -500,10 +533,9 @@ export async function runMonid(
   e: Endpoint,
   key: string,
   input: Input,
-  runId: string,
-  remote?: string,
-  priorDispatchPossible = false,
+  run: MonidEvidence & { id: string; remoteId: string | null },
 ): Promise<Outcome> {
+  const { id: runId, remoteId: remote } = run;
   const path = e.nativeId.slice(e.provider.length + 1);
   // Keep the receipt and first output slice inside the HTTP and agent response limits.
   const output = query({ output: "slice", outputMaxBytes: "24576" });
@@ -535,11 +567,11 @@ export async function runMonid(
     throw new RequestError("Run identity changed.");
   // A 202 is only an acknowledgement, even if the job already reports a terminal state.
   // Keep the reservation and retrieve the full receipt using the verified remote ID.
-  if (res.status === 202) return pendingRun(row, e, remoteId);
+  if (res.status === 202) return pendingRun(row, e, remoteId, run);
   const code = record(row.providerResponse).httpStatus;
   const status = typeof row.status === "string" ? row.status : "";
   if (status === "BLOCKED") {
-    if (res.status !== 200 || priorDispatchPossible || hasDispatchEvidence(row))
+    if (res.status !== 200 || run.monidDispatchPossible || hasDispatchEvidence(row))
       return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
     return { remoteId, status: "failed", actual: 0 };
   }
@@ -547,7 +579,7 @@ export async function runMonid(
   if (status === "TIMED_OUT" && (res.status === 408 || res.ok)) {
     if (gatewayCharges(row).some((v) => v !== 0))
       return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
-    return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e) };
+    return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e, run) };
   }
   // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.
   if (!res.ok && (status !== "COMPLETED" || (code === 402 ? 502 : code) !== res.status)) {
@@ -556,7 +588,7 @@ export async function runMonid(
   // A provider attempt can fail while the run is still in progress. Only
   // known terminal states carry a final charge and end polling.
   if (status !== "COMPLETED" && !["FAILED", "STOPPED", "CANCELLED", "CANCELED"].includes(status)) {
-    return pendingRun(row, e, remoteId);
+    return pendingRun(row, e, remoteId, run);
   }
   // Submission relays provider 402 as 502. Lookup returns a stored receipt under HTTP 200.
   const provider402 = status === "COMPLETED" && code === 402 && res.status === (remote ? 200 : 502);
@@ -564,7 +596,7 @@ export async function runMonid(
   return {
     remoteId,
     status: failed ? "failed" : "ok",
-    ...settlement(row, e, provider402),
+    ...settlement(row, e, run, provider402),
     data: row.output,
   };
 }

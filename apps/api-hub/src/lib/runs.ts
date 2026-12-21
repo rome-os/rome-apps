@@ -331,7 +331,7 @@ export async function call(
 }
 function execute(e: Endpoint, key: string, input: Call["input"], run: Run) {
   const remote = run.remoteId ?? undefined;
-  if (e.gateway === "monid") return runMonid(e, key, input, run.id, remote, run.monidDispatchPossible);
+  if (e.gateway === "monid") return runMonid(e, key, input, run);
   if (e.gateway === "treg") return runTreg(e, key, input, run.id, remote);
   return runFal(e, key, input, remote);
 }
@@ -404,16 +404,19 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
-          monidDispatchPossible: current.monidDispatchPossible || !!outcome.monidDispatchPossible,
+          ...outcome.monidEvidence,
           output,
         })
         .where(eq(runs.id, r.id))
         .returning()
         .get();
       const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+      const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
+      const pendingOverage =
+        newHigh > result.reserved && newHigh > Math.max(current.monidGatewayMax, current.monidVendorMax);
       if (
         result.gateway === "monid" &&
-        (changedBiller || (result.actual !== null && result.actual > result.reserved))
+        (changedBiller || pendingOverage || (result.actual !== null && result.actual > result.reserved))
       ) {
         pauseSpending(tx);
       }

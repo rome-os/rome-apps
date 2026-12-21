@@ -15,6 +15,7 @@ export function testDb(filename = ":memory:", migrate = true) {
       "0001_guardian_settlement",
       "0002_spending_concurrency",
       "0003_monid_dispatch",
+      "0004_monid_billing_evidence",
     ])
       sqlite.exec(readFileSync(new URL("../src/db/migrations/" + file + ".sql", import.meta.url), "utf8"));
   const adapter = {

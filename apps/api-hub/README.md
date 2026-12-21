@@ -36,6 +36,8 @@ Migration 0002 adds a policy revision and a per-run lookup lease. Budget saves m
 
 Migration 0003 records whether a Monid run may have reached the provider. A later `BLOCKED` receipt cannot clear a reservation if any earlier response indicated an attempt or charge. Verify the total in **Activity** in that case. The same safeguard applies to Monid jobs already pending during upgrade because their earlier receipts are unavailable. A confirmed pre-dispatch block on a new job still releases the hold, even if Monid selected a workspace credential.
 
+Migration 0004 retains the highest amounts reported by Monid and the vendor while a job is pending. An amount above the reservation pauses submissions immediately. The charge stays unconfirmed until a consistent final receipt or guardian reconciliation. A later block cannot erase billed units, results or stored output. A platform retry cannot clear evidence of a successful workspace response or vendor charge. Pre-upgrade pending workspace runs with possible dispatch also keep their hold if a later receipt claims a fallback.
+
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.
 
 The app keeps its own encrypted credentials on this instance. It does not import keys from other apps. Only the signed-in guardian can manage keys, spending rules and approvals. Approval requests expire after 15 minutes. Encrypted results are cleared on subsequent activity after 24 hours. Usage records remain for budgeting and history. Keep the instance and its backups private.
