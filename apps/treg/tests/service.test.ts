@@ -219,6 +219,22 @@ test("direct GET requests encode values and recover retained results without ano
   expect(network.mock.calls[2][0]).toBe("https://treg.to/calls/" + remoteId + "/result");
 });
 
+test("a flagged upstream failure in a 200 reply keeps billing metadata without counting a success", async () => {
+  await configure();
+  catalog().mockResolvedValueOnce(
+    Response.json(
+      { error: "private" },
+      {
+        headers: { "X-Treg-Upstream-Failed": "1", "X-Treg-Call-Id": remoteId, "X-Treg-Cost-Micro": "200" },
+      },
+    ),
+  );
+  const value = await (await api("call", send)).json();
+  expect(value).toMatchObject({ status: "failed", httpStatus: 200, remoteId, costUsd: 0.0002 });
+  expect(value).not.toHaveProperty("data");
+  expect(await (await api("stats")).json()).toEqual({ count: 1, succeeded: 0, unknownCosts: 0, costUsd: 0.0002 });
+});
+
 test("a provider cannot convert a failed call into a successful result or forge the billed amount", async () => {
   await configure();
   catalog().mockResolvedValueOnce(

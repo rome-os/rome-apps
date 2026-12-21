@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z, type AppDbContext } from "@rome-os/app-runtime";
-import { desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, notInArray, sql } from "drizzle-orm";
 import { createAppDbSchema, type calls } from "../db/schema.js";
 
 export class RequestError extends Error {
@@ -99,8 +99,26 @@ export class Store {
 
   finish(id: string, outcome: Outcome) {
     const t = this.tables.calls;
-    this.db.update(t).set(outcome).where(eq(t.id, id)).run();
-    return { id, ...outcome };
+    // UI and action lookups may complete out of order. Test the stored state
+    // in the UPDATE itself and retain any charge omitted by a later lookup.
+    const unsettled = outcome.status === "pending" || outcome.status === "unknown";
+    this.db
+      .update(t)
+      .set({ ...outcome, costUsd: outcome.costUsd ?? t.costUsd })
+      .where(and(eq(t.id, id), unsettled ? notInArray(t.status, ["ok", "failed"]) : undefined))
+      .run();
+    return this.db
+      .select({
+        id: t.id,
+        status: t.status,
+        remoteId: t.remoteId,
+        costUsd: t.costUsd,
+        httpStatus: t.httpStatus,
+        providerStatus: t.providerStatus,
+      })
+      .from(t)
+      .where(eq(t.id, id))
+      .get()!;
   }
 }
 

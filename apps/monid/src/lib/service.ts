@@ -260,7 +260,7 @@ function outcome(
     ? "failed"
     : run.status === "COMPLETED"
       ? "ok"
-      : res.status === 202 || ["PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"].includes(run.status)
+      : res.status === 202 || ["READY", "PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"].includes(run.status)
         ? "pending"
         : "unknown";
   const row = store.finish(localId, {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { getCurrentAppPath, navigateToApp, subscribeToAppPath } from "@rome-os/app-web-sdk";
 import { setCurrentActionContextResolver, type RomeAppApiRequest, type RomeAppContext } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api/index";
 import { createAction } from "../src/actions/call/index";
@@ -186,6 +187,52 @@ test("submits once, checks async completion, reconciles actual micro-dollars and
   });
   expect(network.mock.calls[2][0]).toBe("https://api.monid.ai/v1/runs/" + remoteId);
   expect(await history()).toMatchObject([{ status: "ok", remoteId, costUsd: 0.0009 }]);
+});
+
+test("the SDK decodes the provider separator once on navigation and reload", () => {
+  const location = { pathname: "/apps/monid" };
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      __ROME_APP_BOOTSTRAP__: { routeBase: location.pathname },
+      location,
+      history: {
+        pushState: (_: unknown, _title: string, path: string) => {
+          location.pathname = path;
+        },
+      },
+    }),
+  );
+  const listener = vi.fn();
+  const unsubscribe = subscribeToAppPath(listener);
+  navigateToApp("endpoint/" + id.split("/").map(encodeURIComponent).join("/"));
+  expect(location.pathname).toBe("/apps/monid/endpoint/sft%3A/free/reddit/search");
+  expect(listener).toHaveBeenCalledWith("endpoint/" + id);
+  expect(getCurrentAppPath().slice(9)).toBe(id);
+  unsubscribe();
+});
+
+test("READY stays pending until completion and stale checks cannot undo a settlement", async () => {
+  await configure();
+  catalog().mockResolvedValueOnce(Response.json({ runId: remoteId, status: "READY" }, { status: 202 }));
+  await api("call", send);
+  network.mockResolvedValueOnce(Response.json({ runId: remoteId, status: "READY" }));
+  expect(await (await api("result", { remoteId })).json()).toMatchObject({ status: "pending" });
+
+  const delayed = Promise.withResolvers<Response>();
+  const completed = { runId: remoteId, status: "COMPLETED", providerResponse: { httpStatus: 200 } };
+  network
+    .mockReturnValueOnce(delayed.promise)
+    .mockResolvedValueOnce(Response.json({ ...completed, cost: { value: 0.001, currency: "USD" } }));
+  const first = api("result", { remoteId });
+  const settled = { status: "ok", providerStatus: 200, costUsd: 0.001 };
+  expect(await (await api("result", { remoteId })).json()).toMatchObject(settled);
+  delayed.resolve(Response.json({ runId: remoteId, status: "RUNNING" }));
+  expect(await (await first).json()).toMatchObject(settled);
+  network.mockResolvedValueOnce(Response.json(completed));
+  expect(await (await api("result", { remoteId })).json()).toMatchObject(settled);
+  expect(await history()).toMatchObject([settled]);
+  expect(await (await api("stats")).json()).toEqual({ count: 1, succeeded: 1, unknownCosts: 0, costUsd: 0.001 });
 });
 
 test("maps GET inputs and keeps provider errors distinct from completion", async () => {

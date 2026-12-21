@@ -257,13 +257,15 @@ export const call = operation(
       (method === "POST" &&
         res.ok &&
         z.object({ _treg: z.object({ incomplete: z.literal(true) }) }).safeParse(data).success);
-    const status = empty
-      ? "empty"
-      : !res.ok
-        ? "failed"
-        : data === null || res.status === 202 || res.headers.has("X-Treg-Async")
-          ? "unknown"
-          : "ok";
+    const status = res.headers.has("X-Treg-Upstream-Failed")
+      ? "failed"
+      : empty
+        ? "empty"
+        : !res.ok
+          ? "failed"
+          : data === null || res.status === 202 || res.headers.has("X-Treg-Async")
+            ? "unknown"
+            : "ok";
     const record = store.finish(localId, {
       status,
       remoteId: responseId.success ? responseId.data : null,
