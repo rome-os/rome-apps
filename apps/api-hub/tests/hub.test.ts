@@ -1598,3 +1598,192 @@ test.each([
     /remaining budget/,
   );
 });
+
+test.each([
+  401,
+  503,
+  "offline",
+])("rejecting a fal queue submission only releases a confirmed 401 (%s)", async (status) => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  await call(db(), falCall, "agent");
+  if (typeof status === "number") fetcher.mockResolvedValueOnce(new Response("Rejected", { status }));
+  else fetcher.mockRejectedValueOnce(new Error("offline"));
+  const { runId } = history(db()).pending[0]!;
+  const run = await resolveApproval(db(), runId, true);
+  configure({ weeklyUsd: 2 });
+  expect(run).toMatchObject(
+    status === 401
+      ? { status: "failed", actualUsd: 0, remoteId: null }
+      : { status: "unknown", actualUsd: null },
+  );
+  expect(budget(db()).weekly).toMatchObject(
+    status === 401
+      ? { remainingUsd: 2, unconfirmed: 0, heldUsd: 0 }
+      : { remainingUsd: 0, unconfirmed: 1, heldUsd: 0.003 },
+  );
+  expect(fetcher.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+test("a fal polling 401 cannot cancel an accepted job or release its hold", async () => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "job" });
+  await call(db(), falCall, "agent");
+  const { runId } = history(db()).pending[0]!;
+  await resolveApproval(db(), runId, true);
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await expect(getRun(db(), runId)).rejects.toThrow(/401/);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.003, unconfirmed: 1 });
+  reply({ request_id: "job", status: "IN_PROGRESS" });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "pending", remoteId: "job" });
+});
+
+test("Monid translates exclusive integer bounds and rejects an out-of-contract automatic read", async () => {
+  setup();
+  configure();
+  const live = sftSearch("x", {
+    limit: {
+      title: "Page size",
+      description: "Size",
+      default: 3,
+      examples: [3],
+      type: "integer",
+      exclusiveMinimum: 1.5,
+      exclusiveMaximum: 5,
+    },
+  });
+  const entry = monid(live, true);
+  expect(entry.supported).toBe(true);
+  expect(entry.fields[1]).toMatchObject({ minimum: 2, maximum: 4 });
+  upsert(db(), [monid(live)]);
+  reply(live);
+  await expect(
+    call(db(), { ...args, routeId: entry.routeId, input: { query: "Rome", limit: 5 } }, "agent"),
+  ).rejects.toThrow(/invalid parameter/);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(history(db()).recent).toHaveLength(0);
+});
+test.each([
+  { exclusiveMaximum: 1 },
+  { multipleOf: 2 },
+  { oneOf: [] },
+  { const: 3 },
+  { exclusiveMinimum: true },
+])("unhandled or impossible live Monid limits disable execution (%j)", (constraint) => {
+  expect(monid(sftSearch("x", { limit: { type: "integer", ...constraint } }), true).supported).toBe(false);
+});
+test("unsupported Monid object and string constraints cannot be discarded", () => {
+  const live = sftSearch("x", {});
+  expect(
+    monid({ ...live, input: { body: { ...live.input.body, not: { required: ["query"] } } } }, true).supported,
+  ).toBe(false);
+  expect(monid(sftSearch("x", { query: { type: "string", pattern: "^new$" } }), true).supported).toBe(false);
+  expect(monid(sftSearch("x", { query: { type: "string", format: "uri" } }), true).supported).toBe(false);
+  expect(monid(contract, true).supported).toBe(true);
+});
+test("the reviewed locale pattern remains enforced on a live Monid parameter", async () => {
+  setup();
+  configure();
+  const live = {
+    ...contract,
+    provider: "litescrape",
+    endpoint: "/google/search",
+    method: "GET",
+    input: {
+      queryParams: {
+        type: "object",
+        properties: { q: { type: "string" }, gl: { type: "string", pattern: "^[a-z]{2}$" } },
+      },
+    },
+  };
+  const route = monid(live, true);
+  expect(route.supported).toBe(true);
+  upsert(db(), [monid(live)]);
+  reply(live);
+  await expect(
+    call(db(), { ...args, routeId: route.routeId, input: { q: "Rome", gl: "bad" } }, "agent"),
+  ).rejects.toThrow(/invalid parameter gl/);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+test.each(["another-run", "", null])("Monid rejects a mismatched submission tag %j", async (tag) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  reply({ ...done, tag, cost: price(0).amount, billing: undefined });
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(run).not.toHaveProperty("data");
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+});
+test("a mismatched tag cannot settle a Monid poll, and a matching tag still works", async () => {
+  setup();
+  configure();
+  reply(contract);
+  fetcher.mockImplementationOnce(async (_url, opts) =>
+    Response.json({ ...done, status: "RUNNING", tag: JSON.parse(opts.body).tag, billing: undefined }),
+  );
+  await call(db(), args, "agent");
+  const { runId } = history(db()).recent[0]!;
+  reply({ ...done, tag: "another-run" });
+  await expect(getRun(db(), runId)).rejects.toThrow(/identity/);
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  reply({ ...done, tag: runId });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
+});
+const provider402 = { ...done, billing: undefined, output: undefined, providerResponse: { httpStatus: 402 } };
+test.each([
+  [{}, 0],
+  [{ cost: price(0.002).amount }, 0.002],
+  [{ billing: { reportedCost: price(0.001).amount } }, 0.001],
+  [{ credentialSource: "workspace" }, null],
+  [{ fallbackSkippedReason: "max_cost" }, null],
+  [{ cost: { currency: "EUR", value: 1 } }, null],
+  [{ vendorCalls: [{ credentialSource: "workspace" }] }, null],
+] as const)("Monid provider 402 only defaults a missing platform charge to zero (%j)", async (evidence, actualUsd) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json({ ...provider402, ...evidence }, { status: 502 }));
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "failed", actualUsd });
+  expect(budget(db()).daily.heldUsd).toBe(actualUsd === null ? 0.004 : 0);
+});
+test("the no-cost Monid provider 402 exception never clears an inspected workspace bill", async () => {
+  setup();
+  reply(workspace);
+  await call(db(), args, "agent");
+  reply(workspace);
+  fetcher.mockResolvedValueOnce(Response.json(provider402, { status: 502 }));
+  expect(await resolveApproval(db(), history(db()).pending[0]!.runId, true)).toMatchObject({
+    status: "failed",
+    actualUsd: null,
+  });
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+});
+
+test.each([
+  [{}, 0],
+  [{ "X-Treg-Cost-Micro": "120" }, 0.00012],
+  [{ "X-Treg-Cost-Micro": "" }, null],
+  [{ "X-Treg-Cache": "miss" }, null],
+  [{ "X-Treg-Call-Id": "" }, null],
+  [{ "X-Treg-Idempotent-Replay": "true" }, null],
+  [{ "X-Treg-Served-By": "tikhub" }, null],
+  [{ "X-Treg-Served-Via": "own-key-fallback" }, null],
+  [{ "X-Treg-Own-Key-Status": "401" }, null],
+  [{ "X-Treg-Upstream-Failed": "1" }, null],
+  [{ "X-Treg-Error": "1" }, null],
+  [{ "X-Treg-Async": "1" }, null],
+] as const)("only verified synchronous treg archive hits settle a zero header (%j)", async (extra, actualUsd) => {
+  const headers = new Headers({
+    "X-Treg-Cost-Micro": "0",
+    "X-Treg-Call-Id": "archive-1",
+    "X-Treg-Cache": "hit",
+  });
+  for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+  const run = await approvedTreg(Response.json({ video: "test" }, { headers }));
+  expect(run.actualUsd).toBe(actualUsd);
+  configure({ dailyUsd: 1 });
+  expect(budget(db()).daily.remainingUsd).toBe(actualUsd === null ? 0 : 1 - actualUsd);
+});

@@ -245,15 +245,26 @@ export async function runTreg(
   const remoteId = remote ?? id.safeParse(header("Call-Id")).data;
   const via = header("Served-Via");
   const fallback = via === "own-key-fallback" || via?.startsWith("overflow:");
+  // Only a confirmed archive hit rules out an upstream charge on a zero-cost response.
+  const freeHit =
+    res.ok &&
+    !!remoteId &&
+    header("Cache") === "hit" &&
+    cost === "0" &&
+    !failed &&
+    !res.headers.has("X-Treg-Error") &&
+    !res.headers.has("X-Treg-Served-By") &&
+    !res.headers.has("X-Treg-Served-Via") &&
+    !res.headers.has("X-Treg-Own-Key-Status");
   // A replay or a team key can report zero gateway cost for a paid upstream operation.
   const charge =
     !pending &&
     !remote &&
-    !header("Idempotent-Replay") &&
+    !res.headers.has("X-Treg-Idempotent-Replay") &&
     cost &&
     /^\d+$/.test(cost) &&
     Number.isSafeInteger(+cost) &&
-    +cost > 0
+    (+cost > 0 || freeHit)
       ? +cost
       : null;
   const refusal = row.error ?? row.code ?? row.detail;

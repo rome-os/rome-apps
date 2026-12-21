@@ -78,6 +78,10 @@ export function operation(path: string) {
   if (parts.length === 1 || !/^\p{L}/u.test(parts[0]!)) parts.unshift("api");
   return parts.join(".");
 }
+// Only run reviewed expressions, never patterns compiled from a live catalog.
+export const inputPatterns = new Map(
+  [/^[a-z]{2}$/, /^[a-z]{2,3}(?:-[A-Za-z]{2,8})?$/, /^t3_[a-z0-9]{1,20}$/].map((re) => [re.source, re]),
+);
 export const fieldSchema = z.object({
   type: z.enum(["integer", "number", "string", "boolean"]),
   description: z.string().max(10000).optional(),
@@ -126,6 +130,7 @@ export function validate(route: Endpoint, input: Input) {
     if (
       (f.type === "integer" ? !Number.isSafeInteger(v) : typeof v !== f.type) ||
       (f.enum && !f.enum.includes(v!)) ||
+      (f.pattern && (typeof v !== "string" || !inputPatterns.get(f.pattern)?.test(v))) ||
       (typeof v === "number" && (v < (f.minimum ?? 0) || v > (f.maximum ?? 100))) ||
       (typeof v === "string" && (v.length < (f.minLength ?? 1) || v.length > (f.maxLength ?? 2048)))
     )

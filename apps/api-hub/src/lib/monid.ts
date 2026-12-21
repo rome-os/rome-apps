@@ -2,6 +2,7 @@ import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import {
   fieldSchema,
+  inputPatterns,
   intersectParam,
   id,
   modelInfo,
@@ -185,6 +186,52 @@ function usd(val: unknown) {
           : null,
   );
 }
+// Metadata does not constrain requests. Unknown validation keywords disable reviewed execution.
+const annotations = {
+  title: z.string().optional(),
+  description: z.string().optional(),
+  examples: z.unknown().optional(),
+  example: z.unknown().optional(),
+  default: z.unknown().optional(),
+  deprecated: z.boolean().optional(),
+  $comment: z.string().optional(),
+};
+const liveObject = z.strictObject({
+  ...annotations,
+  $schema: z.string().optional(),
+  type: z.literal("object"),
+  properties: z.record(z.string(), z.unknown()),
+  required: z.array(z.string()).optional(),
+  additionalProperties: z.boolean().optional(),
+});
+const liveField = z.strictObject({
+  ...annotations,
+  ...fieldSchema.shape,
+  exclusiveMinimum: z.number().optional(),
+  exclusiveMaximum: z.number().optional(),
+  pattern: z
+    .string()
+    .refine((p) => inputPatterns.has(p))
+    .optional(),
+  format: z.literal("uri").optional(),
+});
+function readField(name: string, value: unknown) {
+  const parsed = liveField.safeParse(value).data;
+  if (!parsed) return;
+  if (parsed.format && (parsed.type !== "string" || !["url", "share_url"].includes(name))) return;
+  if (parsed.pattern && parsed.type !== "string") return;
+  const field: Param = { ...fieldSchema.parse(parsed), name };
+  if (parsed.pattern) field.pattern = parsed.pattern;
+  if (parsed.exclusiveMinimum != null || parsed.exclusiveMaximum != null) {
+    if (field.type !== "integer") return;
+    if (parsed.exclusiveMinimum != null)
+      field.minimum = Math.max(field.minimum ?? -Infinity, Math.floor(parsed.exclusiveMinimum) + 1);
+    if (parsed.exclusiveMaximum != null)
+      field.maximum = Math.min(field.maximum ?? Infinity, Math.ceil(parsed.exclusiveMaximum) - 1);
+  }
+  return field;
+}
+
 export function monid(value: unknown, live = false): Endpoint {
   const r = record(value),
     provider = text(r.provider),
@@ -206,23 +253,26 @@ export function monid(value: unknown, live = false): Endpoint {
   const input = record(r.input),
     slot = method === "GET" ? "queryParams" : "body",
     schema = record(input[slot]);
-  const props = record(schema.properties),
-    required = z.array(z.string()).safeParse(schema.required ?? []).data;
+  const checked = live ? liveObject.safeParse(schema).data : undefined;
+  const props = checked?.properties ?? record(schema.properties),
+    required = checked
+      ? (checked.required ?? [])
+      : (z.array(z.string()).safeParse(schema.required).data ?? []);
   let incompatible = false;
   const fields: Field[] = live
     ? Object.entries(props).flatMap(([name, obj]) => {
         const reviewed = policy?.fields.find((v) => v.name === name);
         if (policy && !reviewed) return [];
-        const f = fieldSchema.safeParse(obj);
-        if (!f.success) {
+        const f = reviewed ? readField(name, obj) : fieldSchema.safeParse(obj).data;
+        if (!f) {
           if (reviewed) incompatible = true;
           return [];
         }
         const field = {
-          ...f.data,
+          ...f,
           name,
-          description: text(f.data.description),
-          required: !!required?.includes(name) || name === policy?.fields[0]?.name,
+          description: text(f.description),
+          required: required.includes(name) || name === policy?.fields[0]?.name,
         };
         if (!reviewed) return [field];
         const effective = intersectParam(field, reviewed);
@@ -237,8 +287,7 @@ export function monid(value: unknown, live = false): Endpoint {
     (!r.status || r.status === "active") &&
     (!live ||
       (r.method === policy.method &&
-        schema.type === "object" &&
-        !!required &&
+        !!checked &&
         fields.some((f) => f.name === policy.fields[0]?.name) &&
         required.every((k) => fields.some((f) => f.name === k)) &&
         Object.keys(input).every((k) => k === slot || (k === "bodyType" && input.bodyType === "json"))));
@@ -313,7 +362,11 @@ export async function inspectMonid(e: Endpoint, key: string) {
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
   return { entry, schema: row.input, pricing: row.price };
 }
-function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome, "actual" | "biller"> {
+function settlement(
+  row: Record<string, unknown>,
+  entry: Endpoint,
+  provider402 = false,
+): Pick<Outcome, "actual" | "biller"> {
   const { provider } = entry;
   const billing = record(row.billing);
   const gatewayCost = usd(row.cost) ?? usd(billing.reportedCost) ?? usd(billing.actualCost);
@@ -339,7 +392,17 @@ function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome
     return uncertain;
   // A zero gateway receipt cannot clear an unverified upstream charge, including on a later poll.
   if (source == null && gatewayCost === 0 && entry.biller !== monidPlatformBiller) return uncertain;
-  // Ordinary platform receipts omit the optional BYOK fields. Keep in-flight quotes intact.
+  // A verified provider 402 relayed as 502 carries no platform fee. Never infer a free workspace call.
+  if (
+    provider402 &&
+    entry.biller === monidPlatformBiller &&
+    !workspace &&
+    !Object.hasOwn(row, "cost") &&
+    !Object.hasOwn(row, "billing") &&
+    (row.vendorCalls == null ||
+      (Array.isArray(row.vendorCalls) && calls.every((c) => c.credentialSource === "platform")))
+  )
+    return { actual: 0, biller: monidPlatformBiller };
   if (gatewayCost === null) return { actual: null };
   return { actual: micro(gatewayCost), biller: workspace ? "Monid (fallback)" : monidPlatformBiller };
 }
@@ -402,7 +465,12 @@ export async function runMonid(
     return { status: "failed", actual: 0 };
   }
   const remoteId = id.parse(row.runId);
-  if ((remote && remote !== remoteId) || row.provider !== e.provider || row.endpoint !== path)
+  if (
+    (remote && remote !== remoteId) ||
+    (Object.hasOwn(row, "tag") && row.tag !== runId) ||
+    row.provider !== e.provider ||
+    row.endpoint !== path
+  )
     throw new RequestError("Run identity changed.");
   const code = record(row.providerResponse).httpStatus;
   const status = text(row.status);
@@ -443,7 +511,7 @@ export async function runMonid(
         : status === "COMPLETED"
           ? "ok"
           : "pending",
-    ...settlement(row, e),
+    ...settlement(row, e, res.status === 502 && code === 402),
     data: row.output,
   };
 }

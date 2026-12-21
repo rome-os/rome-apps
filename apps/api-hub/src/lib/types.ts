@@ -10,6 +10,7 @@ export type Field = {
   maximum?: number;
   minLength?: number;
   maxLength?: number;
+  pattern?: string;
 };
 export type Endpoint = {
   routeId: string;

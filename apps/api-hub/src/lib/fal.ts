@@ -13,7 +13,7 @@ import {
   text,
 } from "./common.js";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { query, request } from "./http.js";
+import { query, request, UpstreamError } from "./http.js";
 
 const image = "fal-ai/flux/schnell";
 export function fal(value: unknown): Endpoint {
@@ -229,11 +229,18 @@ export async function inspectFal(e: Endpoint, key?: string) {
 export async function runFal(e: Endpoint, key: string, input: Input, remote?: string): Promise<Outcome> {
   if (e.nativeId !== image) throw new RequestError("Unsupported model.");
   if (!remote) {
-    const { row } = await request("queue", "/" + image, key, {
-      prompt: input.prompt,
-      ...fixedInputs,
-    });
-    return { status: "pending", remoteId: id.parse(row.request_id), actual: null };
+    try {
+      const { row } = await request("queue", "/" + image, key, {
+        prompt: input.prompt,
+        ...fixedInputs,
+      });
+      return { status: "pending", remoteId: id.parse(row.request_id), actual: null };
+    } catch (error) {
+      // Authentication failed before acceptance. A later polling failure says nothing about the job.
+      if (error instanceof UpstreamError && error.upstreamStatus === 401)
+        return { status: "failed", actual: 0 };
+      throw error;
+    }
   }
   const path = "/fal-ai/flux/requests/" + id.parse(remote);
   const { row } = await request("queue", path + "/status", key);
