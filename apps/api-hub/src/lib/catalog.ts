@@ -3,7 +3,7 @@ import { and, eq, lt, sql } from "drizzle-orm";
 import { endpoints, sync } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { RequestError, message, publicInput, canonicalEnum } from "./common.js";
-import { fal, falPage, inspectFal } from "./fal.js";
+import { fal, falPage, falPrices, inspectFal } from "./fal.js";
 import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix } from "./monid.js";
 import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
@@ -452,6 +452,20 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     matches.push(...batch.filter((e) => biller === undefined || e.biller.toLowerCase() === biller));
   }
   const results = rank(matches, args.sort).slice(args.offset - start, next - start);
+  // Catalog-only rates affect neither eligibility nor rank. Quote just the
+  // visible page in one request, without storing account prices in the index.
+  const models = results.filter((e) => e.gateway === "fal" && !e.supported && e.priceUsd === null);
+  if (models.length) {
+    try {
+      const key = credential(db, "fal");
+      if (key) {
+        const prices = await falPrices(models.map((e) => e.nativeId), key);
+        for (const e of models) Object.assign(e, prices.get(e.nativeId));
+      }
+    } catch {
+      issues.push("fal pricing");
+    }
+  }
   return {
     results,
     nextOffset: (biller === undefined ? items.length : matches.length) > next ? next : null,

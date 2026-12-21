@@ -8,6 +8,7 @@ import {
 import { createApiHandler } from "../src/api";
 import { createAction } from "../src/actions/call";
 import { createAction as createGetRun } from "../src/actions/get-run";
+import { createAction as createSearch } from "../src/actions/search";
 import { createHook } from "../src/hooks/app-started";
 import { applyMigration, testDb } from "./sqlite";
 import { monid } from "../src/lib/monid";
@@ -673,6 +674,98 @@ test("only public subject tokens leave the instance during a miss", async () => 
     expect(url).not.toMatch(/private|project/);
     expect(options.method).toBe("GET");
   }
+});
+
+const seedance = {
+  endpoint_id: "bytedance/seedance-2.5/text-to-video",
+  metadata: { display_name: "Seedance 2.5", category: "text-to-video", status: "active" },
+};
+const seedanceRate = { endpoint_id: seedance.endpoint_id, currency: "USD", unit_price: 0.05, unit: "second" };
+const falQuery = { query: "Seedance 2.5", filters: { gateway: "fal" } };
+
+test("fal account rates agree across agent search and inspect without enabling catalog-only calls", async () => {
+  setup("fal");
+  const { routeId } = fal(seedance);
+  upsert(db(), [fal(seedance)]);
+  reply({ prices: [seedanceRate] });
+  setCurrentActionContextResolver(() => ({ actorKind: "guardian" }) as never);
+  const action = createSearch({ name: "search" } as never, { appContext: ctx() } as never);
+  const expected = { routeId, priceUsd: 0.05, unit: "second", supported: false, fixed: false };
+  expect(await action.execute(falQuery)).toMatchObject({
+    status: "ok",
+    data: { results: [{ ...expected, availability: "catalog_only" }], issues: [] },
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const [url, options] = fetcher.mock.calls[0]!;
+  expect(new URL(url).pathname).toBe("/v1/models/pricing");
+  expect(options.headers.Authorization).toBe("Key " + key);
+  for (let i = 0; i < 2; i++) {
+    reply({ models: [seedance] });
+    reply({ prices: [seedanceRate] });
+  }
+  expect(await (await api("inspect", { routeId })).json()).toMatchObject({ entry: expected });
+  await expect(call(db(), { ...args, routeId, input: {} }, "agent")).rejects.toThrow(/executable/);
+  expect(fetcher.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+  expect(history(db()).recent).toHaveLength(0);
+});
+
+test("fal catalog prices cannot overwrite the inspected FLUX rate or change execution rights", async () => {
+  setup("fal");
+  upsert(db(), [fal(seedance)]);
+  falInspection();
+  reply({ prices: [seedanceRate, { ...seedanceRate, endpoint_id: model.endpoint_id }] });
+  const page = await search(db(), searchSchema.parse({ query: "fal" }), decisions(db()));
+  expect(page.results).toMatchObject([
+    { nativeId: model.endpoint_id, supported: true, priceUsd: 0.003, unit: "megapixels", decisionHint: "approval" },
+    { nativeId: seedance.endpoint_id, supported: false, priceUsd: 0.05, unit: "second" },
+  ]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(new URL(fetcher.mock.calls[2]![0]).searchParams.getAll("endpoint_id")).toEqual([seedance.endpoint_id]);
+});
+
+test("fal prices only the visible page by endpoint ID without caching account rates", async () => {
+  const variants = Array.from({ length: 20 }, (_, i) =>
+    fal({ ...seedance, endpoint_id: seedance.endpoint_id + "/v" + i }),
+  );
+  upsert(db(), variants);
+  const page = () =>
+    search(db(), searchSchema.parse({ ...falQuery, limit: 8, offset: 3 }), decisions(db()));
+  const before = await page();
+  const ids = before.results.map((e) => e.nativeId);
+  expect(ids).toHaveLength(8);
+  expect(fetcher).not.toHaveBeenCalled();
+  setAccount(db(), "fal", key, true);
+  reply({
+    prices: [
+      { ...seedanceRate, endpoint_id: ids[7], unit_price: 0.09 },
+      { ...seedanceRate, endpoint_id: ids[2], currency: "EUR" },
+      { ...seedanceRate, endpoint_id: ids[1], unit_price: "invalid" },
+      { ...seedanceRate, endpoint_id: ids[0], unit_price: 0 },
+      seedanceRate,
+    ],
+  });
+  const priced = await page();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(new URL(fetcher.mock.calls[0]![0]).searchParams.getAll("endpoint_id")).toEqual(ids);
+  expect(priced.results.map((e) => e.nativeId)).toEqual(ids);
+  expect(priced.results.map((e) => e.priceUsd)).toEqual([0, null, null, null, null, null, null, 0.09]);
+  expect(priced.nextOffset).toBe(11);
+  setAccount(db(), "fal", undefined, false);
+  expect((await page()).results).toEqual([]);
+  setAccount(db(), "fal", null, true);
+  expect(await page()).toEqual(before);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test("a fal pricing outage keeps catalog-only search results available", async () => {
+  setup("fal");
+  upsert(db(), [fal(seedance)]);
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const page = await api("search", falQuery);
+  expect(await page.json()).toMatchObject({
+    results: [{ priceUsd: null, unit: "unknown", availability: "catalog_only", supported: false }],
+    issues: ["fal pricing"],
+  });
 });
 
 test("model variants with identical scores give each gateway a place on the first page", async () => {

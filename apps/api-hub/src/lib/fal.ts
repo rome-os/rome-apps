@@ -1,12 +1,12 @@
 import { z } from "@rome-os/app-runtime";
 import {
+  dollars,
   fieldSchema,
   intersectParam,
   object,
   id,
   modelInfo,
   makeRoute,
-  money,
   operation,
   record,
   RequestError,
@@ -84,19 +84,26 @@ export async function falPage(q: string, cursor?: string) {
     cursor: row.has_more ? text(row.next_cursor) || null : null,
   };
 }
-async function pricing(nativeId: string, key: string) {
-  const { row } = await request("fal", "/v1/models/pricing" + query({ endpoint_id: nativeId }), key);
-  const price = z
-    .array(
-      z.object({ endpoint_id: z.string(), unit_price: z.number(), unit: z.string(), currency: z.string() }),
-    )
-    .parse(row.prices)
-    .find((p) => p.endpoint_id === nativeId);
-  if (!price || price.currency !== "USD") throw new RequestError("No USD price for this model.");
-  return { priceUsd: money(price.unit_price), unit: price.unit };
+const rate = z.object({
+  endpoint_id: z.string(),
+  unit_price: dollars,
+  unit: z.string().trim().min(1).max(100),
+  currency: z.literal("USD"),
+});
+export async function falPrices(nativeIds: string[], key: string) {
+  const params = new URLSearchParams();
+  for (const nativeId of nativeIds) params.append("endpoint_id", nativeId);
+  const { row } = await request("fal", "/v1/models/pricing?" + params, key);
+  const prices = new Map<string, { priceUsd: number; unit: string }>();
+  // A partial or out-of-order reply must not move a quote to a different model.
+  for (const raw of z.array(z.unknown()).parse(row.prices)) {
+    const price = rate.safeParse(raw).data;
+    if (price) prices.set(price.endpoint_id, { priceUsd: price.unit_price, unit: price.unit });
+  }
+  return prices;
 }
 export async function checkFal(key: string) {
-  await pricing(image, key);
+  if (!(await falPrices([image], key)).has(image)) throw new RequestError("No USD price for this model.");
 }
 const fixedInputs = { num_images: 1, image_size: { width: 512, height: 512 }, enable_safety_checker: true };
 // Only interpret the small subset of the published schema needed for this fixed payload.
@@ -248,7 +255,8 @@ export async function inspectFal(e: Endpoint, key?: string) {
         required: Array.isArray(schema.required) && schema.required.includes(name),
       }));
   if (key) {
-    const price = await pricing(e.nativeId, key).catch(() => null);
+    const prices = await falPrices([e.nativeId], key).catch(() => null);
+    const price = prices?.get(e.nativeId);
     if (price) Object.assign(entry, price);
   }
   if (entry.supported && !/^(mega[ -]?pixels?|images?)$/i.test(entry.unit)) entry.priceUsd = null;
