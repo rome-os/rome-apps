@@ -1003,6 +1003,87 @@ test("upgrading pending Monid jobs blocks further capped calls until settlement"
 
 const failPause = `CREATE TRIGGER fail_pause BEFORE UPDATE ON api_hub__settings
   BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`;
+test.each(["pending", "final"])("a recovered %s receipt pauses even with available funds", async (stage) => {
+  setup();
+  configure({ dailyUsd: stage === "final" ? 0.02 : null });
+  const before = budget(db());
+  sqlite.sqlite.exec(failPause);
+  reply(contract);
+  if (stage === "pending")
+    fetcher.mockResolvedValueOnce(Response.json({ ...inFlight, price: usageQuote }, { status: 202 }));
+  else reply({ ...done, billing: { actualCost: price(0.009).amount } });
+  const { runId } = await call(db(), args, "agent");
+  const recovered = budget(db());
+  expect(recovered.policy.paused).toBe(true);
+  expect(recovered.policyRevision).toBeGreaterThan(before.policyRevision);
+  expect(recovered.daily.remainingUsd).toBe(stage === "final" ? 0.011 : null);
+  expect(recovered.daily.spentUsd).toBe(stage === "final" ? 0.009 : 0);
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/paused/);
+  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(1);
+  if (stage === "pending") {
+    reply(done);
+    expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
+  }
+  const resume = { ...recovered.policy, paused: false, revision: recovered.policyRevision };
+  expect((await api("policy", resume)).status).toBe(500);
+  expect(policy(db()).paused).toBe(true);
+  sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+  expect((await api("policy", { ...before.policy, revision: before.policyRevision })).status).toBe(409);
+  expect(budget(db(), Date.now() + 8 * 86400000).policy.paused).toBe(true);
+  expect((await api("policy", resume)).status).toBe(200);
+  expect(policy(db()).paused).toBe(false);
+  expect((await api("policy", resume)).status).toBe(409);
+  reply(contract);
+  reply({ ...done, runId: "next" });
+  expect(await call(db(), { ...args, requestId: "next" }, "agent")).toMatchObject({ status: "ok" });
+});
+
+test("a second recovered pause invalidates a resume form opened after the first", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  sqlite.sqlite.exec(failPause);
+  reply({ ...inFlight, price: usageQuote });
+  await getRun(db(), runId);
+  const first = budget(db());
+  reply({ ...done, billing: { actualCost: price(0.009).amount } });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: 0.009 });
+  sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+  const second = budget(db());
+  expect(second.policy.paused).toBe(true);
+  expect(second.policyRevision).toBeGreaterThan(first.policyRevision);
+  const stale = { ...first.policy, paused: false, revision: first.policyRevision };
+  expect((await api("policy", stale)).status).toBe(409);
+  expect(policy(db()).paused).toBe(true);
+});
+
+test("a recovered pause works before the first Budget save and survives another connection", async () => {
+  const file = setupSharedAccount();
+  reply(contract);
+  const { runId } = await call(db(), args, "agent");
+  sqlite.sqlite.exec(`CREATE TRIGGER fail_initial_pause BEFORE INSERT ON api_hub__settings
+    BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+  reply(contract);
+  reply({ ...done, billing: { actualCost: price(0.009).amount } });
+  expect(await resolveApproval(db(), runId, true)).toMatchObject({ actualUsd: 0.009 });
+  const other = testDb(file, false);
+  try {
+    const current = budget(other.db.connection);
+    expect(current.policy.paused).toBe(true);
+    expect(current.policyRevision).toBeGreaterThan(0);
+    sqlite.sqlite.exec("DROP TRIGGER fail_initial_pause");
+    const resume = { ...current.policy, paused: false, revision: current.policyRevision };
+    expect((await api("policy", { ...resume, revision: 0 })).status).toBe(409);
+    expect((await api("policy", resume)).status).toBe(200);
+    expect(policy(other.db.connection).paused).toBe(false);
+  } finally {
+    other.close();
+  }
+});
+
 test("a capped call can use the remaining funds once a fixed acceptance is durable", async () => {
   setup();
   configure({ dailyUsd: 0.008 });
@@ -1203,7 +1284,7 @@ test.each([{ cost: price(0.009).amount }, { price: usageQuote }])(
     sqlite.sqlite.exec(failPause);
     reply({ ...inFlight, ...change });
     expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
-    expect(policy(db()).paused).toBe(false);
+    expect(policy(db()).paused).toBe(true);
     expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
     sqlite.sqlite.exec("DROP TRIGGER fail_pause");
     reply(inFlight);
@@ -1385,6 +1466,7 @@ test("dashboard and agent polls share one Monid lookup across SQLite connections
   let concurrent;
   try {
     concurrent = await get.execute({ runId });
+    expect(budget(other.db.connection).daily).toMatchObject({ unconfirmed: 1, remainingUsd: 0 });
   } finally {
     delayed.resolve(Response.json({ ...inFlight, credentialSource: "workspace" }));
     other.close();
@@ -1530,14 +1612,80 @@ test.each(["workspace", "platform"])("verified fallback settles after a %s signa
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
 });
 
-test("a failed Monid lookup releases its lease for immediate retry", async () => {
+test.each(["all", "receipt"])("an unsaved poll blocks capped spending after %s writes fail", async (failure) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.012, timeZone: "UTC" });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const delayed = Promise.withResolvers<Response>();
+  fetcher.mockImplementationOnce(() => delayed.promise);
+  const poll = getRun(db(), runId);
+  const during = budget(db()).daily;
+  // In one case the separate lease release can still write to SQLite.
+  const columns = failure === "receipt" ? "OF status" : "";
+  sqlite.sqlite.exec(`CREATE TRIGGER prevent_receipt BEFORE UPDATE ${columns} ON api_hub__runs
+    BEGIN SELECT RAISE(ABORT, 'failed receipt write'); END`);
+  delayed.resolve(Response.json({ ...done, billing: { actualCost: price(0.009).amount } }));
+  await expect(poll).rejects.toThrow();
+  sqlite.sqlite.exec("DROP TRIGGER prevent_receipt");
+  vi.setSystemTime(Date.now() + 31000);
+  for (const period of [budget(db()).daily, budget(db()).weekly, during])
+    expect(period).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown/);
+  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(1);
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(getRun(db(), runId)).rejects.toThrow(/503/);
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+  reply(inFlight);
+  await getRun(db(), runId);
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+  reply({ ...done, billing: { actualCost: price(0.009).amount } });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: 0.009 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009, unconfirmed: 0 });
+  expect(policy(db()).paused).toBe(true);
+});
+
+test.each([false, true])("a missing poll cannot hide a later usage quote (failed pause %s)", async (fail) => {
   setup();
   configure();
   reply(contract);
   reply(inFlight);
   const { runId } = await call(db(), args, "agent");
+  const delayed = Promise.withResolvers<Response>();
+  fetcher.mockImplementationOnce(() => delayed.promise);
+  const poll = getRun(db(), runId);
+  sqlite.sqlite.exec(`CREATE TRIGGER fail_receipt BEFORE UPDATE OF status ON api_hub__runs
+    BEGIN SELECT RAISE(ABORT, 'failed receipt write'); END`);
+  delayed.resolve(Response.json(inFlight));
+  await expect(poll).rejects.toThrow();
+  sqlite.sqlite.exec("DROP TRIGGER fail_receipt");
+  reply(inFlight);
+  await getRun(db(), runId);
+  expect(policy(db()).paused).toBe(false);
+  if (fail) sqlite.sqlite.exec(failPause);
+  reply({ ...inFlight, price: usageQuote });
+  await getRun(db(), runId);
+  expect(policy(db()).paused).toBe(true);
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/paused/);
+});
+
+test("a failed Monid lookup releases its lease for immediate retry", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
   fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
   await expect(getRun(db(), runId)).rejects.toThrow(/503/);
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 0, remainingUsd: 0.004 });
+  reply(inFlight);
+  await getRun(db(), runId);
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 0, remainingUsd: 0.004 });
   reply(done);
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
 });
@@ -1576,6 +1724,7 @@ test("an expired Monid lookup cannot settle or release a newer lookup's lease", 
   expect(fetcher).toHaveBeenCalledTimes(4);
   stalled.resolve(Response.json(done));
   expect(await first).toMatchObject({ status: "pending", actualUsd: null });
+  expect(db().select().from(runs).get()?.monidPollState).toBe("interrupted");
   expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
   expect(fetcher).toHaveBeenCalledTimes(4);
   active.resolve(Response.json({ ...inFlight, credentialSource: "workspace" }));

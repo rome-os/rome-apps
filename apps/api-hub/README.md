@@ -42,6 +42,10 @@ Migration 0005 records when Monid stops guaranteeing a previously confirmed ceil
 
 Migration 0006 marks outstanding Monid jobs as unconfirmed because older versions could discard the original quote. Under a daily or weekly limit, new submissions wait for the first stored receipt and stay blocked if the charge is unknown. If saving a receipt fails, API Hub tries to retain the remote ID and billing evidence so you can keep checking the job. It never resends the request. A `platform` label on a Monid run indicates a possible fallback. Check the total in **Activity** if the receipt lacks the original workspace refusal and retry.
 
+Migration 0007 marks each Monid lookup as unconfirmed before sending it. If the lookup returns no receipt, the previous reservation stays in effect. If both receipt writes fail, the job continues to block capped spending even after the lookup lease expires. A retry cannot clear that uncertainty with a quote alone. This also protects pending Monid jobs during upgrade because earlier versions could lose a receipt.
+
+If saving an automatic pause fails, the recovered run records the pause with its own policy revision. It blocks submissions even without periodic limits, after settlement and across budget periods. Review the bill, then open **Budget**, clear **Pause all submissions** and save the current policy to resume. An older form cannot clear a newer pause.
+
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.
 
 The app keeps its own encrypted credentials on this instance. It does not import keys from other apps. Only the signed-in guardian can manage keys, spending rules and approvals. Approval requests expire after 15 minutes. Encrypted results are cleared on subsequent activity after 24 hours. Usage records remain for budgeting and history. Keep the instance and its backups private.

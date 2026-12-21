@@ -1,9 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
-import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray } from "drizzle-orm";
+import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
 import { accounts, runs, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { budget, check, pauseSpending } from "./budget.js";
+import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
 import { canonicalEnum, dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
 import { masterKey, open, seal } from "./secrets.js";
@@ -366,7 +366,7 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
     (tx) => {
       const row = tx
         .update(runs)
-        .set({ actual: micro(actualUsd), confirmedAt: Date.now() })
+        .set({ actual: micro(actualUsd), confirmedAt: Date.now(), monidPollState: null })
         .where(
           and(
             eq(runs.id, runId),
@@ -384,6 +384,16 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
     { behavior: "immediate" },
   );
 }
+function requiresPause(current: Run, result: Run) {
+  if (result.gateway !== "monid") return false;
+  const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+  const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
+  const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
+  const pendingOverage =
+    newHigh > result.reserved && newHigh > Math.max(current.monidGatewayMax, current.monidVendorMax);
+  const finalOverage = result.actual !== null && result.actual > result.reserved;
+  return lostCeiling || changedBiller || pendingOverage || finalOverage;
+}
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
   let row: Run;
   try {
@@ -393,15 +403,20 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
     // If storing the pause or output rolls back the receipt, retain billing
     // evidence without retrying the request or overwriting a newer poll.
     const pending = outcome.status === "pending" && !!outcome.remoteId;
+    const evidence = {
+      remoteId: outcome.remoteId ?? r.remoteId,
+      biller: outcome.biller ?? r.biller,
+      actual: pending ? null : outcome.actual,
+      ...outcome.monidEvidence,
+      monidCeilingLost: r.monidCeilingLost || (r.gateway === "monid" && outcome.actual === null),
+      monidPollState: null,
+    };
     const recovered = db
       .update(runs)
       .set({
         status: pending ? "pending" : "unknown",
-        remoteId: outcome.remoteId ?? r.remoteId,
-        biller: outcome.biller ?? r.biller,
-        actual: pending ? null : outcome.actual,
-        ...outcome.monidEvidence,
-        monidCeilingLost: r.gateway === "monid",
+        ...evidence,
+        pauseRevision: requiresPause(r, { ...r, ...evidence }) ? nextPauseRevision : undefined,
       })
       .where(and(eq(runs.id, r.id), eq(runs.status, r.status), eq(runs.pollUntil, r.pollUntil)))
       .returning()
@@ -432,20 +447,14 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
           ...outcome.monidEvidence,
+          monidPollState:
+            current.monidPollState === "interrupted" && outcome.actual === null ? "interrupted" : null,
           output,
         })
         .where(eq(runs.id, r.id))
         .returning()
         .get();
-      const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
-      const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
-      const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
-      const pendingOverage =
-        newHigh > result.reserved && newHigh > Math.max(current.monidGatewayMax, current.monidVendorMax);
-      const finalOverage = result.actual !== null && result.actual > result.reserved;
-      if (result.gateway === "monid" && (lostCeiling || changedBiller || pendingOverage || finalOverage)) {
-        pauseSpending(tx);
-      }
+      if (requiresPause(current, result)) pauseSpending(tx);
       return result;
     },
     { behavior: "immediate" },
@@ -458,31 +467,42 @@ export async function getRun(db: DrizzleDb, runId: string) {
   clean(db);
   const row = find(db, runId);
   if (!row.remoteId || row.status !== "pending") return view(row);
-  if (row.gateway !== "monid") return pollRun(db, row);
+  if (row.gateway !== "monid") return finish(db, row, await lookup(db, row));
   // Both the dashboard and actions use this database. Claim one lookup per
   // run without holding a transaction over HTTP. GET times out after 10 s.
   const now = Date.now();
   const claimed = db
     .update(runs)
-    .set({ pollUntil: now + 30000 })
+    .set({
+      pollUntil: now + 30000,
+      // A prior lookup that never stored its receipt cannot be cleared by
+      // a retry that only observes a quote or a network error.
+      monidPollState: sql`case when ${runs.monidPollState} is null then 'checking' else 'interrupted' end`,
+    })
     .where(and(eq(runs.id, runId), eq(runs.status, "pending"), lte(runs.pollUntil, now)))
     .returning()
     .get();
   if (!claimed) return view(find(db, runId));
+  let receipt: Outcome | undefined;
   try {
-    return await pollRun(db, claimed);
+    receipt = await lookup(db, claimed);
+    return finish(db, claimed, receipt);
   } finally {
+    // Release the lease independently. Once a receipt arrived only its
+    // successful persistence can clear the marker set by this lookup.
     db.update(runs)
-      .set({ pollUntil: 0 })
+      .set({
+        pollUntil: 0,
+        monidPollState: !receipt && claimed.monidPollState === "checking" ? null : undefined,
+      })
       .where(and(eq(runs.id, runId), eq(runs.pollUntil, claimed.pollUntil)))
       .run();
   }
 }
-async function pollRun(db: DrizzleDb, row: Run) {
-  if (!row.remoteId) return view(row);
+async function lookup(db: DrizzleDb, row: Run) {
+  if (!row.remoteId) throw new RequestError("Missing remote run ID.");
   const key = credential(db, row.gateway, true, row.revision)!;
   // Check settlement against the original billing route, independent of later catalog refreshes.
   const entry = { ...current(db, row.routeId), biller: row.biller };
-  const result = await execute(entry, key, {}, row);
-  return finish(db, row, result);
+  return execute(entry, key, {}, row);
 }

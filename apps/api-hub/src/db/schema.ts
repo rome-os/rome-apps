@@ -1,3 +1,4 @@
+import { isNotNull } from "drizzle-orm";
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { Endpoint, Gateway, Policy, RunStatus } from "../lib/types.js";
 
@@ -53,6 +54,8 @@ export const runs = sqliteTable(
     confirmedAt: integer("confirmed_at"),
     remoteId: text("remote_id"),
     pollUntil: integer("poll_until").notNull().default(0),
+    monidPollState: text("monid_poll_state", { enum: ["checking", "interrupted"] }),
+    pauseRevision: integer("pause_revision"),
     monidDispatchPossible: integer("monid_dispatch_possible", { mode: "boolean" }).notNull().default(false),
     monidCeilingLost: integer("monid_ceiling_lost", { mode: "boolean" }).notNull().default(false),
     monidGatewayMax: integer("monid_gateway_max").notNull().default(0),
@@ -64,6 +67,7 @@ export const runs = sqliteTable(
   (t) => [
     index("api_hub__frequency").on(t.routeId, t.status, t.completed),
     index("api_hub__budget").on(t.submitted),
+    index("api_hub__pause").on(t.pauseRevision).where(isNotNull(t.pauseRevision)),
     index("api_hub__recent").on(t.created),
   ],
 );

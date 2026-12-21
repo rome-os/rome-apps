@@ -50,6 +50,13 @@
       "when": 1797870859350,
       "tag": "0006_backfill_monid_ceiling",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797872165131,
+      "tag": "0007_monid_poll_recovery",
+      "breakpoints": true
     }
   ]
 }

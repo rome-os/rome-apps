@@ -24,27 +24,38 @@ export const policySchema = z.strictObject({
       }
     }),
 });
+// A recovery write may be the only update that succeeds. Allocate a revision
+// inside that same UPDATE so even two failures on one run invalidate stale forms.
+const latestPause = sql`coalesce((
+  select max(pause_revision) from api_hub__runs where pause_revision is not null
+), 0)`;
+export const nextPauseRevision = sql`max(${latestPause},
+  coalesce((select revision from api_hub__settings where id = 1), 0)) + 1`;
+
 function readSettings(db: DrizzleDb) {
-  return (
-    db.select().from(settings).get() ?? {
-      revision: 0,
-      policy: {
-        dailyUsd: null,
-        weeklyUsd: null,
-        autoBelowUsd: 0,
-        allowReads: false,
-        paused: false,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      },
-    }
-  );
+  const pause = db.get<{ revision: number }>(sql`select ${latestPause} as revision`)!.revision;
+  const current = db.select().from(settings).get() ?? {
+    revision: 0,
+    policy: {
+      dailyUsd: null,
+      weeklyUsd: null,
+      autoBelowUsd: 0,
+      allowReads: false,
+      paused: false,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    },
+  };
+  // Saving the current policy advances past the recovered pause. Neither
+  // settlement nor the start of a new budget period acknowledges it.
+  return pause > current.revision
+    ? { revision: pause, policy: { ...current.policy, paused: true } }
+    : current;
 }
 export function policy(db: DrizzleDb): Policy {
   return readSettings(db).policy;
 }
 
-// All writers advance the same revision, including automatic pauses. Both
-// paths run inside an immediate transaction with the read that precedes them.
+// Policy writes run in an immediate transaction with the preceding read.
 function writePolicy(db: DrizzleDb, policy: Policy, revision: number) {
   const next = { policy, revision: revision + 1 };
   db.insert(settings)
@@ -103,7 +114,7 @@ export function budget(db: DrizzleDb, now = Date.now()) {
     }>(sql`select coalesce(sum(actual),0) spent,
  coalesce(sum(case when actual is null then reserved else 0 end),0) held,
  count(*) filter(where actual is null and (gateway!='monid' or biller!=${monidPlatformBiller}
-   or status in ('submitting', 'unknown') or monid_ceiling_lost
+   or status in ('submitting', 'unknown') or monid_poll_state is not null or monid_ceiling_lost
    or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
  from api_hub__runs where submitted>=${start}`)!;
     return {

@@ -22,6 +22,7 @@ export function testDb(filename = ":memory:", migrate = true) {
       "0004_monid_billing_evidence",
       "0005_monid_ceiling",
       "0006_backfill_monid_ceiling",
+      "0007_monid_poll_recovery",
     ])
       applyMigration(sqlite, file);
   const adapter = {
