@@ -1905,6 +1905,43 @@ test.each([
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, remainingUsd: 0.001 });
 });
 test.each([
+  ["READY", 402],
+  ["RUNNING", 503],
+  ["STOPPING", 500],
+  ["UNRECOGNIZED", 404],
+] as const)("Monid %s retains the full hold despite provider HTTP %i", async (status, httpStatus) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  const receipt = { runId: done.runId, provider: done.provider, endpoint: done.endpoint };
+  fetcher.mockResolvedValueOnce(Response.json({ ...receipt, status: "READY" }, { status: 202 }));
+  const { runId } = await call(db(), args, "agent");
+  reply({ ...receipt, status, providerResponse: { httpStatus }, cost: price(0).amount });
+  expect(await getRun(db(), runId)).toMatchObject({
+    status: "pending",
+    remoteId: done.runId,
+    actualUsd: null,
+    canSettle: false,
+  });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, spentUsd: 0, remainingUsd: 0 });
+  reply(done);
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, remainingUsd: 0.001 });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});
+test("Monid interprets provider failure only after completion, including on synchronous submission", async () => {
+  setup();
+  configure();
+  reply(contract);
+  const receipt = { ...done, providerResponse: { httpStatus: 503 } };
+  reply({ ...receipt, status: "RUNNING", billing: undefined });
+  const submitted = await call(db(), args, "agent");
+  expect(submitted).toMatchObject({ status: "pending", actualUsd: null });
+  reply(receipt);
+  expect(await getRun(db(), submitted.runId)).toMatchObject({ status: "failed", actualUsd: 0.003 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003 });
+});
+test.each([
   { tag: "other" },
   { endpoint: "/wrong" },
   { provider: "other" },
@@ -2900,6 +2937,10 @@ test.each([
   { per: undefined },
   { varies: false },
   { value: 0.009 },
+  { settle: "usage" },
+  { usage: { unit: "usd", path: "usage.cost" } },
+  { worst_case: 0.03 },
+  { futureRule: "unreviewed" },
 ])("treg rechecks the approved pricing basis at the same USD rate (%j)", async (change) => {
   setup("treg");
   const endpoint = tregVideoSearch({});
@@ -2914,6 +2955,53 @@ test.each([
   reply({ endpoint: { ...endpoint, cost: { ...endpoint.cost, ...change } } });
   await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable|quote changed/);
   expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(budget(db()).weekly.heldUsd).toBe(0);
+});
+test.each(["routed", "direct"])("treg %s per-call prices cannot add usage settlement", async (kind) => {
+  setup("treg");
+  const cost = {
+    type: "per_call",
+    unit: "call",
+    per: 1,
+    currency: "USD",
+    value: 0.0005,
+    usd: 0.0005,
+    source: "docs",
+    source_url: "https://example.com/prices",
+    checked: "2026-12-07",
+    confidence: "verified",
+    note: "Price per call",
+  };
+  const endpoint =
+    kind === "routed"
+      ? { ...routed, cost }
+      : {
+          provider: "tikhub",
+          id: "tikhub.douyin-app-v3-fetch-one-video",
+          method: "GET",
+          kind: "data",
+          path: "/api/v1/douyin/app/v3/fetch_one_video",
+          cost,
+          input: { queryParams: { aweme_id: { type: "string", required: true } } },
+        };
+  const route = treg(endpoint);
+  expect(route.supported).toBe(true);
+  expect(route.priceBasis).toEqual({ type: "per_call", unit: "call", per: 1 });
+  upsert(db(), [route]);
+  const input = kind === "routed" ? { video_id: "123" } : { aweme_id: "123" };
+  const request = { ...args, routeId: route.routeId, input };
+  reply({ endpoint });
+  const { runId } = await call(db(), request, "agent");
+  const metered = {
+    ...endpoint,
+    cost: { ...cost, settle: "usage", usage: { unit: "usd", path: "usage.cost" }, worst_case: 0.03 },
+  };
+  reply({ endpoint: metered });
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
+  expect(treg(metered)).toMatchObject({ priceUsd: 0.0005, fixed: false, supported: false });
+  reply({ endpoint: metered });
+  await expect(call(db(), { ...request, requestId: "new-request" }, "agent")).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(3);
   expect(budget(db()).weekly.heldUsd).toBe(0);
 });
 test("treg routed discovery distinguishes call rates from per-row pricing", () => {

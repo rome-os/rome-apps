@@ -468,13 +468,13 @@ export async function runMonid(
   // Keep the reservation and retrieve the full receipt using the verified remote ID.
   if (res.status === 202) return { remoteId, status: "pending", actual: null };
   const code = record(row.providerResponse).httpStatus;
-  const status = text(row.status);
+  const status = typeof row.status === "string" ? row.status : "";
   // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.
-  if (row.status === "BLOCKED" || (row.status === "TIMED_OUT" && (res.status === 408 || res.ok))) {
+  if (status === "BLOCKED" || (status === "TIMED_OUT" && (res.status === 408 || res.ok))) {
     if (gatewayCharges(row).some((v) => v !== 0)) {
       throw new RequestError("Unverified Monid no-charge receipt.", 502);
     }
-    if (row.status === "BLOCKED") {
+    if (status === "BLOCKED") {
       if (
         res.status !== 200 ||
         (row.vendorCalls != null && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0)) ||
@@ -493,20 +493,20 @@ export async function runMonid(
     return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e) };
   }
   // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.
-  if (!res.ok && (row.status !== "COMPLETED" || (code === 402 ? 502 : code) !== res.status)) {
+  if (!res.ok && (status !== "COMPLETED" || (code === 402 ? 502 : code) !== res.status)) {
     throw new RequestError("Unverified Monid run receipt.", 502);
+  }
+  // A provider attempt can fail while the run is still in progress. Only
+  // known terminal states carry a final charge and end polling.
+  if (status !== "COMPLETED" && !["FAILED", "STOPPED", "CANCELLED", "CANCELED"].includes(status)) {
+    return { remoteId, status: "pending", actual: null };
   }
   // Submission relays provider 402 as 502. Lookup returns a stored receipt under HTTP 200.
   const provider402 = status === "COMPLETED" && code === 402 && res.status === (remote ? 200 : 502);
-  const failed = typeof code === "number" && (code < 200 || code >= 300);
+  const failed = status !== "COMPLETED" || (typeof code === "number" && (code < 200 || code >= 300));
   return {
     remoteId,
-    status:
-      failed || ["FAILED", "TIMED_OUT", "STOPPED", "CANCELLED", "CANCELED"].includes(status)
-        ? "failed"
-        : status === "COMPLETED"
-          ? "ok"
-          : "pending",
+    status: failed ? "failed" : "ok",
     ...settlement(row, e, provider402),
     data: row.output,
   };

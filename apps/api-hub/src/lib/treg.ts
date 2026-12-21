@@ -1,6 +1,7 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import {
+  dollars,
   fieldSchema,
   liveField,
   readField,
@@ -86,14 +87,25 @@ const tregParam = liveField.extend({
     .optional(),
 });
 
-// The reviewed request ceiling covers one call. Per-row or block prices
-// require a different calculation and stay available for discovery only.
-const callRate = z.object({
-  type: z.enum(["per_call", "per_success"]),
-  unit: z.literal("call"),
-  per: z.literal(1),
-  varies: z.boolean().optional(),
-});
+// Even a per_call listing can settle by usage. Accept only reviewed terms
+// and strip informational metadata only after checking the whole quote.
+const callRate = z
+  .strictObject({
+    type: z.enum(["per_call", "per_success"]),
+    unit: z.literal("call"),
+    per: z.literal(1),
+    varies: z.boolean().optional(),
+    currency: z.literal("USD"),
+    usd: dollars,
+    value: dollars.optional(),
+    source: z.string().nullish(),
+    source_url: z.string().nullish(),
+    checked: z.string().nullish(),
+    confidence: z.string().nullish(),
+    note: z.string().nullish(),
+  })
+  .refine(({ value, usd }) => value === undefined || value === usd)
+  .transform(({ type, unit, per, varies }) => ({ type, unit, per, varies }));
 
 export function treg(value: unknown): Endpoint {
   const r = record(value),
@@ -107,14 +119,11 @@ export function treg(value: unknown): Endpoint {
   // A converted USD estimate is useful for discovery. Only native USD quotes
   // qualify for the reviewed execution contracts.
   const cost = record(r.cost),
-    priceUsd = money(cost.usd),
-    nativeUsd =
-      cost.currency === "USD" && priceUsd !== null && (cost.value === undefined || cost.value === priceUsd);
+    priceUsd = money(cost.usd);
   // Direct per_call listings may omit the implicit single-call unit.
   const priceBasis = callRate.safeParse(tool ? { unit: "call", per: 1, ...cost } : cost).data;
   const routed = !!route && r.kind === "routed" && r.method === "POST" && r.path === "/" + local;
   const fixed =
-    nativeUsd &&
     !!tool &&
     r.kind === "data" &&
     r.method === "GET" &&
@@ -162,7 +171,6 @@ export function treg(value: unknown): Endpoint {
     !r.superseded_by &&
     !r.platform_blocked &&
     r.platform_eligible !== false &&
-    nativeUsd &&
     identity.length &&
     Object.entries(props).every(
       ([name, p]) => fields.some((f) => f.name === name) || record(p).required === false,
