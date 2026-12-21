@@ -38,6 +38,8 @@ Migration 0003 records whether a Monid run may have reached the provider. A late
 
 Migration 0004 retains the highest amounts reported by Monid and the vendor while a job is pending. An amount above the reservation pauses submissions immediately. The charge stays unconfirmed until a consistent final receipt or guardian reconciliation. A later block cannot erase billed units, results or stored output. A platform retry cannot clear evidence of a successful workspace response or vendor charge. Pre-upgrade pending workspace runs with possible dispatch also keep their hold if a later receipt claims a fallback.
 
+Migration 0005 records when Monid stops guaranteeing a previously confirmed ceiling. The app checks each acceptance and pending lookup against the original reservation, even after a catalog refresh. A missing or invalid quote, usage pricing or a higher per-call price pauses submissions. A later quote alone cannot restore available funds. A verified final charge or guardian reconciliation clears the hold. Review the bill before resuming submissions in **Budget**.
+
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.
 
 The app keeps its own encrypted credentials on this instance. It does not import keys from other apps. Only the signed-in guardian can manage keys, spending rules and approvals. Approval requests expire after 15 minutes. Encrypted results are cleared on subsequent activity after 24 hours. Usage records remain for budgeting and history. Keep the instance and its backups private.

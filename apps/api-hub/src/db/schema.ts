@@ -54,6 +54,7 @@ export const runs = sqliteTable(
     remoteId: text("remote_id"),
     pollUntil: integer("poll_until").notNull().default(0),
     monidDispatchPossible: integer("monid_dispatch_possible", { mode: "boolean" }).notNull().default(false),
+    monidCeilingLost: integer("monid_ceiling_lost", { mode: "boolean" }).notNull().default(false),
     monidGatewayMax: integer("monid_gateway_max").notNull().default(0),
     monidVendorMax: integer("monid_vendor_max").notNull().default(0),
     monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" }).notNull().default(false),

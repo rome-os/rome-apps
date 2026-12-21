@@ -411,13 +411,12 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
         .returning()
         .get();
       const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+      const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
       const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
       const pendingOverage =
         newHigh > result.reserved && newHigh > Math.max(current.monidGatewayMax, current.monidVendorMax);
-      if (
-        result.gateway === "monid" &&
-        (changedBiller || pendingOverage || (result.actual !== null && result.actual > result.reserved))
-      ) {
+      const finalOverage = result.actual !== null && result.actual > result.reserved;
+      if (result.gateway === "monid" && (lostCeiling || changedBiller || pendingOverage || finalOverage)) {
         pauseSpending(tx);
       }
       return result;

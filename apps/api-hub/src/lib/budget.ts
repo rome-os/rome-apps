@@ -101,7 +101,7 @@ export function budget(db: DrizzleDb, now = Date.now()) {
     }>(sql`select coalesce(sum(actual),0) spent,
  coalesce(sum(case when actual is null then reserved else 0 end),0) held,
  count(*) filter(where actual is null and (gateway!='monid' or biller!=${monidPlatformBiller}
-   or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
+   or monid_ceiling_lost or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
  from api_hub__runs where submitted>=${start}`)!;
     return {
       unconfirmed,

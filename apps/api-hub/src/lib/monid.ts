@@ -395,11 +395,20 @@ function succeeded(code: unknown) {
   return typeof code === "number" && code >= 200 && code < 300;
 }
 
+// Monid applies maxCost to an estimate for usage pricing. Only a fixed
+// per-call quote within the original hold guarantees the submitted ceiling.
+function losesCeiling(biller: string, price: unknown, reserved: number) {
+  // Workspace calls were already approved as uncapped and are accounted for separately.
+  if (biller !== monidPlatformBiller) return false;
+  const rate = simplePrice.safeParse(price).data;
+  return rate?.type !== "PER_CALL" || micro(rate.amount.value) > reserved;
+}
+
 function pendingRun(
   row: Record<string, unknown>,
   entry: Endpoint,
   remoteId: string,
-  prior: MonidEvidence,
+  prior: MonidEvidence & { reserved: number },
 ): Outcome {
   // A workspace key can invalidate the spending cap before any charge is final.
   // Omit the biller on a neutral poll so it cannot reset earlier evidence.
@@ -409,7 +418,7 @@ function pendingRun(
   // A key selection alone can precede a legitimate refusal and platform retry.
   // A successful workspace response or a vendor charge contradicts that history.
   const workspaceResponse =
-    source === "workspace" || (source == null && (workspace || entry.biller.endsWith(workspaceKeySuffix)));
+    source === "workspace" || (source == null && (workspace || entry.biller !== monidPlatformBiller));
   const workspaceSuccess =
     calls.some((c) => c.credentialSource === "workspace" && succeeded(c.httpStatus)) ||
     (workspaceResponse && succeeded(record(row.providerResponse).httpStatus));
@@ -420,6 +429,7 @@ function pendingRun(
     actual: null,
     monidEvidence: {
       monidDispatchPossible: prior.monidDispatchPossible || hasDispatchEvidence(row, charges),
+      monidCeilingLost: prior.monidCeilingLost || losesCeiling(entry.biller, row.price, prior.reserved),
       monidGatewayMax: Math.max(prior.monidGatewayMax, ...charges.map((cost) => micro(cost ?? 0))),
       monidVendorMax: Math.max(prior.monidVendorMax, micro(vendor ?? 0)),
       monidWorkspaceMayCharge: prior.monidWorkspaceMayCharge || workspaceSuccess || vendorChargePossible || conflict,
@@ -533,7 +543,7 @@ export async function runMonid(
   e: Endpoint,
   key: string,
   input: Input,
-  run: MonidEvidence & { id: string; remoteId: string | null },
+  run: MonidEvidence & { id: string; remoteId: string | null; reserved: number },
 ): Promise<Outcome> {
   const { id: runId, remoteId: remote } = run;
   const path = e.nativeId.slice(e.provider.length + 1);
@@ -593,10 +603,14 @@ export async function runMonid(
   // Submission relays provider 402 as 502. Lookup returns a stored receipt under HTTP 200.
   const provider402 = status === "COMPLETED" && code === 402 && res.status === (remote ? 200 : 502);
   const failed = status !== "COMPLETED" || (typeof code === "number" && (code < 200 || code >= 300));
+  const bill = settlement(row, e, run, provider402);
   return {
     remoteId,
     status: failed ? "failed" : "ok",
-    ...settlement(row, e, run, provider402),
+    ...bill,
+    ...(bill.actual === null && losesCeiling(e.biller, row.price, run.reserved)
+      ? { monidEvidence: { monidCeilingLost: true } }
+      : {}),
     data: row.output,
   };
 }

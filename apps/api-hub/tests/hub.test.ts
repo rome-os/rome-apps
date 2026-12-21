@@ -962,8 +962,77 @@ test("polling an upstream job with a zero gateway cost cannot turn it into a fre
   expect(budget(db()).daily.unconfirmed).toBe(1);
 });
 
-const inFlight = { runId: done.runId, provider: done.provider, endpoint: done.endpoint, status: "RUNNING" };
+const inFlight = {
+  runId: done.runId,
+  provider: done.provider,
+  endpoint: done.endpoint,
+  status: "RUNNING",
+  price: contract.price,
+};
 const platformAttempt = { credentialSource: "platform", httpStatus: 200 };
+const usageQuote = { ...contract.price, type: "PER_RESULT" };
+test.each([
+  usageQuote,
+  { ...contract.price, type: "METERED" },
+  { ...contract.price, selectors: [] },
+  { ...contract.price, amount: 0.004 },
+  { ...contract.price, amount: { currency: "EUR", value: 0.004 } },
+  price(0.004001),
+  null,
+  undefined,
+])("an unbounded Monid acceptance freezes spending without changing the biller (%j)", async (quote) => {
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.02 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json({ ...inFlight, price: quote }, { status: 202 }));
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({
+    status: "pending",
+    actualUsd: null,
+    biller: "Monid",
+    estimateUsd: 0.004,
+    canSettle: false,
+  });
+  const paused = budget(db());
+  expect(paused.policy.paused).toBe(true);
+  for (const period of [paused.daily, paused.weekly]) {
+    expect(period).toMatchObject({ heldUsd: 0.004, spentUsd: 0, remainingUsd: 0, unconfirmed: 1 });
+  }
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "paused" }, "agent")).rejects.toThrow(/paused/);
+  reply(inFlight);
+  await getRun(db(), run.runId);
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+  configure({ paused: false });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "limited" }, "agent")).rejects.toThrow(/unknown/);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
+  reply({ ...done, price: usageQuote, cost: price(0.012).amount, billing: undefined });
+  expect(await getRun(db(), run.runId)).toMatchObject({ status: "ok", biller: "Monid", actualUsd: 0.012 });
+  expect(budget(db()).weekly).toMatchObject({ heldUsd: 0, spentUsd: 0.012, remainingUsd: 0.008, unconfirmed: 0 });
+});
+
+test.each([
+  [usageQuote, 0.004, true],
+  [price(0.005), 0.01, true],
+  [price(0.004), 0.001, false],
+  [price(0.003), 0.001, false],
+] as const)("Monid checks the poll price against the original hold (case %#)", async (quote, catalogRate, pause) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json(inFlight, { status: 202 }));
+  const { runId } = await call(db(), args, "agent");
+  expect(policy(db()).paused).toBe(false);
+  upsert(db(), [monid({ ...contract, price: price(catalogRate) })]);
+  reply({ ...inFlight, price: quote });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
+  expect(policy(db()).paused).toBe(pause);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: pause ? 0 : 0.004 });
+  reply({ ...done, billing: undefined, price: contract.price });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
+  expect(budget(db()).daily.unconfirmed).toBe(pause ? 1 : 0);
+});
 test.each([
   { cost: price(0.009).amount },
   { billing: { actualCost: price(0.009).amount } },
@@ -995,6 +1064,19 @@ test.each([
   expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.009, heldUsd: 0, remainingUsd: 0.003 });
 });
 
+test("a usage quote on a completed but unpriced run also keeps the original hold unconfirmed", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...done, billing: undefined, price: usageQuote });
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({ status: "ok", actualUsd: null, canSettle: true, biller: "Monid" });
+  expect(policy(db()).paused).toBe(true);
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004, remainingUsd: 0 });
+  expect((await api("settle", { runId: run.runId, actualUsd: 0.002 })).status).toBe(200);
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 0, heldUsd: 0, remainingUsd: 0.006 });
+});
+
 test.each([0.004, 0.004001])("Monid compares a 202 charge of %s with the original reservation", async (cost) => {
   setup();
   configure({ dailyUsd: 0.008 });
@@ -1009,23 +1091,26 @@ test.each([0.004, 0.004001])("Monid compares a 202 charge of %s with the origina
   expect(budget(db()).daily.heldUsd).toBe(0.004);
 });
 
-test("a pending overage and the spending pause commit together", async () => {
-  setup();
-  configure({ dailyUsd: 0.008 });
-  reply(contract);
-  reply(inFlight);
-  const { runId } = await call(db(), args, "agent");
-  sqlite.sqlite.exec(`CREATE TRIGGER fail_pause BEFORE UPDATE ON api_hub__settings
-    BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
-  reply({ ...inFlight, cost: price(0.009).amount });
-  await expect(getRun(db(), runId)).rejects.toThrow();
-  expect(policy(db()).paused).toBe(false);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0.004, unconfirmed: 0 });
-  sqlite.sqlite.exec("DROP TRIGGER fail_pause");
-  reply({ ...inFlight, cost: price(0.009).amount });
-  expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
-  expect(policy(db()).paused).toBe(true);
-});
+test.each([{ cost: price(0.009).amount }, { price: usageQuote }])(
+  "a pending billing change and the spending pause commit together (%j)",
+  async (change) => {
+    setup();
+    configure({ dailyUsd: 0.008 });
+    reply(contract);
+    reply(inFlight);
+    const { runId } = await call(db(), args, "agent");
+    sqlite.sqlite.exec(`CREATE TRIGGER fail_pause BEFORE UPDATE ON api_hub__settings
+      BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+    reply({ ...inFlight, ...change });
+    await expect(getRun(db(), runId)).rejects.toThrow();
+    expect(policy(db()).paused).toBe(false);
+    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0.004, unconfirmed: 0 });
+    sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+    reply({ ...inFlight, ...change });
+    expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
+    expect(policy(db()).paused).toBe(true);
+  },
+);
 test.each([
   { vendorCalls: null },
   { vendorCalls: {} },
@@ -1265,6 +1350,41 @@ test.each([0, 0.009])("a final workspace charge of %s must account for the pendi
   const { runId } = await call(db(), args, "agent");
   reply({ ...done, ...receipt, billing: undefined, vendorReportedCost: price(total).amount });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: total || null, canSettle: !total });
+});
+
+test.each([
+  [undefined, 0.003],
+  [401, 0.003],
+  [200, null],
+  [204, null],
+] as const)("workspace selection and HTTP %s can arrive on different polls", async (httpStatus, expected) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  reply({ ...inFlight, byok: { credentialId: "test", credentialVersion: 1 } });
+  expect(await getRun(db(), runId)).toMatchObject({ biller: "Monid / workspace key" });
+  reply(inFlight);
+  await getRun(db(), runId);
+  if (httpStatus !== undefined) {
+    reply({ ...inFlight, providerResponse: { httpStatus } });
+    await getRun(db(), runId);
+  }
+  reply({
+    ...done,
+    credentialSource: "platform",
+    vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, platformAttempt],
+    billing: undefined,
+    cost: price(expected ?? 0).amount,
+  });
+  expect(await getRun(db(), runId)).toMatchObject({
+    status: "ok",
+    actualUsd: expected,
+    canSettle: expected === null,
+    biller: expected === null ? "Monid / workspace key" : "Monid (fallback)",
+  });
+  expect(budget(db()).daily.heldUsd).toBe(expected === null ? 0.004 : 0);
 });
 
 test("a verified workspace refusal followed by platform fallback can settle on a later poll", async () => {

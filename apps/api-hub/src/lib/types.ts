@@ -60,6 +60,7 @@ export type RunStatus =
 // Highest reported charges are in microdollars. They are evidence, never a final debit.
 export type MonidEvidence = {
   monidDispatchPossible: boolean;
+  monidCeilingLost: boolean;
   monidGatewayMax: number;
   monidVendorMax: number;
   monidWorkspaceMayCharge: boolean;
@@ -68,7 +69,7 @@ export type Outcome = {
   status: "pending" | "ok" | "failed" | "unknown";
   actual: number | null;
   remoteId?: string;
-  monidEvidence?: MonidEvidence;
+  monidEvidence?: Partial<MonidEvidence>;
   provider?: string;
   biller?: string;
   data?: unknown;
