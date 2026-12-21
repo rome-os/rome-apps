@@ -71,6 +71,13 @@
       "when": 1797873534160,
       "tag": "0009_monid_unverified_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797875222620,
+      "tag": "0010_monid_workspace_failures",
+      "breakpoints": true
     }
   ]
 }

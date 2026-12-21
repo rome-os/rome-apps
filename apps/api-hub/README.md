@@ -48,6 +48,8 @@ Migration 0008 indexes unsettled runs. While a Monid submission or lookup has an
 
 Migration 0009 protects earlier Monid submissions that lost their response and pending workspace calls whose billed units were not retained. If a submission response is missing, verify the total in **Activity** before automatic reads resume. Workspace usage keeps the hold even if a later receipt reports a free platform retry.
 
+Migration 0010 protects pending workspace attempts whose earlier HTTP status was lost. A vendor can bill a failed request. If a later platform retry contradicts a possible workspace charge, verify the combined total in **Activity**. A confirmed workspace refusal (401, 402, 403 or 429) still allows normal settlement of the platform retry.
+
 If saving an automatic pause fails, the recovered run records the pause with its own policy revision. It blocks submissions even without periodic limits, after settlement and across budget periods. Review the bill, then open **Budget**, clear **Pause all submissions** and save the current policy to resume. An older form cannot clear a newer pause.
 
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.

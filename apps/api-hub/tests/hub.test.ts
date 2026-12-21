@@ -1104,7 +1104,7 @@ test.each([
   expect(page.results[0]?.uses).toBe(status === "ok" ? 1 : 0);
 });
 
-test("upgrading retains ambiguous Monid submissions and possible workspace usage only", async () => {
+test("upgrading retains ambiguous Monid submissions only", async () => {
   setup();
   configure();
   reply(contract);
@@ -1112,21 +1112,37 @@ test("upgrading retains ambiguous Monid submissions and possible workspace usage
   const { runId } = await call(db(), args, "agent");
   const row = find(db(), runId);
   const lost = { ...row, status: "unknown" as const, remoteId: null };
-  const attempted = { ...row, biller: "everyinfra (workspace key)", monidDispatchPossible: true };
   db().insert(runs).values([
     { ...lost, id: "lost", requestId: "lost" },
     { ...lost, id: "paid", requestId: "paid", actual: 3000 },
     { ...lost, id: "other", requestId: "other", gateway: "fal" },
-    { ...attempted, id: "attempt", requestId: "attempt" },
-    { ...attempted, id: "selected", requestId: "selected", monidDispatchPossible: false },
   ]).run();
   applyMigration(sqlite.sqlite, "0009_monid_unverified_receipts");
   const rows = db().select().from(runs).all();
   expect(rows.filter((r) => r.monidPollState).map((r) => r.id)).toEqual(["lost"]);
-  expect(rows.filter((r) => r.monidWorkspaceMayCharge).map((r) => r.id)).toEqual(["attempt"]);
   expect(budget(db()).monidReceiptPending).toBe(true);
   expect((await api("settle", { runId: "lost", actualUsd: 0 })).status).toBe(200);
   expect(budget(db()).monidReceiptPending).toBe(false);
+});
+
+const workspaceBackfills = ["0009_monid_unverified_receipts", "0010_monid_workspace_failures"];
+test.each(workspaceBackfills)("%s protects pending workspace attempts from contradictory fallbacks", async (migration) => {
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const attempted = { ...find(db(), runId), biller: "everyinfra (workspace key)", monidDispatchPossible: true };
+  db().insert(runs).values([
+    { ...attempted, id: "attempt", requestId: "attempt" },
+    { ...attempted, id: "selected", requestId: "selected", monidDispatchPossible: false },
+    { ...attempted, id: "settled", requestId: "settled", status: "failed", actual: 2000 },
+    { ...attempted, id: "platform", requestId: "platform", biller: "Monid" },
+    { ...attempted, id: "treg", requestId: "treg", gateway: "treg" },
+  ]).run();
+  applyMigration(sqlite.sqlite, migration);
+  const rows = db().select().from(runs).all();
+  expect(rows.filter((r) => r.monidWorkspaceMayCharge).map((r) => r.id)).toEqual(["attempt"]);
   reply({
     ...done,
     credentialSource: "platform",
@@ -1701,6 +1717,14 @@ test.each([
   { vendorCalls: [{ credentialSource: "workspace" }], billedUnits: 0.25 },
   { byok: { credentialId: "test", credentialVersion: 1 }, billedUnits: 1 },
   { vendorCalls: [{ credentialSource: "workspace", httpStatus: 200, outcome: "answered" }] },
+  { vendorCalls: [failedAttempt] },
+  { vendorCalls: [failedAttempt, platformAttempt] },
+  { vendorCalls: [{ credentialSource: "workspace", httpStatus: 404 }] },
+  { vendorCalls: [{ credentialSource: "workspace", outcome: "answered" }] },
+  { vendorCalls: [refusedAttempt], providerResponse: { httpStatus: 503 } },
+  { vendorCalls: [failedAttempt], providerResponse: { httpStatus: 401 } },
+  { credentialSource: "workspace", providerResponse: { error: "Unavailable" } },
+  { credentialSource: "workspace", providerResponse: { httpStatus: 503 } },
   { credentialSource: "workspace", providerResponse: { httpStatus: 201 } },
   { byok: { credentialId: "test", credentialVersion: 1 }, providerResponse: { httpStatus: 200 } },
   { vendorCalls: [{ credentialSource: "workspace", httpStatus: 200 }, {}] },
@@ -1708,7 +1732,7 @@ test.each([
     vendorCalls: [{ credentialSource: "workspace", httpStatus: 200 }],
     vendorReportedCost: price(0.009).amount,
   },
-])("a later fallback cannot erase workspace success or charges (%j)", async (evidence) => {
+])("a later fallback cannot erase a possible workspace charge (%j)", async (evidence) => {
   setup();
   configure({ dailyUsd: 0.008 });
   reply(contract);
@@ -1800,6 +1824,7 @@ test.each([
   [401, 0.003],
   [200, null],
   [204, null],
+  [503, null],
 ] as const)("workspace selection and HTTP %s can arrive on different polls", async (httpStatus, expected) => {
   setup();
   configure({ dailyUsd: 0.008 });
@@ -1848,6 +1873,27 @@ test.each([
     vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, platformAttempt],
   });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: expected, canSettle: expected === null });
+});
+
+test.each([401, 402, 403, 429])("a verified workspace %i permits a subsequent platform retry", async (httpStatus) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  const refusal = { ...refusedAttempt, httpStatus };
+  reply({ ...inFlight, vendorCalls: [refusal], providerResponse: { error: "Refused" } });
+  const { runId } = await call(db(), args, "agent");
+  reply({ ...inFlight, vendorCalls: [{ ...refusal, httpStatus: undefined }], providerResponse: { httpStatus } });
+  await getRun(db(), runId);
+  reply({ ...inFlight, vendorCalls: [refusal, platformAttempt], providerResponse: { httpStatus: 200 } });
+  await getRun(db(), runId);
+  reply({ ...done, credentialSource: "platform", vendorCalls: [refusal, platformAttempt] });
+  expect(await getRun(db(), runId)).toMatchObject({
+    status: "ok",
+    actualUsd: 0.003,
+    canSettle: false,
+    biller: "Monid (fallback)",
+  });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
 });
 
 test.each(["workspace", "platform"])("verified fallback settles after a %s signal", async (source) => {

@@ -410,6 +410,35 @@ function succeeded(code: unknown) {
   return typeof code === "number" && code >= 200 && code < 300;
 }
 
+// Only these workspace refusals can explain a subsequent platform retry.
+// Other answers, including server errors, may incur a separate vendor charge.
+function fallbackRefusal(httpStatus: unknown, outcome?: string) {
+  return (
+    (outcome === undefined || outcome === "answered") &&
+    typeof httpStatus === "number" &&
+    [401, 402, 403, 429].includes(httpStatus)
+  );
+}
+
+function workspaceMayCharge(
+  row: Record<string, unknown>,
+  biller: string,
+  { calls, source, workspace }: ReturnType<typeof credentialEvidence>,
+) {
+  const attempt = calls.find((call) => call.credentialSource === "workspace");
+  // After a retry the provider response describes the platform call only.
+  const workspaceResponse =
+    source === "workspace" || (source == null && (workspace || biller !== monidPlatformBiller));
+  const provider = workspaceResponse ? record(row.providerResponse) : {};
+  if (workspaceResponse && hasUsageEvidence(row)) return true;
+  if (provider.httpStatus !== undefined && !fallbackRefusal(provider.httpStatus)) return true;
+
+  // A selected key or an in-flight attempt alone can still end in a refusal.
+  const status = attempt?.httpStatus ?? provider.httpStatus;
+  const hasResult = status !== undefined || attempt?.outcome !== undefined || provider.error != null;
+  return hasResult && !fallbackRefusal(status, attempt?.outcome);
+}
+
 // Monid applies maxCost to an estimate for usage pricing. Only a fixed
 // per-call quote within the original hold guarantees the submitted ceiling.
 function losesCeiling(biller: string, price: unknown, reserved: number) {
@@ -428,16 +457,9 @@ function pendingRun(
 ): Outcome {
   // A workspace key can invalidate the spending cap before any charge is final.
   // Omit the biller on a neutral poll so it cannot reset earlier evidence.
-  const { calls, source, workspace, conflict } = evidence;
+  const { source, workspace, conflict } = evidence;
   const charges = gatewayCharges(row, dollarValue);
   const vendor = row.vendorReportedCost === undefined ? 0 : dollarValue(row.vendorReportedCost);
-  // A key selection alone can precede a legitimate refusal and platform retry.
-  // A successful response or usage on the workspace attempt contradicts that history.
-  const workspaceResponse =
-    source === "workspace" || (source == null && (workspace || entry.biller !== monidPlatformBiller));
-  const workspaceUsage =
-    calls.some((c) => c.credentialSource === "workspace" && succeeded(c.httpStatus)) ||
-    (workspaceResponse && (succeeded(record(row.providerResponse).httpStatus) || hasUsageEvidence(row)));
   const vendorChargePossible = vendor !== 0;
   const pending: Outcome = {
     remoteId,
@@ -448,7 +470,11 @@ function pendingRun(
       monidCeilingLost: prior.monidCeilingLost || losesCeiling(entry.biller, row.price, prior.reserved),
       monidGatewayMax: Math.max(prior.monidGatewayMax, ...charges.map(pendingMicro)),
       monidVendorMax: Math.max(prior.monidVendorMax, pendingMicro(vendor)),
-      monidWorkspaceMayCharge: prior.monidWorkspaceMayCharge || workspaceUsage || vendorChargePossible || conflict,
+      monidWorkspaceMayCharge:
+        prior.monidWorkspaceMayCharge ||
+        vendorChargePossible ||
+        conflict ||
+        workspaceMayCharge(row, entry.biller, evidence),
     },
   };
   if (conflict || charges.includes(null)) pending.biller = uncertainBiller;
@@ -488,9 +514,7 @@ function settlement(
     if (
       calls.length !== 2 ||
       first?.credentialSource !== "workspace" ||
-      (first.outcome != null && first.outcome !== "answered") ||
-      typeof first.httpStatus !== "number" ||
-      ![401, 402, 403, 429].includes(first.httpStatus) ||
+      !fallbackRefusal(first.httpStatus, first.outcome) ||
       retry?.credentialSource !== "platform"
     )
       return uncertain;
