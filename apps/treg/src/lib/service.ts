@@ -1,4 +1,5 @@
 import { z } from "@rome-os/app-runtime";
+import { searchCatalog } from "./catalog-search.js";
 import { request, requireJson, bounded } from "./http.js";
 import { budget, checkUrl, operation, params, publicInput, query, remoteId, RequestError } from "./runtime.js";
 
@@ -107,24 +108,8 @@ function summary(row: Endpoint) {
     priceUsd: row.cost?.currency === "USD" ? (row.cost.usd ?? null) : null,
     pricing: row.kind === "routed" ? "routed" : (row.cost?.type ?? "unknown"),
     health: row.observed?.ok_rate == null ? null : Math.round(row.observed.ok_rate * 100) + "%",
-    supported: !!policy(row),
   };
 }
-
-export const search = operation(
-  z.strictObject({ query, limit: z.number().int().min(1).max(25).default(20) }),
-  async (_store, args) => {
-    publicInput(args.query);
-    const qs = new URLSearchParams({ q: args.query, limit: String(args.limit) });
-    const raw = requireJson(await request("/catalog/search?" + qs, undefined));
-    const parsed = z.object({ results: z.array(z.unknown()) }).safeParse(raw);
-    if (!parsed.success) throw new RequestError("Unexpected catalog response.", 502);
-    return parsed.data.results.slice(0, args.limit).flatMap((row) => {
-      const item = endpoint.safeParse(row);
-      return item.success ? [summary(item.data)] : [];
-    });
-  },
-);
 
 const target = z.strictObject({
   id: z
@@ -141,6 +126,10 @@ async function inspectEndpoint(id: string) {
   const parsed = z.object({ endpoint }).safeParse(raw);
   if (!parsed.success || parsed.data.endpoint.id !== id) throw new RequestError("Unexpected tool contract.", 502);
   const row = parsed.data.endpoint;
+  return { ...summary(row), ...parameters(row), method: row.method, price: row.cost, schema: row.input };
+}
+
+function parameters(row: Endpoint) {
   const read = policy(row);
   const schema = z
     .object({ body: inputs.optional(), bodyType: z.string().optional(), queryParams: inputs.optional() })
@@ -159,33 +148,58 @@ async function inspectEndpoint(id: string) {
           const parsed = spec.safeParse(props[name]);
           if (!parsed.success) return [];
           const { type, note, required } = parsed.data;
-          return [
-            {
-              name,
-              type,
-              description: note,
-              required: required || (read.identity.length === 1 && read.identity[0] === name),
-            },
-          ];
+          return [{ name, type, description: note, required }];
         })
       : [];
+  const identities = fields.filter((f) => read?.identity.includes(f.name));
+  if (identities.length === 1) identities[0]!.required = true;
   const supported =
     !!props &&
-    !!read &&
-    fields.some((f) => read.identity.includes(f.name)) &&
+    identities.length > 0 &&
     Object.entries(props).every(
       ([k, v]) => fields.some((f) => f.name === k) || z.object({ required: z.literal(false) }).safeParse(v).success,
     );
   return {
-    ...summary(row),
     supported,
-    method: row.method,
-    identity: read?.identity ?? [],
+    identity: identities.map((field) => field.name),
     fields,
-    price: row.cost,
-    schema: row.input,
   };
 }
+
+export const search = operation(
+  z.strictObject({
+    query: query.describe("Platform and task, e.g. 抖音视频详情, Douyin video detail, XHS or RedNote comments."),
+    limit: z.number().int().min(1).max(25).default(20),
+  }),
+  async (_store, args) => {
+    publicInput(args.query);
+    return searchCatalog(args.query, args.limit, async (query, limit) => {
+      publicInput(query);
+      const qs = new URLSearchParams({ q: query, limit: String(limit) });
+      const raw = requireJson(await request("/catalog/search?" + qs, undefined));
+      const parsed = z.object({ results: z.array(z.unknown()) }).safeParse(raw);
+      if (!parsed.success) throw new RequestError("Unexpected catalog response.", 502);
+      return parsed.data.results.slice(0, limit).flatMap((row) => {
+        const item = endpoint.safeParse(row);
+        if (!item.success) return [];
+        const { fields, identity, supported } = parameters(item.data);
+        return [
+          {
+            ...summary(item.data),
+            supported,
+            identity,
+            fields: fields.map(({ name, type, required }) => ({
+              name,
+              type,
+              required,
+              ...(type === "integer" ? { minimum: 1, maximum: 100 } : {}),
+            })),
+          },
+        ];
+      });
+    });
+  },
+);
 
 export const inspect = operation(target, (_store, { id }) => inspectEndpoint(id));
 
@@ -222,7 +236,7 @@ function header(res: Response, name: string, key: string) {
 
 export const call = operation(
   target.extend({
-    input: params.describe("Flat public fields from inspect. The app chooses GET query or POST body."),
+    input: params.describe("Flat public fields from search or inspect. The app chooses GET query or POST body."),
     dryRun: z.boolean().default(true),
     maxCostUsd: budget.optional(),
   }),

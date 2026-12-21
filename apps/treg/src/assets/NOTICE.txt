@@ -1,0 +1,9 @@
+treg app icon (unmodified)
+Copyright (c) 2026 Superdesign Dev Pty Ltd (superdesign.dev)
+Source: https://treg.to/favicon.svg
+Upstream: https://github.com/superdesigndev/treg/blob/f102e45e71d1fd27c19218798372d1a475b6e526/src/treg/web/favicon.svg
+License: tools-registry License (Apache 2.0 with additional terms).
+See TREG-ARTWORK-LICENSE.txt for the full text.
+
+The app's MIT license does not cover this artwork. Use of the mark
+identifies the integration and does not imply endorsement by treg.

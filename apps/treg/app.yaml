@@ -1,10 +1,10 @@
 formatVersion: 2
 id: treg
 name: treg
-version: 0.1.0
+version: 0.2.0
 description: >-
-  Search public data tools and cap each routed treg request. Inspect contracts, preview supported public reads, check the balance
-  and review charges. Only available to the guardian in a private context.
+  Google results and public posts, videos, profiles and comments on Reddit, X/Twitter, Instagram, YouTube, Douyin (抖音), TikTok, Xiaohongshu (小红书), Bilibili (B站) and more.
+  Start with treg:treg_search_endpoints for inputs and USD prices. Private guardian only.
 tagline: Search public data tools and cap each routed treg request
 icon: assets/icon.svg
 appRoot: dist

@@ -1,0 +1,7 @@
+Monid Astrid app icon (unmodified)
+Source: https://monid.ai/favicon.svg
+Brand guidelines: https://monid.ai/brand/
+
+The Monid name and Astrid mark belong to Monid. The app's MIT license
+does not cover this artwork. Use of the mark identifies the integration
+and does not imply endorsement by Monid.

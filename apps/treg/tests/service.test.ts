@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setCurrentActionContextResolver, type RomeAppApiRequest, type RomeAppContext } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api/index";
 import { createAction } from "../src/actions/call/index";
+import { createAction as createSearch } from "../src/actions/search-endpoints/index";
 import { testDb } from "./sqlite";
 
 const credential = "synthetic-test-credential";
@@ -252,4 +253,97 @@ test("projects only the active team balance", async () => {
     .mockResolvedValueOnce(Response.json({ org_id: 42, email: "secret" }))
     .mockResolvedValueOnce(Response.json({ org_id: 42, balance_micro: 300000, entries: ["private"] }));
   expect(await (await api("account", {})).json()).toEqual({ balanceUsd: 0.3 });
+});
+
+test("an agent can use search identity alternatives without an inspect action", async () => {
+  setCurrentActionContextResolver(() => ({ actorKind: "guardian" }) as never);
+  const tiktok = { ...detail.endpoint, id: "treg.tiktok.video.detail", path: "/tiktok.video.detail" };
+  network
+    .mockResolvedValueOnce(Response.json({ results: [detail.endpoint] }))
+    .mockResolvedValueOnce(Response.json({ results: [tiktok] }));
+  const search = createSearch({ name: "treg_search_endpoints" } as never, { appContext: ctx } as never);
+  const result = await search.execute({ query: "抖音视频详情", limit: 2 });
+  expect(result).toMatchObject({
+    status: "ok",
+    data: [
+      {
+        id,
+        priceUsd: 0.002,
+        pricing: "routed",
+        supported: true,
+        identity: ["video_id", "url"],
+        fields: [
+          { name: "video_id", type: "string", required: false },
+          { name: "url", type: "string", required: false },
+        ],
+      },
+      { id: tiktok.id, relatedPlatform: "tiktok" },
+    ],
+  });
+  expect(network.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("q"))).toEqual([
+    "douyin video detail",
+    "tiktok video detail",
+  ]);
+  const [match] = result.data as { id: string; identity: string[] }[];
+  catalog();
+  const call = createAction({ name: "treg_call" } as never, { appContext: ctx } as never);
+  const reply = await call.execute({ id: match.id, input: { [match.identity[0]]: "12345678" } });
+  expect(reply).toMatchObject({ status: "ok", data: { status: "preview" } });
+  expect(network).toHaveBeenCalledTimes(3);
+  expect(network.mock.calls[2][0]).toBe("https://treg.to/catalog/endpoints/" + id);
+});
+
+test("search keeps missing and incompatible schemas out of executable matches", async () => {
+  expect((await api("search", { query: "XHS token=secret" })).status).toBe(400);
+  expect(network).not.toHaveBeenCalled();
+  const extra = { ...detail.endpoint.input.body, private_value: { type: "string", required: true } };
+  const results = [
+    { ...detail.endpoint, input: undefined },
+    {
+      ...detail.endpoint,
+      id: "treg.tiktok.video.detail",
+      path: "/tiktok.video.detail",
+      input: { body: extra, bodyType: "json" },
+    },
+    {
+      ...detail.endpoint,
+      id: "treg.google.serp.organic",
+      path: "/google.serp.organic",
+      input: {
+        bodyType: "json",
+        body: { q: { type: "string", required: false }, limit: { type: "integer", required: false } },
+      },
+    },
+  ];
+  network.mockResolvedValueOnce(Response.json({ results }));
+  const matches = await (await api("search", { query: "谷歌" })).json();
+  expect(matches).toMatchObject([
+    {
+      supported: true,
+      identity: ["q"],
+      fields: [
+        { name: "q", required: true },
+        { name: "limit", type: "integer", minimum: 1, maximum: 100 },
+      ],
+    },
+    { supported: false },
+    { supported: false },
+  ]);
+  expect(JSON.stringify(matches)).not.toContain("private_value");
+  expect(new URL(String(network.mock.calls[0][0])).searchParams.get("q")).toBe("google");
+});
+
+test.each(["video_id", "url"])("the sole available identity %s is required from discovery to preview", async (name) => {
+  const endpoint = {
+    ...detail.endpoint,
+    input: { bodyType: "json", body: { [name]: { type: "string", required: false } } },
+  };
+  const expected = { supported: true, identity: [name], fields: [{ name, required: true }] };
+  network.mockResolvedValueOnce(Response.json({ results: [endpoint] }));
+  expect(await (await api("search", { query: "video detail" })).json()).toMatchObject([expected]);
+  network.mockImplementation(async () => Response.json({ endpoint }));
+  expect(await (await api("inspect", { id })).json()).toMatchObject(expected);
+  expect((await api("call", { id, input: {} })).status).toBe(400);
+  const value = name === "video_id" ? "12345678" : "https://www.douyin.com/video/12345678";
+  expect(await (await api("call", { id, input: { [name]: value } })).json()).toMatchObject({ status: "preview" });
 });

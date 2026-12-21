@@ -1,4 +1,5 @@
 import { z } from "@rome-os/app-runtime";
+import { searchCatalog } from "./catalog-search.js";
 import { request, requireJson, bounded } from "./http.js";
 import {
   budget,
@@ -14,10 +15,22 @@ import {
 
 // Freeze the read surface independently of catalog changes. Only reviewed flat
 // parameters are forwarded, even if a provider later offers private options.
-const reads = new Map<string, { method: string; fields: string[] }>();
-function allow(provider: string, method: string, paths: string[], fields: string[]) {
+// Discovery omits the input schema. Describe the reviewed fields here instead
+// of making one inspect request per result. Calls always check the live schema.
+type Param = z.infer<typeof field> & { name: string };
+const reads = new Map<string, { method: string; fields: Param[] }>();
+function allow(provider: string, method: string, paths: string[], params: (string | Param)[]) {
+  const fields = params.map((p): Param => (typeof p === "string" ? { name: p, type: "string" } : p));
   for (const path of paths) reads.set(provider + ":/" + path, { method, fields });
 }
+const choice = (name: string, ...values: string[]): Param => ({ name, type: "string", enum: values });
+const integer = (name: string, minimum: number, maximum: number): Param => ({
+  name,
+  type: "integer",
+  minimum,
+  maximum,
+});
+const trim: Param = { name: "trim", type: "boolean" };
 allow(
   "everyinfra",
   "POST",
@@ -36,23 +49,84 @@ allow(
 );
 allow("everyinfra", "POST", ["bilibili/profile", "douyin/profile", "xiaohongshu/profile"], ["user_id"]);
 allow("everyinfra", "POST", ["bilibili/general_search"], ["keyword", "page_token"]);
-allow("everyinfra", "POST", ["xiaohongshu/search"], ["keyword", "content_type", "sort", "date_range", "page_token"]);
-allow("sft", "POST", ["free/reddit/search"], ["query", "limit", "sort", "postedWithin"]);
-allow("sft", "POST", ["free/x/search"], ["query", "limit"]);
-allow("sft", "POST", ["free/youtube/video", "free/tiktok/video"], ["video"]);
-allow("litescrape", "GET", ["google/search"], ["q", "gl", "hl", "start", "num"]);
-allow("litescrape", "GET", ["instagram/post"], ["url", "trim"]);
-allow("litescrape", "GET", ["reddit/search"], ["q", "sort", "limit", "after", "time"]);
-allow("scrapecreators", "GET", ["reddit/search"], ["query", "sort", "timeframe", "after"]);
-allow("scrapecreators", "GET", ["threads/search"], ["query", "trim"]);
+allow(
+  "everyinfra",
+  "POST",
+  ["xiaohongshu/search"],
+  [
+    "keyword",
+    choice("content_type", "all", "image", "video"),
+    choice("sort", "most_collected", "most_commented", "most_liked", "newest", "relevance"),
+    choice("date_range", "any_time", "last_1_year", "last_24_hours", "last_30_days", "last_6_months", "last_7_days"),
+    "page_token",
+  ],
+);
+allow(
+  "sft",
+  "POST",
+  ["free/reddit/search"],
+  [
+    { name: "query", type: "string", maxLength: 300 },
+    integer("limit", 1, 25),
+    choice("sort", "relevance", "new", "top", "comments"),
+    choice("postedWithin", "yesterday", "this-week", "this-month", "this-year", "all-time"),
+  ],
+);
+allow("sft", "POST", ["free/x/search"], [{ name: "query", type: "string", maxLength: 300 }, integer("limit", 1, 10)]);
+allow("sft", "POST", ["free/youtube/video"], [{ name: "video", type: "string", minLength: 11, maxLength: 500 }]);
+allow("sft", "POST", ["free/tiktok/video"], [{ name: "video", type: "string", minLength: 15, maxLength: 500 }]);
+allow(
+  "litescrape",
+  "GET",
+  ["google/search"],
+  ["q", "gl", "hl", integer("start", 0, Number.MAX_SAFE_INTEGER), integer("num", 1, 10)],
+);
+allow("litescrape", "GET", ["instagram/post"], ["url", trim]);
+allow(
+  "litescrape",
+  "GET",
+  ["reddit/search"],
+  [
+    { name: "q", type: "string", maxLength: 500 },
+    choice("sort", "comments", "hot", "new", "relevance", "top"),
+    integer("limit", 1, 100),
+    "after",
+    choice("time", "all", "day", "hour", "month", "week", "year"),
+  ],
+);
+allow(
+  "scrapecreators",
+  "GET",
+  ["reddit/search"],
+  [
+    "query",
+    choice("sort", "relevance", "new", "top", "comment_count"),
+    choice("timeframe", "all", "day", "week", "month", "year"),
+    "after",
+  ],
+);
+allow("scrapecreators", "GET", ["threads/search"], ["query", trim]);
 allow("scrapecreators", "GET", ["twitter/search-posts"], ["query", "cursor"]);
 allow("scrapecreators", "GET", ["youtube/video"], ["url", "language"]);
-allow("tikhub", "GET", ["api/v1/reddit/app/fetch_dynamic_search"], ["query", "after", "search_type"]);
 allow(
   "tikhub",
   "GET",
-  ["api/v1/twitter/web/fetch_search_timeline", "api/v1/twitter/web_v2/fetch_search_timeline"],
-  ["keyword", "search_type"],
+  ["api/v1/reddit/app/fetch_dynamic_search"],
+  [
+    { name: "query", type: "string", maxLength: 512 },
+    "after",
+    choice("search_type", "post", "community", "comment", "media", "people"),
+  ],
+);
+allow("tikhub", "GET", ["api/v1/twitter/web/fetch_search_timeline"], ["keyword", "search_type"]);
+allow(
+  "tikhub",
+  "GET",
+  ["api/v1/twitter/web_v2/fetch_search_timeline"],
+  [
+    { name: "keyword", type: "string", maxLength: 1024 },
+    choice("search_type", "Top", "Latest", "Media", "People", "Lists"),
+  ],
 );
 
 const usd = z.object({
@@ -101,15 +175,26 @@ function summary(row: z.infer<typeof endpoint>) {
 }
 
 export const search = operation(
-  z.strictObject({ query, limit: z.number().int().min(1).max(20).default(15) }),
+  z.strictObject({
+    query: query.describe("Platform and task, e.g. 抖音视频详情, Douyin video detail, XHS or RedNote notes."),
+    limit: z.number().int().min(1).max(20).default(15),
+  }),
   async (store, args) => {
     publicInput(args.query);
-    const data = requireJson(await request("/v1/discover", store.key(), args));
-    const parsed = z.object({ results: z.array(z.unknown()) }).safeParse(data);
-    if (!parsed.success) throw new RequestError("Unexpected discovery response.", 502);
-    return parsed.data.results.slice(0, args.limit).flatMap((row) => {
-      const item = endpoint.safeParse(row);
-      return item.success ? [summary(item.data)] : [];
+    const key = store.key();
+    return searchCatalog(args.query, args.limit, async (query, limit) => {
+      publicInput(query);
+      const data = requireJson(await request("/v1/discover", key, { query, limit }));
+      const parsed = z.object({ results: z.array(z.unknown()) }).safeParse(data);
+      if (!parsed.success) throw new RequestError("Unexpected discovery response.", 502);
+      return parsed.data.results.slice(0, limit).flatMap((row) => {
+        const item = endpoint.safeParse(row);
+        if (!item.success) return [];
+        const info = summary(item.data);
+        const read = info.supported ? reads.get(info.id) : undefined;
+        const fields = read?.fields.map((p, i) => ({ ...p, required: i === 0 })) ?? [];
+        return [{ ...info, fields }];
+      });
     });
   },
 );
@@ -157,10 +242,12 @@ async function inspectEndpoint(key: string, id: string) {
   const schema = objectSchema.safeParse(row.input?.[slot]);
   const fields =
     policy && schema.success
-      ? policy.fields.flatMap((name) => {
+      ? policy.fields.flatMap(({ name }) => {
           const prop = field.safeParse(schema.data.properties[name]);
           if (!prop.success) return [];
-          return [{ name, ...prop.data, required: schema.data.required.includes(name) || name === policy.fields[0] }];
+          return [
+            { name, ...prop.data, required: schema.data.required.includes(name) || name === policy.fields[0]!.name },
+          ];
         })
       : [];
   const supported =
@@ -168,7 +255,7 @@ async function inspectEndpoint(key: string, id: string) {
     info.supported &&
     row.method === policy.method &&
     schema.success &&
-    fields.some((f) => f.name === policy.fields[0]) &&
+    fields.some((f) => f.name === policy.fields[0]!.name) &&
     schema.data.required.every((k) => fields.some((f) => f.name === k)) &&
     Object.keys(row.input ?? {}).every((k) => k === slot || (k === "bodyType" && row.input?.bodyType === "json"));
   return {
@@ -275,7 +362,7 @@ function outcome(
 
 export const call = operation(
   target.extend({
-    input: params.describe("Flat public fields from inspect. The app places them in body or queryParams."),
+    input: params.describe("Flat public fields from search or inspect. The app places them in body or queryParams."),
     dryRun: z.boolean().default(true),
     maxCostUsd: budget.optional(),
   }),

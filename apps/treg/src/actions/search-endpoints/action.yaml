@@ -1,7 +1,10 @@
 name: treg_search_endpoints
 type: custom
 description: >-
-  Search treg for data tools and prices by natural language. The catalog is public. Inspect a result before calling it.
+  Find treg tools for web results, posts, videos (视频), profiles and comments (评论) across
+  Google, Reddit, X/Twitter, Instagram, YouTube, Bilibili/B站, Douyin/抖音, TikTok, Xiaohongshu/小红书 (XHS, RedNote, RedBook, RedNode).
+  Public catalog. Use a supported result's id, fields, identity (provide at least one) and priceUsd
+  to call treg:treg_call directly. Related platforms are alternatives only.
 entry: ./index.ts
 complexity: simple
 speed: fast

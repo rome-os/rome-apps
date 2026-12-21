@@ -1,10 +1,10 @@
 formatVersion: 2
 id: monid
 name: Monid
-version: 0.1.0
+version: 0.2.0
 description: >-
-  Find public data APIs, check prices and track Monid runs. Inspect contracts, preview supported public reads, check the balance
-  and review charges. Only available to the guardian in a private context.
+  Public posts, videos, profiles and transcripts on Reddit, X/Twitter, YouTube, Douyin (抖音), TikTok, Xiaohongshu (小红书), Bilibili (B站) and more.
+  Start with monid:monid_search_endpoints for inputs and USD prices. Private guardian only.
 tagline: Find public data APIs, check prices and track Monid runs
 icon: assets/icon.svg
 appRoot: dist

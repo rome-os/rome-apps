@@ -1,7 +1,8 @@
 name: monid_inspect_endpoint
 type: custom
 description: >-
-  Read a Monid catalog entry, pricing, input fields and local execution eligibility. New or unsupported tools are discovery-only.
+  Optional full Monid contract for one id. Check detailed field constraints or refresh pricing when needed.
+  Unsupported tools are discovery-only.
 entry: ./index.ts
 complexity: simple
 speed: fast
