@@ -2,6 +2,7 @@ import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import {
   fieldSchema,
+  dollars,
   annotations,
   liveField,
   readField,
@@ -204,6 +205,18 @@ function gatewayCharges(row: Record<string, unknown>) {
   if (billing.actualCost !== undefined) charges.push(usd(billing.actualCost));
   return charges;
 }
+// Only a plain per-call amount is a ceiling. Selectors, defaults and any new
+// pricing rules must be reviewed before they can authorize spending.
+const perCallPrice = z.strictObject({
+  type: z.literal("PER_CALL"),
+  amount: z.strictObject({
+    currency: z.literal("USD"),
+    value: dollars,
+    unit: z.literal("DOLLAR").optional(),
+  }),
+  currency: z.literal("USD").optional(),
+  notes: z.array(z.string()).optional(),
+});
 const liveObject = z.strictObject({
   ...annotations,
   $schema: z.string().optional(),
@@ -221,15 +234,11 @@ export function monid(value: unknown, live = false): Endpoint {
   const nativeId = provider + ":" + path,
     p = record(r.price),
     policy = reads.get(nativeId);
-  const priceUsd =
-    !live && typeof p.amount === "number" && p.currency === "USD" ? money(p.amount) : usd(p.amount);
-  const fixed =
-    p.type === "PER_CALL" &&
-    priceUsd !== null &&
-    p.flatFee == null &&
-    p.tiers == null &&
-    p.variants == null &&
-    (p.currency == null || p.currency === "USD");
+  // Some public listings use a scalar. Authenticated inspection must supply the full amount.
+  const quote =
+    !live && typeof p.amount === "number" ? { ...p, amount: { currency: p.currency, value: p.amount } } : p;
+  const priceUsd = perCallPrice.safeParse(quote).data?.amount.value ?? null;
+  const fixed = priceUsd !== null;
   const method = text(r.method) || policy?.method;
   const input = record(r.input),
     slot = method === "GET" ? "queryParams" : "body",
@@ -317,7 +326,7 @@ export function monid(value: unknown, live = false): Endpoint {
         ? provider + workspaceKeySuffix
         : uncertainBiller,
     method,
-    priceUsd: fixed ? priceUsd : null,
+    priceUsd,
     unit: fixed ? "call" : text(p.type) || "unknown",
     fixed,
     fields,

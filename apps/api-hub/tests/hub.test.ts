@@ -2703,3 +2703,131 @@ test("a late poll cannot overwrite the verified charge on a retired job", async 
   expect(await poll).toMatchObject({ status: "unknown", actualUsd: 0.0023, canSettle: false });
   expect(budget(db()).weekly.spentUsd).toBe(0.0023);
 });
+
+const perResult = { type: "PER_RESULT", amount: price(0.012).amount };
+const selector = { label: "Count", key: "count", in: "output" };
+test.each([
+  { default: perResult, selectors: [selector] },
+  { default: perResult },
+  { selectors: [selector] },
+  { period: { unit: "DAY", count: 1 } },
+  { per: 10 },
+  { unit: "result" },
+  { flatFee: price(0.001).amount },
+  { tiers: [] },
+  { variants: [] },
+  { unknownRate: 1 },
+])("only simple Monid per-call prices can authorize a capped read (%j)", async (rule) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  const live = { ...contract, price: { ...contract.price, ...rule } };
+  reply(live);
+  await expect(call(db(), { ...args, maxCostUsd: 0.004 }, "agent")).rejects.toThrow(/executable/);
+  expect(monid(live, true)).toMatchObject({
+    supported: false,
+    fixed: false,
+    platformBillingConfirmed: false,
+    priceUsd: null,
+  });
+  expect(history(db()).recent).toHaveLength(0);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+test("Monid pricing notes are allowed but a new selector blocks approval replay", async () => {
+  setup();
+  const plain = { ...contract, price: { ...contract.price, notes: ["Public lookup"] } };
+  expect(monid(plain, true)).toMatchObject({ supported: true, fixed: true, priceUsd: 0.004 });
+  reply(plain);
+  const { runId } = await call(db(), args, "agent");
+  reply({ ...plain, price: { ...plain.price, selectors: [selector] } });
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+test("fal result expiry keeps the accepted ID and hold until the guardian records the charge", async () => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "job" });
+  const { runId } = await call(db(), falCall, "agent");
+  await resolveApproval(db(), runId, true);
+  configure({ weeklyUsd: 2 });
+  reply({ request_id: "job", status: "COMPLETED" });
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  const expired = await getRun(db(), runId);
+  expect(expired).toMatchObject({ remoteId: "job", status: "unknown", actualUsd: null, canSettle: true });
+  expect(budget(db()).weekly).toMatchObject({ remainingUsd: 0, unconfirmed: 1, heldUsd: 0.003 });
+  expect(await getRun(db(), runId)).toEqual(expired);
+  expect((await api("settle", { runId, actualUsd: 0.0023 })).status).toBe(200);
+  expect(budget(db()).weekly).toMatchObject({ remainingUsd: 1.9977, spentUsd: 0.0023, heldUsd: 0 });
+  expect(fetcher).toHaveBeenCalledTimes(7);
+});
+test("fal status and result lookups remain retryable on unconfirmed or transient errors", async () => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "job" });
+  const { runId } = await call(db(), falCall, "agent");
+  await resolveApproval(db(), runId, true);
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(getRun(db(), runId)).rejects.toThrow(/404/);
+  reply({ request_id: "other", status: "COMPLETED" });
+  await expect(getRun(db(), runId)).rejects.toThrow(/identity/);
+  reply({ request_id: "job", status: "COMPLETED" });
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(getRun(db(), runId)).rejects.toThrow(/503/);
+  expect(history(db()).recent[0]).toMatchObject({ status: "pending", canSettle: false });
+  reply({ request_id: "job", status: "COMPLETED" });
+  reply({ images: ["test"] });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", data: { images: ["test"] } });
+  expect(fetcher.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+const converted = { type: "per_success", value: 0.1, currency: "CNY", usd: 0.01476, unit: "call" };
+test("treg conversion survives SQLite catalog search without enabling non-USD execution", async () => {
+  const entry = treg({
+    id: "justoneapi.douyin-get-video-comment-v1",
+    provider: "justoneapi",
+    kind: "data",
+    method: "GET",
+    cost: converted,
+  });
+  upsert(db(), [entry]);
+  const page = await search(
+    db(),
+    searchSchema.parse({ query: "justoneapi", filters: { gateway: "treg" } }),
+    decisions(db()),
+  );
+  expect(page.results[0]).toMatchObject({
+    routeId: entry.routeId,
+    priceUsd: 0.01476,
+    supported: false,
+    fixed: false,
+  });
+  expect(fetcher).not.toHaveBeenCalled();
+  for (const usd of [null, -1, "0.01476", 0.0000001, Infinity])
+    expect(treg({ ...routed, cost: { ...converted, usd } }).priceUsd).toBeNull();
+});
+test("treg converted quotes cannot widen reviewed direct or routed contracts", async () => {
+  const live = { ...routed, cost: { ...routed.cost, currency: "CNY", usd: 0.01476 } };
+  const direct = {
+    provider: "tikhub",
+    id: "tikhub.douyin-app-v3-fetch-one-video",
+    method: "GET",
+    kind: "data",
+    path: "/api/v1/douyin/app/v3/fetch_one_video",
+    cost: { ...converted, type: "per_call" },
+    input: { queryParams: { aweme_id: { type: "string", required: true } } },
+  };
+  for (const endpoint of [live, direct])
+    expect(treg(endpoint)).toMatchObject({ priceUsd: 0.01476, fixed: false, supported: false });
+  setup("treg");
+  reply({ endpoint: routed });
+  const { runId } = await call(
+    db(),
+    { ...args, routeId: treg(routed).routeId, input: { video_id: "1234" } },
+    "agent",
+  );
+  reply({ endpoint: live });
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

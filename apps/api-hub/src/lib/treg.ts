@@ -95,10 +95,14 @@ export function treg(value: unknown): Endpoint {
   const local = nativeId.slice(provider.length + 1);
   const route = provider === "treg" ? routes.get(local) : undefined;
   const tool = provider === "tikhub" ? direct.get(local) : undefined;
+  // A converted USD estimate is useful for discovery. Only native USD quotes
+  // qualify for the reviewed execution contracts.
   const cost = record(r.cost),
-    priceUsd = cost.currency === "USD" ? money(cost.usd) : null;
+    priceUsd = money(cost.usd),
+    nativeUsd = cost.currency === "USD" && priceUsd !== null;
   const routed = !!route && r.kind === "routed" && r.method === "POST" && r.path === "/" + local;
   const fixed =
+    nativeUsd &&
     !!tool &&
     r.kind === "data" &&
     r.method === "GET" &&
@@ -146,7 +150,7 @@ export function treg(value: unknown): Endpoint {
     !r.superseded_by &&
     !r.platform_blocked &&
     r.platform_eligible !== false &&
-    priceUsd !== null &&
+    nativeUsd &&
     identity.length &&
     Object.entries(props).every(
       ([name, p]) => fields.some((f) => f.name === name) || record(p).required === false,

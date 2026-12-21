@@ -278,6 +278,14 @@ export async function runFal(e: Endpoint, key: string, input: Input, remote?: st
   if (text(row.error)) return { status: "failed", remoteId: remote, actual: null };
   if (row.error != null || row.error_type != null)
     return { status: "unknown", remoteId: remote, actual: null };
-  const { data } = await request("queue", path, key);
-  return { status: "ok", data, remoteId: remote, actual: null };
+  try {
+    const { data } = await request("queue", path, key);
+    return { status: "ok", data, remoteId: remote, actual: null };
+  } catch (error) {
+    // Only a result 404 after matching COMPLETED status indicates lost output.
+    // Keep the charge unresolved for the guardian. Status errors remain retryable.
+    if (error instanceof UpstreamError && error.upstreamStatus === 404)
+      return { status: "unknown", remoteId: remote, actual: null };
+    throw error;
+  }
 }
