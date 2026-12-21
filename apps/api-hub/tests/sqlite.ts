@@ -6,6 +6,10 @@ import { BaseSQLiteDatabase, SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { BetterSQLiteSession } from "drizzle-orm/better-sqlite3/session";
 import type { AppDbContext, DrizzleDb } from "@rome-os/app-runtime";
 
+export function applyMigration(sqlite: DatabaseSync, file: string) {
+  sqlite.exec(readFileSync(new URL("../src/db/migrations/" + file + ".sql", import.meta.url), "utf8"));
+}
+
 export function testDb(filename = ":memory:", migrate = true) {
   const sqlite = new DatabaseSync(filename);
   sqlite.exec("PRAGMA busy_timeout=5000");
@@ -17,8 +21,9 @@ export function testDb(filename = ":memory:", migrate = true) {
       "0003_monid_dispatch",
       "0004_monid_billing_evidence",
       "0005_monid_ceiling",
+      "0006_backfill_monid_ceiling",
     ])
-      sqlite.exec(readFileSync(new URL("../src/db/migrations/" + file + ".sql", import.meta.url), "utf8"));
+      applyMigration(sqlite, file);
   const adapter = {
     prepare(text: string) {
       const stmt = sqlite.prepare(text);

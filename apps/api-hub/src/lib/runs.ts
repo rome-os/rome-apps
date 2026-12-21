@@ -316,9 +316,9 @@ export async function call(
     { behavior: "immediate" },
   );
   if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
+  let result: Outcome;
   try {
-    const result = await execute(e, key!, input, row);
-    return finish(db, row, result);
+    result = await execute(e, key!, input, row);
   } catch {
     const uncertain = db
       .update(runs)
@@ -328,6 +328,7 @@ export async function call(
       .get();
     return info(uncertain ?? find(db, row.id));
   }
+  return finish(db, row, result);
 }
 function execute(e: Endpoint, key: string, input: Call["input"], run: Run) {
   const remote = run.remoteId ?? undefined;
@@ -384,11 +385,37 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
   );
 }
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
+  let row: Run;
+  try {
+    row = recordReceipt(db, r, outcome);
+  } catch (error) {
+    if (r.gateway !== "monid" && r.status !== "submitting") throw error;
+    // If storing the pause or output rolls back the receipt, retain billing
+    // evidence without retrying the request or overwriting a newer poll.
+    const pending = outcome.status === "pending" && !!outcome.remoteId;
+    const recovered = db
+      .update(runs)
+      .set({
+        status: pending ? "pending" : "unknown",
+        remoteId: outcome.remoteId ?? r.remoteId,
+        biller: outcome.biller ?? r.biller,
+        actual: pending ? null : outcome.actual,
+        ...outcome.monidEvidence,
+        monidCeilingLost: r.gateway === "monid",
+      })
+      .where(and(eq(runs.id, r.id), eq(runs.status, r.status), eq(runs.pollUntil, r.pollUntil)))
+      .returning()
+      .get();
+    return info(recovered ?? find(db, r.id));
+  }
+  return view(row);
+}
+function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
   const final = outcome.status === "ok" || outcome.status === "failed";
   const raw = outcome.status === "ok" ? JSON.stringify(outcome.data ?? null) : null;
   const data = raw && raw.length > 150000 ? { truncated: true, preview: raw.slice(0, 140000) } : outcome.data;
   const output = raw ? seal(masterKey(), r.id, JSON.stringify(data ?? null)) : null;
-  const row = db.transaction(
+  return db.transaction(
     (tx) => {
       const current = tx.select().from(runs).where(eq(runs.id, r.id)).get()!;
       if (!["submitting", "pending"].includes(current.status)) return current;
@@ -423,7 +450,6 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
     },
     { behavior: "immediate" },
   );
-  return view(row);
 }
 function view(row: Run) {
   return { ...info(row), data: row.output ? JSON.parse(open(masterKey(), row.id, row.output)) : undefined };

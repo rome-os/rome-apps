@@ -43,6 +43,13 @@
       "when": 1797870161887,
       "tag": "0005_monid_ceiling",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797870859350,
+      "tag": "0006_backfill_monid_ceiling",
+      "breakpoints": true
     }
   ]
 }

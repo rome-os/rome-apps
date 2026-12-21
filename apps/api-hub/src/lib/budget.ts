@@ -94,6 +94,8 @@ export function budget(db: DrizzleDb, now = Date.now()) {
   const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);
   function usage(start: number, cap: number | null) {
+    // Until the first receipt is durable, even a fixed quote can change.
+    // A crash or failed recovery write must not leave spendable headroom.
     const { spent, held, unconfirmed } = db.get<{
       spent: number;
       held: number;
@@ -101,7 +103,8 @@ export function budget(db: DrizzleDb, now = Date.now()) {
     }>(sql`select coalesce(sum(actual),0) spent,
  coalesce(sum(case when actual is null then reserved else 0 end),0) held,
  count(*) filter(where actual is null and (gateway!='monid' or biller!=${monidPlatformBiller}
-   or monid_ceiling_lost or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
+   or status in ('submitting', 'unknown') or monid_ceiling_lost
+   or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
  from api_hub__runs where submitted>=${start}`)!;
     return {
       unconfirmed,

@@ -372,8 +372,11 @@ function credentialEvidence(row: Record<string, unknown>) {
   const calls = history.data ?? [];
   const last = calls.at(-1)?.credentialSource;
   const source = row.credentialSource ?? last;
+  // On a run, "platform" means a retry after using a workspace key. An
+  // incomplete history cannot prove the workspace attempt was refused.
   const workspace =
     source === "workspace" ||
+    source === "platform" ||
     row.vendorReportedCost != null ||
     row.byok != null ||
     calls.some((c) => c.credentialSource === "workspace") ||

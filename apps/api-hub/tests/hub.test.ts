@@ -9,7 +9,7 @@ import { createApiHandler } from "../src/api";
 import { createAction } from "../src/actions/call";
 import { createAction as createGetRun } from "../src/actions/get-run";
 import { createHook } from "../src/hooks/app-started";
-import { testDb } from "./sqlite";
+import { applyMigration, testDb } from "./sqlite";
 import { monid } from "../src/lib/monid";
 import { treg } from "../src/lib/treg";
 import { fal } from "../src/lib/fal";
@@ -701,7 +701,7 @@ test("an interrupted submission cannot be replayed after recovery", async () => 
     .run();
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown" });
   expect(fetcher).toHaveBeenCalledTimes(2);
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1 });
 });
 
 test.each([
@@ -971,6 +971,107 @@ const inFlight = {
 };
 const platformAttempt = { credentialSource: "platform", httpStatus: 200 };
 const usageQuote = { ...contract.price, type: "PER_RESULT" };
+test("upgrading pending Monid jobs blocks further capped calls until settlement", async () => {
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.012 });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const row = db().select().from(runs).get()!;
+  db()
+    .insert(runs)
+    .values([
+      { ...row, id: "paid", requestId: "paid", status: "ok", actual: 0 },
+      { ...row, id: "other", requestId: "other", gateway: "fal", submitted: 0 },
+    ])
+    .run();
+  expect(budget(db()).daily.remainingUsd).toBe(0.004);
+  applyMigration(sqlite.sqlite, "0006_backfill_monid_ceiling");
+  const migrated = db().select().from(runs).all();
+  expect(migrated.filter((r) => r.monidCeilingLost).map((r) => r.id)).toEqual([runId]);
+  for (const period of [budget(db()).daily, budget(db()).weekly])
+    expect(period).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: 0.004 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown/);
+  reply(inFlight);
+  await getRun(db(), runId);
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+  reply(done);
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: 0.003 });
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 0, remainingUsd: 0.005, heldUsd: 0 });
+});
+
+const failPause = `CREATE TRIGGER fail_pause BEFORE UPDATE ON api_hub__settings
+  BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`;
+test("a capped call can use the remaining funds once a fixed acceptance is durable", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  const accepted = Promise.withResolvers<Response>();
+  const dispatched = Promise.withResolvers<void>();
+  fetcher.mockImplementationOnce(() => {
+    dispatched.resolve();
+    return accepted.promise;
+  });
+  const first = call(db(), args, "agent");
+  await dispatched.promise;
+  expect(budget(db()).daily).toMatchObject({ remainingUsd: 0, unconfirmed: 1 });
+  const next = { ...args, requestId: "next" };
+  reply(contract);
+  await expect(call(db(), next, "agent")).rejects.toThrow(/unknown/);
+  accepted.resolve(Response.json(inFlight, { status: 202 }));
+  expect(await first).toMatchObject({ status: "pending" });
+  expect(budget(db()).daily).toMatchObject({ remainingUsd: 0.004, unconfirmed: 0 });
+  reply(contract);
+  reply({ ...done, runId: "other" });
+  expect(await call(db(), next, "agent")).toMatchObject({ status: "ok", actualUsd: 0.003 });
+});
+
+test.each([
+  { price: usageQuote },
+  { cost: price(0.009).amount },
+  { credentialSource: "workspace", vendorReportedCost: price(0.009).amount },
+])("a failed pause on acceptance preserves the remote job and billing evidence (%j)", async (change) => {
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.012 });
+  sqlite.sqlite.exec(failPause);
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json({ ...inFlight, ...change }, { status: 202 }));
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({ status: "pending", remoteId: done.runId, actualUsd: null });
+  expect(await call(db(), args, "agent")).toMatchObject({ runId: run.runId, status: "pending" });
+  for (const period of [budget(db()).daily, budget(db()).weekly])
+    expect(period).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: 0.004 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown|paused/);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
+  sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+  reply({ ...done, cost: price(0).amount, billing: undefined });
+  const result = await getRun(db(), run.runId);
+  if ("price" in change) {
+    expect(result).toMatchObject({ status: "ok", actualUsd: 0 });
+  } else {
+    expect(result).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
+    expect((await api("settle", { runId: run.runId, actualUsd: 0.009 })).status).toBe(200);
+  }
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 0, heldUsd: 0 });
+});
+
+test("a failed receipt and recovery write cannot leave a reusable Monid allowance", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  sqlite.sqlite.exec(`CREATE TRIGGER fail_run BEFORE UPDATE ON api_hub__runs
+    BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json({ ...inFlight, price: usageQuote }, { status: 202 }));
+  await expect(call(db(), args, "agent")).rejects.toThrow();
+  sqlite.sqlite.exec("DROP TRIGGER fail_run");
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: 0.004 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown/);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
+});
+
 test.each([
   usageQuote,
   { ...contract.price, type: "METERED" },
@@ -1092,23 +1193,22 @@ test.each([0.004, 0.004001])("Monid compares a 202 charge of %s with the origina
 });
 
 test.each([{ cost: price(0.009).amount }, { price: usageQuote }])(
-  "a pending billing change and the spending pause commit together (%j)",
+  "a failed pause during polling retains evidence even if the next quote looks safe (%j)",
   async (change) => {
     setup();
     configure({ dailyUsd: 0.008 });
     reply(contract);
     reply(inFlight);
     const { runId } = await call(db(), args, "agent");
-    sqlite.sqlite.exec(`CREATE TRIGGER fail_pause BEFORE UPDATE ON api_hub__settings
-      BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
-    reply({ ...inFlight, ...change });
-    await expect(getRun(db(), runId)).rejects.toThrow();
-    expect(policy(db()).paused).toBe(false);
-    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0.004, unconfirmed: 0 });
-    sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+    sqlite.sqlite.exec(failPause);
     reply({ ...inFlight, ...change });
     expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
-    expect(policy(db()).paused).toBe(true);
+    expect(policy(db()).paused).toBe(false);
+    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+    sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+    reply(inFlight);
+    expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
+    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
   },
 );
 test.each([
@@ -1150,10 +1250,7 @@ test.each([
   reply(contract);
   await expect(call(db(), { ...args, requestId: "blocked" }, "agent")).rejects.toThrow(/paused/);
 });
-test.each([
-  { vendorCalls: [] },
-  { vendorCalls: [platformAttempt] },
-])("valid Monid platform histories still settle an explicit zero receipt (%j)", async (history) => {
+test.each([{}, { vendorCalls: [] }])("an ordinary Monid run can settle at zero (%j)", async (history) => {
   setup();
   configure({ dailyUsd: 0.008 });
   reply(contract);
@@ -1161,6 +1258,33 @@ test.each([
   expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: 0, biller: "Monid" });
   expect(policy(db()).paused).toBe(false);
   expect(budget(db()).daily.remainingUsd).toBe(0.008);
+});
+test.each([
+  { credentialSource: "platform" },
+  { credentialSource: "platform", vendorCalls: [] },
+  { credentialSource: "platform", vendorCalls: [platformAttempt] },
+  { vendorCalls: [platformAttempt] },
+])("the first Monid platform signal requires evidence of a refused workspace attempt (%j)", async (signal) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  const receipt = { ...done, ...signal, cost: price(0).amount, billing: undefined };
+  reply(contract);
+  reply({ ...inFlight, ...signal });
+  const { runId } = await call(db(), args, "agent");
+  expect(policy(db()).paused).toBe(true);
+  expect(budget(db()).daily).toMatchObject({ remainingUsd: 0, unconfirmed: 1 });
+  reply(receipt);
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect((await api("settle", { runId, actualUsd: 0 })).status).toBe(200);
+  configure({ paused: false });
+  reply(contract);
+  reply(receipt);
+  expect(await call(db(), { ...args, requestId: "direct" }, "agent")).toMatchObject({
+    actualUsd: null,
+    canSettle: true,
+  });
+  expect(policy(db()).paused).toBe(true);
 });
 test("a Monid poll revealing a workspace key pauses spending before the next automatic call", async () => {
   setup();
@@ -1387,11 +1511,11 @@ test.each([
   expect(budget(db()).daily.heldUsd).toBe(expected === null ? 0.004 : 0);
 });
 
-test("a verified workspace refusal followed by platform fallback can settle on a later poll", async () => {
+test.each(["workspace", "platform"])("verified fallback settles after a %s signal", async (source) => {
   setup();
   configure({ dailyUsd: 0.008 });
   reply(contract);
-  reply({ ...inFlight, credentialSource: "workspace" });
+  reply({ ...inFlight, credentialSource: source });
   const { runId } = await call(db(), args, "agent");
   reply({
     ...done,
@@ -1510,7 +1634,7 @@ test("a gateway charge without a source cannot confirm a previously observed wor
   setup();
   configure({ dailyUsd: 0.008 });
   reply(contract);
-  reply({ ...inFlight, credentialSource: "platform" });
+  reply(inFlight);
   const { runId } = await call(db(), args, "agent");
   expect(policy(db()).paused).toBe(false);
   expect(budget(db()).daily).toMatchObject({ remainingUsd: 0.004, unconfirmed: 0 });
@@ -2468,7 +2592,8 @@ test("a mismatched tag cannot settle a Monid poll, and a matching tag still work
 const provider402 = { ...done, billing: undefined, output: undefined, providerResponse: { httpStatus: 402 } };
 test.each([
   [{}, 0],
-  [{ vendorCalls: [platformAttempt] }, 0],
+  [{ vendorCalls: [platformAttempt] }, null],
+  [{ credentialSource: "platform" }, null],
   [{ vendorCalls: [{}, platformAttempt] }, null],
   [{ cost: price(0.002).amount }, 0.002],
   [{ billing: { reportedCost: { currency: "USD", unit: "MICRO_DOLLAR", value: 1000 } } }, 0.001],
