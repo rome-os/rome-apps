@@ -918,6 +918,129 @@ test("polling an upstream job with a zero gateway cost cannot turn it into a fre
   expect(budget(db()).daily.unconfirmed).toBe(1);
 });
 
+const inFlight = { runId: done.runId, provider: done.provider, endpoint: done.endpoint, status: "RUNNING" };
+test("a Monid poll revealing a workspace key pauses spending before the next automatic call", async () => {
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.012 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json(inFlight, { status: 202 }));
+  const { runId } = await call(db(), args, "agent");
+  expect(budget(db()).daily.remainingUsd).toBe(0.004);
+  reply({ ...inFlight, credentialSource: "workspace", vendorReportedCost: price(0.01).amount });
+  const pending = await getRun(db(), runId);
+  expect(pending).toMatchObject({
+    status: "pending",
+    biller: "everyinfra (workspace key)",
+    actualUsd: null,
+    remoteId: done.runId,
+  });
+  expect(policy(db()).paused).toBe(true);
+  for (const period of [budget(db()).daily, budget(db()).weekly]) {
+    expect(period).toMatchObject({ heldUsd: 0.004, spentUsd: 0, unconfirmed: 1, remainingUsd: 0 });
+  }
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "second" }, "agent")).rejects.toThrow(/paused/);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
+  reply({ ...inFlight, status: "STOPPING", cost: price(0).amount });
+  expect(await getRun(db(), runId)).toMatchObject({
+    status: "pending",
+    biller: pending.biller,
+    actualUsd: null,
+  });
+  reply({ ...done, billing: undefined, cost: price(0).amount });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
+  configure({ paused: false });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "third" }, "agent")).rejects.toThrow(/unknown/);
+  expect((await api("settle", { runId, actualUsd: 0.006 })).status).toBe(200);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.006, remainingUsd: 0.002 });
+});
+
+test.each([
+  { byok: { credentialVersion: 1 } },
+  { vendorCalls: [{ credentialSource: "workspace" }] },
+  { vendorReportedCost: price(0.003).amount },
+  { fallbackReason: "invalid_key" },
+  { fallbackSkippedReason: "max_cost" },
+  { fallbackEstimate: price(0.005).amount },
+  { credentialSource: "platform", vendorCalls: [{ credentialSource: "workspace" }] },
+])("in-flight workspace evidence %j cannot be cleared by a bare Monid receipt", async (evidence) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...inFlight, ...evidence, providerResponse: { httpStatus: 503 } });
+  const pending = await call(db(), args, "agent");
+  expect(pending).toMatchObject({
+    status: "pending",
+    actualUsd: null,
+    biller: expect.stringContaining("workspace"),
+  });
+  expect(policy(db()).paused).toBe(true);
+  reply({ ...done, cost: price(0).amount, billing: undefined });
+  expect(await getRun(db(), pending.runId)).toMatchObject({ actualUsd: null, canSettle: true });
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004, remainingUsd: 0 });
+});
+
+test("a Monid acceptance preserves key evidence but only a final vendor charge can settle it", async () => {
+  setup();
+  configure();
+  reply(contract);
+  const workspaceRun = { ...inFlight, credentialSource: "workspace" };
+  fetcher.mockResolvedValueOnce(Response.json(workspaceRun, { status: 202 }));
+  const { runId } = await call(db(), args, "agent");
+  expect(policy(db()).paused).toBe(true);
+  reply({
+    ...workspaceRun,
+    status: "COMPLETED",
+    cost: price(0).amount,
+    vendorReportedCost: price(0.003).amount,
+  });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
+});
+
+test("an overlapping Monid poll cannot settle against an outdated platform biller", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const delayed = Promise.withResolvers<Response>();
+  fetcher.mockImplementationOnce(() => delayed.promise);
+  const poll = getRun(db(), runId);
+  reply({ ...inFlight, credentialSource: "workspace" });
+  await getRun(db(), runId);
+  delayed.resolve(Response.json({ ...done, billing: undefined, cost: price(0).amount }));
+  expect(await poll).toMatchObject({ actualUsd: null, biller: expect.stringContaining("workspace") });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  reply({
+    ...done,
+    credentialSource: "platform",
+    vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, { credentialSource: "platform" }],
+  });
+  expect(await getRun(db(), runId)).toMatchObject({
+    status: "ok",
+    biller: "Monid (fallback)",
+    actualUsd: 0.003,
+  });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
+});
+
+test("a gateway charge without a source cannot confirm a previously observed workspace bill", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...inFlight, credentialSource: "platform" });
+  const { runId } = await call(db(), args, "agent");
+  expect(policy(db()).paused).toBe(false);
+  expect(budget(db()).daily).toMatchObject({ remainingUsd: 0.004, unconfirmed: 0 });
+  reply({ ...inFlight, vendorCalls: [{ credentialSource: "workspace" }] });
+  await getRun(db(), runId);
+  reply(done);
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+});
+
 function sftSearch(name: "reddit" | "x", fields: Record<string, unknown>) {
   return {
     ...contract,

@@ -398,6 +398,9 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
     (tx) => {
       const current = tx.select().from(runs).where(eq(runs.id, r.id)).get()!;
       if (!["submitting", "pending"].includes(current.status)) return current;
+      // Another poll may have discovered a workspace key while this one was in flight.
+      // Discard a stale settlement and let the next lookup use the updated biller.
+      if (r.gateway === "monid" && current.biller !== r.biller) return current;
       const result = tx
         .update(runs)
         .set({
@@ -418,11 +421,7 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
         result.gateway === "monid" &&
         (changedBiller || (result.actual !== null && result.actual > result.reserved))
       ) {
-        const next = { ...policy(db), paused: true };
-        tx.insert(settings)
-          .values({ id: 1, policy: next })
-          .onConflictDoUpdate({ target: settings.id, set: { policy: next } })
-          .run();
+        pauseSpending(tx);
       }
       return result;
     },

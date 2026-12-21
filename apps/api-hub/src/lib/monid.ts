@@ -353,6 +353,35 @@ export async function inspectMonid(e: Endpoint, key: string) {
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
   return { entry, schema: row.input, pricing: row.price };
 }
+function credentialEvidence(row: Record<string, unknown>) {
+  const calls = Array.isArray(row.vendorCalls) ? row.vendorCalls.map(record) : [];
+  const last = calls.at(-1)?.credentialSource;
+  const source = row.credentialSource ?? last;
+  const workspace =
+    source === "workspace" ||
+    row.vendorReportedCost != null ||
+    row.byok != null ||
+    calls.some((c) => c.credentialSource === "workspace") ||
+    row.fallbackReason != null ||
+    row.fallbackSkippedReason != null ||
+    row.fallbackEstimate != null;
+  const conflict =
+    (last != null && last !== source) ||
+    (source != null && source !== "workspace" && source !== "platform") ||
+    (source === "platform" && (row.fallbackSkippedReason != null || row.vendorReportedCost != null));
+  return { calls, source, workspace, conflict };
+}
+
+function pendingRun(row: Record<string, unknown>, entry: Endpoint, remoteId: string): Outcome {
+  // A workspace key can invalidate the spending cap before any charge is final.
+  // Omit the biller on a neutral poll so it cannot reset earlier evidence.
+  const { source, workspace, conflict } = credentialEvidence(row);
+  const pending: Outcome = { remoteId, status: "pending", actual: null };
+  if (source === "workspace" && !conflict) pending.biller = entry.provider + workspaceKeySuffix;
+  else if (workspace || conflict) pending.biller = uncertainBiller;
+  return pending;
+}
+
 function settlement(
   row: Record<string, unknown>,
   entry: Endpoint,
@@ -361,29 +390,17 @@ function settlement(
   const { provider } = entry;
   const charges = gatewayCharges(row);
   const gatewayCost = charges[0] ?? null;
-  const calls = Array.isArray(row.vendorCalls) ? row.vendorCalls.map(record) : [];
-  const last = calls.at(-1)?.credentialSource;
-  const source = row.credentialSource ?? last;
-  const workspace =
-    row.byok != null ||
-    calls.some((c) => c.credentialSource === "workspace") ||
-    row.fallbackReason != null ||
-    row.fallbackSkippedReason != null ||
-    row.fallbackEstimate != null;
+  const { calls, source, workspace, conflict } = credentialEvidence(row);
   const uncertain = { actual: null, biller: uncertainBiller };
-  if (charges.some((amount) => amount === null || amount !== gatewayCost)) return uncertain;
-  if (source === "platform" && row.fallbackSkippedReason != null) return uncertain;
-  if (last != null && last !== source) return uncertain;
+  if (conflict || charges.some((amount) => amount === null || amount !== gatewayCost)) return uncertain;
   if (source === "workspace") {
     // The gateway can charge zero while the upstream account is charged independently.
     const vendorCost = usd(row.vendorReportedCost);
     if (gatewayCost !== null && gatewayCost !== 0) return uncertain;
     return { actual: vendorCost === null ? null : micro(vendorCost), biller: provider + workspaceKeySuffix };
   }
-  if (row.vendorReportedCost != null || (source !== "platform" && (source != null || workspace)))
-    return uncertain;
-  // A zero gateway receipt cannot clear an unverified upstream charge, including on a later poll.
-  if (source == null && gatewayCost === 0 && entry.biller !== monidPlatformBiller) return uncertain;
+  // A gateway amount alone cannot settle a possible workspace charge from an earlier poll.
+  if (source == null && (workspace || entry.biller !== monidPlatformBiller)) return uncertain;
   // A verified provider 402 carries no platform fee. Never infer a free workspace call.
   if (
     provider402 &&
@@ -466,7 +483,7 @@ export async function runMonid(
     throw new RequestError("Run identity changed.");
   // A 202 is only an acknowledgement, even if the job already reports a terminal state.
   // Keep the reservation and retrieve the full receipt using the verified remote ID.
-  if (res.status === 202) return { remoteId, status: "pending", actual: null };
+  if (res.status === 202) return pendingRun(row, e, remoteId);
   const code = record(row.providerResponse).httpStatus;
   const status = typeof row.status === "string" ? row.status : "";
   // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.
@@ -499,7 +516,7 @@ export async function runMonid(
   // A provider attempt can fail while the run is still in progress. Only
   // known terminal states carry a final charge and end polling.
   if (status !== "COMPLETED" && !["FAILED", "STOPPED", "CANCELLED", "CANCELED"].includes(status)) {
-    return { remoteId, status: "pending", actual: null };
+    return pendingRun(row, e, remoteId);
   }
   // Submission relays provider 402 as 502. Lookup returns a stored receipt under HTTP 200.
   const provider402 = status === "COMPLETED" && code === 402 && res.status === (remote ? 200 : 502);
