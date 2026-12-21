@@ -10,7 +10,12 @@ export function testDb(filename = ":memory:", migrate = true) {
   const sqlite = new DatabaseSync(filename);
   sqlite.exec("PRAGMA busy_timeout=5000");
   if (migrate)
-    for (const file of ["0000_initial", "0001_guardian_settlement", "0002_spending_concurrency"])
+    for (const file of [
+      "0000_initial",
+      "0001_guardian_settlement",
+      "0002_spending_concurrency",
+      "0003_monid_dispatch",
+    ])
       sqlite.exec(readFileSync(new URL("../src/db/migrations/" + file + ".sql", import.meta.url), "utf8"));
   const adapter = {
     prepare(text: string) {

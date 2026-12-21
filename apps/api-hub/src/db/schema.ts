@@ -53,6 +53,7 @@ export const runs = sqliteTable(
     confirmedAt: integer("confirmed_at"),
     remoteId: text("remote_id"),
     pollUntil: integer("poll_until").notNull().default(0),
+    monidDispatchPossible: integer("monid_dispatch_possible", { mode: "boolean" }).notNull().default(false),
     approval: text("approval"),
     output: text("output"),
   },

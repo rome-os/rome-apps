@@ -34,6 +34,8 @@ Search prioritizes direct keyword matches, availability and approval status. Suc
 
 Migration 0002 adds a policy revision and a per-run lookup lease. Budget saves must include the revision read with the form. A stale save returns HTTP 409 and the dashboard reloads the current policy for review. A dashboard or agent checking a Monid run already being polled gets the last stored state. The lease expires after 30 seconds if the worker stops.
 
+Migration 0003 records whether a Monid run may have reached the provider. A later `BLOCKED` receipt cannot clear a reservation if any earlier response indicated an attempt or charge. Verify the total in **Activity** in that case. The same safeguard applies to Monid jobs already pending during upgrade because their earlier receipts are unavailable. A confirmed pre-dispatch block on a new job still releases the hold, even if Monid selected a workspace credential.
+
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.
 
 The app keeps its own encrypted credentials on this instance. It does not import keys from other apps. Only the signed-in guardian can manage keys, spending rules and approvals. Approval requests expire after 15 minutes. Encrypted results are cleared on subsequent activity after 24 hours. Usage records remain for budgeting and history. Keep the instance and its backups private.

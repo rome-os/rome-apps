@@ -61,6 +61,7 @@ export type Outcome = {
   status: "pending" | "ok" | "failed" | "unknown";
   actual: number | null;
   remoteId?: string;
+  monidDispatchPossible?: boolean;
   provider?: string;
   biller?: string;
   data?: unknown;

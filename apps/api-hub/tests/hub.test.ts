@@ -13,7 +13,7 @@ import { testDb } from "./sqlite";
 import { monid } from "../src/lib/monid";
 import { treg } from "../src/lib/treg";
 import { fal } from "../src/lib/fal";
-import { setAccount } from "../src/lib/accounts";
+import { account, credential, setAccount } from "../src/lib/accounts";
 import { upsert, search, searchSchema, connections, synchronize } from "../src/lib/catalog";
 import { budget, periods, policy, decisions } from "../src/lib/budget";
 import { call, callSchema, resolveApproval, getRun, history } from "../src/lib/runs";
@@ -196,6 +196,47 @@ test("account secret is encrypted and no management route trusts loopback or vis
   expect(await response.text()).not.toContain(key);
   expect((await api("connection", { gateway: "monid", enabled: true, key: null })).ok).toBe(true);
   expect(connections(db()).find((c) => c.gateway === "monid")?.configured).toBe(false);
+});
+function setupSharedAccount() {
+  const file = "file:account-race?mode=memory&cache=shared";
+  sqlite.close();
+  sqlite = testDb(file);
+  setup();
+  return file;
+}
+// Interleave a second SQLite writer at an exact statement boundary, without timers.
+function interleaveAccountWrite(
+  file: string,
+  statement: RegExp,
+  change: (other: typeof sqlite.db.connection) => void,
+) {
+  const prepare = sqlite.sqlite.prepare.bind(sqlite.sqlite);
+  const hook = vi.spyOn(sqlite.sqlite, "prepare").mockImplementation((sql) => {
+    if (statement.test(sql)) {
+      hook.mockRestore();
+      const other = testDb(file, false);
+      try {
+        change(other.db.connection);
+      } finally {
+        other.close();
+      }
+    }
+    return prepare(sql);
+  });
+}
+test.each([null, "replacement-key"])("a toggle preserves a concurrent key change (%s)", async (next) => {
+  const file = setupSharedAccount();
+  let changed: ReturnType<typeof account>;
+  interleaveAccountWrite(file, /insert into "api_hub__accounts"/i, (other) => {
+    setAccount(other, "monid", next, false);
+    changed = account(other, "monid");
+  });
+  const initial = account(db(), "monid");
+  expect((await api("connection", { gateway: "monid", enabled: true })).ok).toBe(true);
+  expect(changed).toBeDefined();
+  expect(account(db(), "monid")).toEqual({ ...changed, enabled: true });
+  expect(account(db(), "monid")!.revision).not.toBe(initial!.revision);
+  expect(credential(db(), "monid")).toBe(next ?? undefined);
 });
 test("private guardian only, default call previews without making a reservation", async () => {
   setup();
@@ -647,8 +688,11 @@ test("a zero treg gateway receipt leaves possible upstream charges unconfirmed",
   expect(budget(db()).daily.unconfirmed).toBe(1);
 });
 test("an interrupted submission cannot be replayed after recovery", async () => {
+  // Keep the interrupted submission and its recovery in the same budget day.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
   setup();
-  configure();
+  configure({ timeZone: "UTC" });
   reply(contract);
   await call(db(), args, "ui");
   db()
@@ -1141,6 +1185,24 @@ test("a failed Monid lookup releases its lease for immediate retry", async () =>
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
 });
 
+test("a concurrent rotation never sends the replacement key to poll the original job", async () => {
+  const file = setupSharedAccount();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  // Rotate during the route lookup between the revision check and HTTP dispatch.
+  interleaveAccountWrite(file, /from "api_hub__endpoints"/i, (other) => {
+    setAccount(other, "monid", "replacement-key", true);
+  });
+  reply(inFlight);
+  expect(await getRun(db(), runId)).toMatchObject({ status: "pending" });
+  expect(credential(db(), "monid")).toBe("replacement-key");
+  expect(fetcher.mock.calls.at(-1)![1].headers.Authorization).toBe("Bearer " + key);
+  await expect(getRun(db(), runId)).rejects.toThrow(/Original connection/);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
 test("an expired Monid lookup cannot settle or release a newer lookup's lease", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   setup();
@@ -1392,6 +1454,69 @@ const blocked = {
   price: contract.price,
 };
 const blockedByok = { ...blocked, byok: { credentialId: "test-credential", credentialVersion: 1 } };
+test.each([
+  { vendorReportedCost: price(0.009).amount },
+  { credentialSource: "workspace", cost: price(0).amount },
+  { vendorReportedCost: price(0.009).amount, cost: price(0.001).amount },
+  { fallbackReason: "invalid_key" },
+])("a contradictory Monid block pauses spending and allows reconciliation (%j)", async (extra) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...blocked, ...extra });
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({
+    status: "unknown",
+    actualUsd: null,
+    remoteId: blocked.runId,
+    biller: "Monid / workspace key",
+    canSettle: true,
+  });
+  expect(policy(db()).paused).toBe(true);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/paused/);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect((await api("settle", { runId: run.runId, actualUsd: 0.009 })).status).toBe(200);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009, remainingUsd: 0 });
+});
+test.each([
+  { vendorCalls: [{ credentialSource: "workspace", outcome: "answered", httpStatus: 200 }] },
+  { vendorCalls: [platformAttempt] },
+  { vendorCalls: [{}] },
+  { providerResponse: { httpStatus: 200 } },
+  { cost: price(0.003).amount },
+  { vendorReportedCost: price(0.009).amount },
+  { credentialSource: "workspace" },
+])("a later Monid block cannot erase prior dispatch evidence (%j)", async (evidence) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...inFlight, ...evidence });
+  const { runId } = await call(db(), args, "agent");
+  reply(inFlight);
+  expect(await getRun(db(), runId)).toMatchObject({ status: "pending" });
+  reply({ ...blocked, runId: done.runId });
+  expect(await getRun(db(), runId)).toMatchObject({
+    status: "unknown",
+    actualUsd: null,
+    biller: "Monid / workspace key",
+    canSettle: true,
+  });
+  expect(policy(db()).paused).toBe(true);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+});
+test("a selected workspace key alone does not imply dispatch before a Monid block", async () => {
+  setup();
+  reply(workspace);
+  const { runId } = await call(db(), args, "agent");
+  reply(workspace);
+  fetcher.mockResolvedValueOnce(Response.json({ ...inFlight, status: "READY" }, { status: 202 }));
+  expect(await resolveApproval(db(), runId, true)).toMatchObject({ status: "pending" });
+  reply({ ...blockedByok, runId: done.runId });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd: 0 });
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
 test("a workspace block with credential metadata leaves later capped reads available", async () => {
   setup();
   reply(workspace);

@@ -22,6 +22,13 @@
       "when": 1797866917154,
       "tag": "0002_spending_concurrency",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797868593710,
+      "tag": "0003_monid_dispatch",
+      "breakpoints": true
     }
   ]
 }

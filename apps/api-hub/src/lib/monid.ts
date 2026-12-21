@@ -395,7 +395,12 @@ function pendingRun(row: Record<string, unknown>, entry: Endpoint, remoteId: str
   // A workspace key can invalidate the spending cap before any charge is final.
   // Omit the biller on a neutral poll so it cannot reset earlier evidence.
   const { source, workspace, conflict } = credentialEvidence(row);
-  const pending: Outcome = { remoteId, status: "pending", actual: null };
+  const pending: Outcome = {
+    remoteId,
+    status: "pending",
+    actual: null,
+    monidDispatchPossible: hasDispatchEvidence(row),
+  };
   if (source === "workspace" && !conflict) pending.biller = entry.provider + workspaceKeySuffix;
   else if (workspace || conflict) pending.biller = uncertainBiller;
   return pending;
@@ -474,12 +479,30 @@ const blockedCredential = z.strictObject({
   credentialVersion: z.number().int(),
 });
 
+// A block is free only if neither this receipt nor an earlier poll suggests
+// a vendor attempt. A selected credential on its own is not an attempt.
+function hasDispatchEvidence(row: Record<string, unknown>) {
+  return (
+    (row.vendorCalls !== undefined && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0)) ||
+    row.credentialSource !== undefined ||
+    (row.byok !== undefined && !blockedCredential.safeParse(row.byok).success) ||
+    row.vendorReportedCost !== undefined ||
+    row.fallbackReason !== undefined ||
+    row.fallbackSkippedReason !== undefined ||
+    row.fallbackEstimate !== undefined ||
+    row.output != null ||
+    row.providerResponse != null ||
+    gatewayCharges(row).some((amount) => amount !== 0)
+  );
+}
+
 export async function runMonid(
   e: Endpoint,
   key: string,
   input: Input,
   runId: string,
   remote?: string,
+  priorDispatchPossible = false,
 ): Promise<Outcome> {
   const path = e.nativeId.slice(e.provider.length + 1);
   // Keep the receipt and first output slice inside the HTTP and agent response limits.
@@ -515,28 +538,15 @@ export async function runMonid(
   if (res.status === 202) return pendingRun(row, e, remoteId);
   const code = record(row.providerResponse).httpStatus;
   const status = typeof row.status === "string" ? row.status : "";
-  // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.
-  if (status === "BLOCKED" || (status === "TIMED_OUT" && (res.status === 408 || res.ok))) {
-    if (gatewayCharges(row).some((v) => v !== 0)) {
-      throw new RequestError("Unverified Monid no-charge receipt.", 502);
-    }
-    if (status === "BLOCKED") {
-      if (row.vendorCalls !== undefined && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0))
-        return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
-      if (
-        res.status !== 200 ||
-        row.credentialSource != null ||
-        (row.byok != null && !blockedCredential.safeParse(row.byok).success) ||
-        row.vendorReportedCost != null ||
-        row.fallbackReason != null ||
-        row.fallbackSkippedReason != null ||
-        row.fallbackEstimate != null ||
-        row.output != null ||
-        row.providerResponse != null
-      )
-        throw new RequestError("Conflicting Monid block receipt.", 502);
-      return { remoteId, status: "failed", actual: 0 };
-    }
+  if (status === "BLOCKED") {
+    if (res.status !== 200 || priorDispatchPossible || hasDispatchEvidence(row))
+      return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
+    return { remoteId, status: "failed", actual: 0 };
+  }
+  // A timeout can still involve a paid vendor call.
+  if (status === "TIMED_OUT" && (res.status === 408 || res.ok)) {
+    if (gatewayCharges(row).some((v) => v !== 0))
+      return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
     return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e) };
   }
   // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.

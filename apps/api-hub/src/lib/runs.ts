@@ -205,7 +205,7 @@ export async function call(
   }
   const route = current(db, routeId);
   const revision = account(db, route.gateway)?.revision;
-  const key = credential(db, route.gateway, !dryRun);
+  const key = credential(db, route.gateway, !dryRun, revision);
   const { entry: e } = await inspect(db, routeId);
   validate(e, input);
   const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
@@ -317,7 +317,7 @@ export async function call(
   );
   if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
   try {
-    const result = await execute(e, key!, input, row.id);
+    const result = await execute(e, key!, input, row);
     return finish(db, row, result);
   } catch {
     const uncertain = db
@@ -329,9 +329,10 @@ export async function call(
     return info(uncertain ?? find(db, row.id));
   }
 }
-function execute(e: Endpoint, key: string, input: Call["input"], runId: string, remote?: string) {
-  if (e.gateway === "monid") return runMonid(e, key, input, runId, remote);
-  if (e.gateway === "treg") return runTreg(e, key, input, runId, remote);
+function execute(e: Endpoint, key: string, input: Call["input"], run: Run) {
+  const remote = run.remoteId ?? undefined;
+  if (e.gateway === "monid") return runMonid(e, key, input, run.id, remote, run.monidDispatchPossible);
+  if (e.gateway === "treg") return runTreg(e, key, input, run.id, remote);
   return runFal(e, key, input, remote);
 }
 // Stop local tracking only after rechecking eligibility inside the transaction.
@@ -403,6 +404,7 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
+          monidDispatchPossible: current.monidDispatchPossible || !!outcome.monidDispatchPossible,
           output,
         })
         .where(eq(runs.id, r.id))
@@ -450,10 +452,9 @@ export async function getRun(db: DrizzleDb, runId: string) {
 }
 async function pollRun(db: DrizzleDb, row: Run) {
   if (!row.remoteId) return view(row);
-  const a = account(db, row.gateway);
-  if (row.revision !== a?.revision) throw new RequestError("Original connection no longer available.");
+  const key = credential(db, row.gateway, true, row.revision)!;
   // Check settlement against the original billing route, independent of later catalog refreshes.
   const entry = { ...current(db, row.routeId), biller: row.biller };
-  const result = await execute(entry, credential(db, row.gateway, true)!, {}, row.id, row.remoteId);
+  const result = await execute(entry, key, {}, row);
   return finish(db, row, result);
 }
