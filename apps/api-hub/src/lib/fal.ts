@@ -1,5 +1,17 @@
 import { z } from "@rome-os/app-runtime";
-import { id, modelInfo, makeRoute, money, operation, record, RequestError, text } from "./common.js";
+import {
+  fieldSchema,
+  intersectParam,
+  object,
+  id,
+  modelInfo,
+  makeRoute,
+  money,
+  operation,
+  record,
+  RequestError,
+  text,
+} from "./common.js";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import { query, request } from "./http.js";
 
@@ -86,6 +98,91 @@ async function pricing(nativeId: string, key: string) {
 export async function checkFal(key: string) {
   await pricing(image, key);
 }
+const fixedInputs = { num_images: 1, image_size: { width: 512, height: 512 }, enable_safety_checker: true };
+// Only interpret the small subset of the published schema needed for this fixed payload.
+const metadata = {
+  title: z.unknown().optional(),
+  description: z.unknown().optional(),
+  default: z.unknown().optional(),
+  examples: z.unknown().optional(),
+  example: z.unknown().optional(),
+};
+const numberConstraint = z.strictObject({
+  ...metadata,
+  type: z.enum(["integer", "number"]).optional(),
+  minimum: z.number().optional(),
+  maximum: z.number().optional(),
+  exclusiveMinimum: z.number().optional(),
+  exclusiveMaximum: z.number().optional(),
+  multipleOf: z.number().positive().optional(),
+  enum: z.array(z.number()).optional(),
+  const: z.number().optional(),
+});
+function permitsNumber(raw: unknown, n: number) {
+  const spec = numberConstraint.safeParse(raw).data;
+  return (
+    !!spec &&
+    n >= (spec.minimum ?? -Infinity) &&
+    n <= (spec.maximum ?? Infinity) &&
+    n > (spec.exclusiveMinimum ?? -Infinity) &&
+    n < (spec.exclusiveMaximum ?? Infinity) &&
+    (spec.multipleOf == null || Number.isInteger(n / spec.multipleOf)) &&
+    (spec.const == null || spec.const === n) &&
+    (!spec.enum || spec.enum.includes(n))
+  );
+}
+const sizeConstraint = z.strictObject({
+  ...metadata,
+  "x-fal-order-properties": z.array(z.string()).optional(),
+  type: z.literal("object").optional(),
+  $ref: z.string().optional(),
+  anyOf: z.array(z.unknown()).min(1).max(12).optional(),
+  required: z.array(z.string()).optional(),
+  enum: z.array(object).optional(),
+  properties: object.optional(),
+  additionalProperties: z.boolean().optional(),
+});
+// Support the model's inline size schema and its local ImageSize reference. Never fetch schema URLs.
+function permitsSize(raw: unknown, schemas: Record<string, unknown>, depth = 0): boolean {
+  if (depth > 3) return false;
+  const spec = sizeConstraint.safeParse(raw).data;
+  if (!spec) return false;
+  if (spec.$ref != null) {
+    const name = spec.$ref.match(/^#\/components\/schemas\/([\w.-]+)$/)?.[1];
+    if (!name || !permitsSize(schemas[name], schemas, depth + 1)) return false;
+  }
+  if (spec.anyOf && !spec.anyOf.some((s) => permitsSize(s, schemas, depth + 1))) return false;
+  const size = fixedInputs.image_size;
+  if (spec.required?.some((k) => !Object.hasOwn(size, k))) return false;
+  if (
+    spec.enum &&
+    !spec.enum.some((v) => v.width === size.width && v.height === size.height && Object.keys(v).length === 2)
+  )
+    return false;
+  const props = spec.properties ?? {};
+  return Object.entries(size).every(([name, n]) =>
+    Object.hasOwn(props, name) ? permitsNumber(props[name], n) : spec.additionalProperties !== false,
+  );
+}
+const promptConstraint = z.strictObject({ ...metadata, ...fieldSchema.shape }).pipe(fieldSchema);
+const safetyConstraint = z
+  .strictObject({
+    ...metadata,
+    type: z.literal("boolean").optional(),
+    const: z.literal(true).optional(),
+    enum: z
+      .array(z.boolean())
+      .refine((choices) => choices.includes(true))
+      .optional(),
+  })
+  .optional();
+function permitsFixedInputs(props: Record<string, unknown>, schemas: Record<string, unknown>) {
+  return (
+    permitsNumber(props.num_images, fixedInputs.num_images) &&
+    permitsSize(props.image_size, schemas) &&
+    safetyConstraint.safeParse(props.enable_safety_checker).success
+  );
+}
 export async function inspectFal(e: Endpoint, key?: string) {
   const { row } = await request(
     "fal",
@@ -98,14 +195,22 @@ export async function inspectFal(e: Endpoint, key?: string) {
     schemas = record(record(open.components).schemas);
   const schema = record(Object.entries(schemas).find(([name]) => name.endsWith("Input"))?.[1]);
   const props = record(schema.properties);
-  if (entry.supported)
+  if (entry.supported) {
+    const prompt = promptConstraint.safeParse(props.prompt).data;
+    const reviewed = entry.fields[0]!;
+    const field =
+      prompt &&
+      intersectParam(
+        { ...prompt, name: "prompt", required: true, description: reviewed.description },
+        reviewed,
+      );
+    entry.fields = field ? [field] : [];
     entry.supported =
-      record(props.prompt).type === "string" &&
-      !!props.image_size &&
-      !!props.num_images &&
+      !!field &&
+      permitsFixedInputs(props, schemas) &&
       Array.isArray(schema.required) &&
-      schema.required.every((k) => k === "prompt");
-  else
+      schema.required.every((k) => k === "prompt" || Object.hasOwn(fixedInputs, k));
+  } else
     entry.fields = Object.entries(props)
       .slice(0, 24)
       .map(([name, p]) => ({
@@ -126,9 +231,7 @@ export async function runFal(e: Endpoint, key: string, input: Input, remote?: st
   if (!remote) {
     const { row } = await request("queue", "/" + image, key, {
       prompt: input.prompt,
-      num_images: 1,
-      image_size: { width: 512, height: 512 },
-      enable_safety_checker: true,
+      ...fixedInputs,
     });
     return { status: "pending", remoteId: id.parse(row.request_id), actual: null };
   }
@@ -136,7 +239,10 @@ export async function runFal(e: Endpoint, key: string, input: Input, remote?: st
   const { row } = await request("queue", path + "/status", key);
   if (row.request_id !== remote) throw new RequestError("Unexpected request identity.");
   if (row.status !== "COMPLETED") return { status: "pending", remoteId: remote, actual: null };
-  if (row.error) return { status: "failed", remoteId: remote, actual: null };
+  // A completed queue error identifies a failed generation. Transport failures alone cannot settle it.
+  if (text(row.error)) return { status: "failed", remoteId: remote, actual: 0 };
+  if (row.error != null || row.error_type != null)
+    return { status: "unknown", remoteId: remote, actual: null };
   const { data } = await request("queue", path, key);
   return { status: "ok", data, remoteId: remote, actual: null };
 }

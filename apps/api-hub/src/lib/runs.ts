@@ -135,7 +135,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
   const { entry: e } = await inspect(db, routeId);
   validate(e, input);
   const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
-  const initial = check(e, budget(db));
+  const initial = check(e, budget(db), args.approvalOnly);
   const exceeds = maxCostUsd !== undefined && (!initial.bounded || estimated > micro(maxCostUsd));
   const reason = "Cannot guarantee the requested ceiling.";
   if (dryRun)
@@ -156,7 +156,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
       if (!a?.enabled || !a.encrypted || a.revision !== revision)
         throw new RequestError("Connection changed. Preview again.");
       const state = budget(db);
-      const decision = check(e, state);
+      const decision = check(e, state, args.approvalOnly);
       const quote = fingerprint([
         e.routeId,
         e.operation,
@@ -197,7 +197,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
         return { row, send: true };
       }
       const runId = randomUUID(),
-        send = decision.auto && !args.approvalOnly;
+        send = decision.auto;
       const row = tx
         .insert(runs)
         .values({
@@ -223,7 +223,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
                 JSON.stringify({
                   call: args,
                   quote,
-                  warning: decision.auto ? "Confirmation requested" : decision.reason,
+                  warning: decision.reason,
                   unit: e.unit,
                   limitations: e.limitations,
                   bounded: decision.bounded,

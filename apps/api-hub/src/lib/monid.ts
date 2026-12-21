@@ -168,6 +168,8 @@ const inspectBilling = z.object({
   vendorCalls: z.never().optional(),
   vendorReportedCost: z.never().optional(),
   fallbackReason: z.never().optional(),
+  fallbackSkippedReason: z.never().optional(),
+  fallbackEstimate: z.never().optional(),
 });
 
 function usd(val: unknown) {
@@ -319,8 +321,13 @@ function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome
   const last = calls.at(-1)?.credentialSource;
   const source = row.credentialSource ?? last;
   const workspace =
-    row.byok != null || calls.some((c) => c.credentialSource === "workspace") || row.fallbackReason != null;
+    row.byok != null ||
+    calls.some((c) => c.credentialSource === "workspace") ||
+    row.fallbackReason != null ||
+    row.fallbackSkippedReason != null ||
+    row.fallbackEstimate != null;
   const uncertain = { actual: null, biller: uncertainBiller };
+  if (source === "platform" && row.fallbackSkippedReason != null) return uncertain;
   if (last != null && last !== source) return uncertain;
   if (source === "workspace") {
     // The gateway can charge zero while the upstream account is charged independently.
@@ -360,6 +367,12 @@ const refusedBeforeRun = z.discriminatedUnion("code", [
   gatewayError.extend({ code: z.literal(429), errorCode: z.enum(["RATE_LIMITED", "SANDBOX_LIMIT_REACHED"]) }),
 ]);
 
+// RunBlocked can identify the selected workspace credential even before vendor dispatch.
+const blockedCredential = z.strictObject({
+  credentialId: z.string().min(1),
+  credentialVersion: z.number().int(),
+});
+
 export async function runMonid(
   e: Endpoint,
   key: string,
@@ -389,22 +402,14 @@ export async function runMonid(
     return { status: "failed", actual: 0 };
   }
   const remoteId = id.parse(row.runId);
-  if (
-    (remote && remote !== remoteId) ||
-    (row.provider && row.provider !== e.provider) ||
-    (row.endpoint && row.endpoint !== path)
-  )
+  if ((remote && remote !== remoteId) || row.provider !== e.provider || row.endpoint !== path)
     throw new RequestError("Run identity changed.");
   const code = record(row.providerResponse).httpStatus;
   const status = text(row.status);
   // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.
   if (row.status === "BLOCKED" || (row.status === "TIMED_OUT" && (res.status === 408 || res.ok))) {
     const billing = record(row.billing);
-    if (
-      row.provider !== e.provider ||
-      row.endpoint !== path ||
-      [row.cost, billing.reportedCost, billing.actualCost].some((v) => v != null && usd(v) !== 0)
-    ) {
+    if ([row.cost, billing.reportedCost, billing.actualCost].some((v) => v != null && usd(v) !== 0)) {
       throw new RequestError("Unverified Monid no-charge receipt.", 502);
     }
     if (row.status === "BLOCKED") {
@@ -412,10 +417,11 @@ export async function runMonid(
         res.status !== 200 ||
         (row.vendorCalls != null && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0)) ||
         row.credentialSource != null ||
-        row.byok != null ||
+        (row.byok != null && !blockedCredential.safeParse(row.byok).success) ||
         row.vendorReportedCost != null ||
         row.fallbackReason != null ||
         row.fallbackSkippedReason != null ||
+        row.fallbackEstimate != null ||
         row.output != null ||
         row.providerResponse != null
       )
@@ -425,13 +431,7 @@ export async function runMonid(
     return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e) };
   }
   // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.
-  if (
-    !res.ok &&
-    (row.status !== "COMPLETED" ||
-      row.provider !== e.provider ||
-      row.endpoint !== path ||
-      (code === 402 ? 502 : code) !== res.status)
-  ) {
+  if (!res.ok && (row.status !== "COMPLETED" || (code === 402 ? 502 : code) !== res.status)) {
     throw new RequestError("Unverified Monid run receipt.", 502);
   }
   const failed = typeof code === "number" && (code < 200 || code >= 300);

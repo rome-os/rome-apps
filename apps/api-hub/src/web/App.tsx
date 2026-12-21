@@ -20,10 +20,10 @@ import {
 import { Button } from "@rome-os/ui/button";
 import { Input } from "@rome-os/ui/input";
 import { Badge } from "@rome-os/ui/badge";
-import { Activity, Network, Search, Wallet, KeyRound, RefreshCw } from "lucide-react";
+import { ClipboardCheck, Activity, Network, Search, Wallet, KeyRound, RefreshCw } from "lucide-react";
 import { api, useLanguage } from "./helpers";
 import { Explore } from "./Explore";
-import { Json, money, useTask, Notice } from "./shared";
+import { decisionText, Json, money, useTask, Notice } from "./shared";
 import type { connections } from "../lib/catalog";
 import type { history } from "../lib/runs";
 import type { budget } from "../lib/budget";
@@ -52,7 +52,8 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const nav = [
     ["", t("探索", "Explore"), Search],
     ["connections", t("接入", "Connections"), Network],
-    ["budget", t("预算", "Budget") + (pending ? " (" + pending + ")" : ""), Wallet],
+    ["approvals", t("审批", "Approvals") + (pending ? " (" + pending + ")" : ""), ClipboardCheck],
+    ["budget", t("预算", "Budget"), Wallet],
     ["activity", t("记录", "Activity"), Activity],
   ] as const;
   return (
@@ -105,6 +106,8 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
                 <Connection key={c.gateway} item={c} reload={reload} />
               ))}
             </>
+          ) : path === "approvals" ? (
+            <Approvals state={state} reload={reload} />
           ) : path === "budget" ? (
             <Budget state={state} reload={reload} />
           ) : path === "activity" ? (
@@ -208,22 +211,20 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
     </section>
   );
 }
-function Budget({ state, reload }: { state: State; reload: Reload }) {
+function Approvals({ state, reload }: { state: State; reload: Reload }) {
   const t = useLanguage(),
     task = useTask(),
     b = state.budget;
-  const [p, set] = useState<Policy>(b.policy);
-  useEffect(() => set(b.policy), [b.policy]);
-  const inputs = [
-    ["autoBelowUsd", t("单次免确认线", "Auto-approve below")],
-    ["dailyUsd", t("每日限额", "Daily limit")],
-    ["weeklyUsd", t("每周限额", "Weekly limit")],
-  ] as const;
   return (
     <>
       <SectionTitle>
         {t("待批准", "Waiting for approval")} · {state.history.pending.length}
       </SectionTitle>
+      {!state.history.pending.length && (
+        <p className="text-muted-foreground">
+          {t("目前没有待批准的请求。", "No requests need your approval.")}
+        </p>
+      )}
       {state.history.pending.map((r) => (
         <section key={r.runId} className="grid gap-2 border-b pb-4">
           <strong className="break-all">
@@ -234,8 +235,9 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
           </span>
           <Json data={r.call.input} />
           <p>
-            {r.warning} · {r.bounded ? t("最高", "Maximum") : t("参考单价", "Indicative rate")}{" "}
-            {money(r.estimateUsd)} / {r.unit}
+            {decisionText(r.warning, t)} ·{" "}
+            {r.bounded ? t("最高", "Maximum") : t("参考单价", "Indicative rate")} {money(r.estimateUsd)} /{" "}
+            {r.unit}
           </p>
           {r.bounded && r.estimateUsd !== null && (
             <p>
@@ -284,6 +286,23 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
           </div>
         </section>
       ))}
+      <Notice task={task} />
+    </>
+  );
+}
+function Budget({ state, reload }: { state: State; reload: Reload }) {
+  const t = useLanguage(),
+    task = useTask(),
+    b = state.budget;
+  const [p, set] = useState<Policy>(b.policy);
+  useEffect(() => set(b.policy), [b.policy]);
+  const inputs = [
+    ["autoBelowUsd", t("单次免确认线", "Auto-approve below")],
+    ["dailyUsd", t("每日限额", "Daily limit")],
+    ["weeklyUsd", t("每周限额", "Weekly limit")],
+  ] as const;
+  return (
+    <>
       <Notice task={task} />
       {b.weekly.unconfirmed > 0 && (
         <p role="status">

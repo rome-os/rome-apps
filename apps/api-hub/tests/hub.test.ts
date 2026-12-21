@@ -845,6 +845,8 @@ test.each([
   { byok: { credentialVersion: 1 } },
   { vendorCalls: [{ credentialSource: "workspace" }] },
   { vendorReportedCost: price(0.001).amount },
+  { fallbackSkippedReason: "max_cost" },
+  { fallbackEstimate: price(0.003).amount },
 ])("incomplete BYOK metadata is never a free platform receipt (%j)", async (evidence) => {
   setup();
   configure();
@@ -1050,6 +1052,24 @@ const blocked = {
   reason: "Workspace cap reached",
   price: contract.price,
 };
+const blockedByok = { ...blocked, byok: { credentialId: "test-credential", credentialVersion: 1 } };
+test("a workspace block with credential metadata leaves later capped reads available", async () => {
+  setup();
+  reply(workspace);
+  await call(db(), args, "agent");
+  reply(workspace);
+  reply(blockedByok);
+  const result = await resolveApproval(db(), history(db()).pending[0]!.runId, true);
+  configure({ dailyUsd: 0.004, weeklyUsd: 0.004 });
+  for (const period of [budget(db()).daily, budget(db()).weekly]) {
+    expect(period).toMatchObject({ spentUsd: 0, heldUsd: 0, unconfirmed: 0, remainingUsd: 0.004 });
+  }
+  expect(result).toMatchObject({ status: "failed", actualUsd: 0, remoteId: blocked.runId });
+  reply(contract);
+  expect(await call(db(), { ...args, requestId: "next", dryRun: true }, "agent")).toMatchObject({
+    decision: { allowed: true, auto: true },
+  });
+});
 const validationRefusal = { code: 400, errorCode: "VALIDATION_FAILED", message: "Bad input." };
 const scopeRefusal = { code: 403, errorCode: "INSUFFICIENT_SCOPE", message: "Missing scope." };
 const priceRefusal = { errorCode: "MAX_COST_EXCEEDED", code: 400, message: "Estimate exceeds maxCost." };
@@ -1110,6 +1130,10 @@ test.each([
   [200, { ...blocked, providerResponse: { httpStatus: 200 } }],
   [200, { ...blocked, output: { title: "Delivered" } }],
   [200, { ...blocked, billing: { reportedCost: price(0.001).amount } }],
+  [200, { ...blockedByok, vendorCalls: [{ credentialSource: "workspace" }] }],
+  [200, { ...blockedByok, vendorReportedCost: price(0.001).amount }],
+  [200, { ...blockedByok, fallbackEstimate: price(0.001).amount }],
+  [200, { ...blockedByok, byok: { credentialVersion: 1 } }],
   [202, blocked],
   [400, { ...validationRefusal, runId: "started" }],
   [403, { ...scopeRefusal, cost: price(0.003).amount }],
@@ -1230,6 +1254,7 @@ test.each([
   [429, { "X-Treg-Error": "1", "X-Treg-Async": "1" }, "member_spend_cap_reached"],
   [402, { "X-Treg-Error": "1", "X-Treg-Cost-Micro": "1300" }, "route_max_cost"],
   [402, { "X-Treg-Error": "1" }, "unknown"],
+  [429, { "X-Treg-Error": "1" }, "provider_rate_limited"],
   [429, { "X-Treg-Error": "1" }, "route_max_cost"],
 ] as const)("ambiguous treg error keeps the hold (case %#)", async (status, headers, error) => {
   const run = await approvedTreg(Response.json({ error }, { status, headers }));
@@ -1412,4 +1437,164 @@ test("every connected Monid result gets the same decision across page boundaries
   fetcher.mockClear();
   expect((await page(8, 0, "Monid")).results).toEqual(first.results);
   expect(fetcher).toHaveBeenCalledTimes(8);
+});
+
+test.each([
+  { provider: undefined },
+  { endpoint: "" },
+  { endpoint: undefined },
+  { provider: "other" },
+])("Monid verifies successful receipt identity on submit and poll (%j)", async (change) => {
+  setup();
+  configure();
+  const incomplete = { ...done, cost: price(0).amount, billing: undefined, ...change };
+  reply(contract);
+  reply(incomplete);
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
+  reply(contract);
+  reply({ ...done, status: "RUNNING", billing: undefined });
+  const pending = await call(db(), { ...args, requestId: "poll" }, "agent");
+  expect(pending.status).toBe("pending");
+  reply(incomplete);
+  await expect(getRun(db(), history(db()).recent.find((r) => r.status === "pending")!.runId)).rejects.toThrow(
+    /identity/,
+  );
+  expect(budget(db()).weekly.heldUsd).toBe(0.008);
+});
+
+test.each([
+  true,
+  false,
+])("only direct treg rate refusals without provider evidence release a hold (served=%s)", async (served) => {
+  setup("treg");
+  const endpoint = {
+    provider: "tikhub",
+    id: "tikhub.douyin-app-v3-fetch-one-video",
+    method: "GET",
+    kind: "data",
+    path: "/api/v1/douyin/app/v3/fetch_one_video",
+    cost: { type: "per_call", currency: "USD", usd: 0.001 },
+    input: { queryParams: { aweme_id: { type: "string", required: true } } },
+  };
+  const route = treg(endpoint);
+  upsert(db(), [route]);
+  reply({ endpoint });
+  await call(db(), { ...args, routeId: route.routeId, input: { aweme_id: "1234" } }, "agent");
+  reply({ endpoint });
+  fetcher.mockResolvedValueOnce(
+    Response.json(
+      { error: "provider_rate_limited" },
+      { status: 429, headers: { "X-Treg-Error": "1", ...(served ? { "X-Treg-Served-By": "tikhub" } : {}) } },
+    ),
+  );
+  const run = await resolveApproval(db(), history(db()).pending[0]!.runId, true);
+  configure({ weeklyUsd: 2 });
+  expect(run.actualUsd).toBe(served ? null : 0);
+  expect(budget(db()).weekly.remainingUsd).toBe(served ? 0 : 2);
+});
+
+const falCall = { ...args, routeId: fal(model).routeId, input: { prompt: "a blue boat" } };
+function falInspection(fields: Record<string, unknown> = {}, schemas: Record<string, unknown> = {}) {
+  const original = model.openapi.components.schemas.FluxSchnellInput;
+  const input = { ...original, properties: { ...original.properties, ...fields } };
+  reply({
+    models: [{ ...model, openapi: { components: { schemas: { FluxSchnellInput: input, ...schemas } } } }],
+  });
+  reply({
+    prices: [{ endpoint_id: model.endpoint_id, unit_price: 0.003, unit: "megapixels", currency: "USD" }],
+  });
+}
+test.each([
+  "Server error",
+  {},
+  " ",
+  null,
+])("fal requires a confirmed queue error to release the reservation (%j)", async (error) => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "fal-test" });
+  await call(db(), falCall, "agent");
+  const { runId } = history(db()).pending[0]!;
+  await resolveApproval(db(), runId, true);
+  reply({ request_id: "unrelated", status: "COMPLETED", error: "Server error" });
+  await expect(getRun(db(), runId)).rejects.toThrow(/identity/);
+  expect(budget(db()).weekly.heldUsd).toBe(0.003);
+  reply({ request_id: "fal-test", status: "COMPLETED", error });
+  if (error === null) reply({ images: ["url"] });
+  const run = await getRun(db(), runId);
+  configure({ weeklyUsd: 2 });
+  if (error === "Server error") {
+    expect(run).toMatchObject({ status: "failed", actualUsd: 0 });
+    expect(budget(db()).weekly).toMatchObject({ unconfirmed: 0, heldUsd: 0, remainingUsd: 2 });
+    expect(fetcher).toHaveBeenCalledTimes(7);
+  } else {
+    expect(run.actualUsd).toBeNull();
+    expect(budget(db()).weekly.remainingUsd).toBe(0);
+  }
+});
+test.each([
+  { prompt: { type: "string", maxLength: 2 } },
+  { prompt: { type: "string", enum: ["other"] } },
+  { prompt: { type: "string", pattern: "^x" } },
+  { num_images: { type: "integer", minimum: 2 } },
+  { num_images: { $ref: "#/components/schemas/Unknown" } },
+  { num_images: { type: "integer", enum: [2, 3] } },
+  { image_size: { type: "string", enum: ["square"] } },
+  { image_size: { type: "object", properties: { width: { maximum: 511 } } } },
+  { image_size: { anyOf: [{ $ref: "#/components/schemas/ImageSize" }, { type: "string" }] } },
+  { image_size: { $ref: "#/components/schemas/Missing" } },
+  { enable_safety_checker: { type: "boolean", enum: [false] } },
+])("fal checks the current FLUX contract before approving (%j)", async (fields) => {
+  setup("fal");
+  falInspection();
+  await call(db(), falCall, "agent");
+  falInspection(fields, { ImageSize: { type: "object", properties: { height: { exclusiveMinimum: 512 } } } });
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(
+    /executable|invalid parameter/,
+  );
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
+test("fal accepts a compatible size reference and keeps the stricter prompt bounds", async () => {
+  setup("fal");
+  falInspection(
+    {
+      prompt: { type: "string", minLength: 3, maxLength: 4000 },
+      image_size: { anyOf: [{ $ref: "#/components/schemas/ImageSize" }, { type: "string" }] },
+      num_images: { type: "integer", minimum: 1, maximum: 4 },
+    },
+    {
+      ImageSize: {
+        type: "object",
+        "x-fal-order-properties": ["width", "height"],
+        properties: { width: { exclusiveMinimum: 0, maximum: 14142 }, height: { minimum: 512 } },
+      },
+    },
+  );
+  expect(await call(db(), { ...falCall, dryRun: true }, "agent")).toMatchObject({
+    entry: { supported: true, fields: [{ name: "prompt", minLength: 3, maxLength: 2000 }] },
+  });
+});
+
+test.each([
+  [{ allowReads: false }, false, "Automatic public reads are disabled"],
+  [{ autoBelowUsd: 0.004 }, false, "Price meets or exceeds the automatic approval threshold"],
+  [{ allowReads: true }, true, "Confirmation requested"],
+] as const)("a pending approval has a reason even without budget limits (%j)", async (settings, approvalOnly, reason) => {
+  setup();
+  configure(settings);
+  reply(contract);
+  expect(await call(db(), { ...args, approvalOnly, dryRun: true }, "agent")).toMatchObject({
+    decision: { allowed: true, auto: false, reason },
+  });
+  reply(contract);
+  expect(await call(db(), { ...args, approvalOnly }, "agent")).toMatchObject({ status: "approval" });
+  expect(history(db()).pending[0]?.warning).toBe(reason);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+  configure({ dailyUsd: 0 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "another", approvalOnly: true }, "agent")).rejects.toThrow(
+    /remaining budget/,
+  );
 });

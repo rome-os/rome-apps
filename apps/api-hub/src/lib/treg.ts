@@ -257,11 +257,14 @@ export async function runTreg(
       ? +cost
       : null;
   const refusal = row.error ?? row.code ?? row.detail;
+  // A routed 429 can follow multiple vendor attempts. Only a direct tool was stopped at the gateway.
+  const directRateLimit =
+    !post && res.status === 429 && refusal === "provider_rate_limited" && row.tried == null;
   if (
     !remote &&
     header("Error") === "1" &&
     typeof refusal === "string" &&
-    refusedBeforeDispatch.get(res.status)?.includes(refusal) &&
+    (directRateLimit || refusedBeforeDispatch.get(res.status)?.includes(refusal)) &&
     !pending &&
     !failed &&
     !served &&

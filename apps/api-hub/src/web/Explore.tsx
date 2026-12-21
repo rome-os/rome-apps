@@ -6,7 +6,7 @@ import { Badge } from "@rome-os/ui/badge";
 import { SectionTitle } from "@rome-os/ui/page";
 import { ChevronDown, Search, ArrowRight, LoaderCircle } from "lucide-react";
 import { api, useLanguage } from "./helpers";
-import { Json, money, Notice, useTask } from "./shared";
+import { decisionText, Json, money, Notice, useTask } from "./shared";
 import type { Candidate, search, inspect } from "../lib/catalog";
 import type { Endpoint, Input as Params } from "../lib/types";
 import type { call } from "../lib/runs";
@@ -207,7 +207,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
                   {e.availability === "callable"
                     ? e.decisionHint === "auto"
                       ? t("免确认", "Automatic")
-                      : t("需批准", "Approval")
+                      : t("需批准", "Needs approval")
                     : e.availability === "connect"
                       ? t("需要密钥", "Key required")
                       : e.availability === "blocked"
@@ -267,6 +267,7 @@ function Detail({ item: e, reload }: { item: Candidate; reload: () => Promise<vo
     <div className="mt-4 grid gap-3 rounded-lg border p-4">
       <p className="break-all font-mono text-xs">{e.routeId}</p>
       <p>{entry.description}</p>
+      {e.approvalReason && !preview && <p>{decisionText(e.approvalReason, t)}</p>}
       <p>
         {t("结果说明", "Output")} · {entry.outputSummary || t("未披露", "Undocumented")}
       </p>
@@ -382,7 +383,7 @@ function Detail({ item: e, reload }: { item: Candidate; reload: () => Promise<vo
       {preview && (
         <>
           <Price e={preview.entry} />
-          <p>{preview.decision.reason}</p>
+          <p>{decisionText(preview.decision.reason, t)}</p>
           {preview.configured && preview.decision.allowed && (
             <Button disabled={task.busy} onClick={submit}>
               {preview.decision.auto ? t("提交调用", "Submit call") : t("申请批准", "Request approval")}
@@ -395,7 +396,7 @@ function Detail({ item: e, reload }: { item: Candidate; reload: () => Promise<vo
           <Json data={result} />
           <Button
             variant="outline"
-            onClick={() => navigateToApp(result.status === "approval" ? "budget" : "activity")}
+            onClick={() => navigateToApp(result.status === "approval" ? "approvals" : "activity")}
           >
             {result.status === "approval"
               ? t("查看待批准请求", "Review request")

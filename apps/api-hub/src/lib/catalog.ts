@@ -207,6 +207,7 @@ export type Candidate = Endpoint & {
   relatedPlatform?: string;
   availability: string;
   decisionHint: string;
+  approvalReason?: string;
   reason: string;
 };
 export function rank(rows: Candidate[], sort: Search["sort"]) {
@@ -320,7 +321,7 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
   });
   return { items, limited };
 }
-export type Decision = (e: Endpoint) => { availability: string; decisionHint: string };
+export type Decision = (e: Endpoint) => Pick<Candidate, "availability" | "decisionHint" | "approvalReason">;
 export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   publicInput(args.query);
   if (/https?:\/\/|@/i.test(args.query))

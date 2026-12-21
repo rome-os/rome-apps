@@ -80,7 +80,7 @@ export function budget(db: DrizzleDb, now = Date.now()) {
   }
   return { policy: p, daily: usage(starts.daily, p.dailyUsd), weekly: usage(starts.weekly, p.weeklyUsd) };
 }
-export function check(e: Endpoint, state: ReturnType<typeof budget>) {
+export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnly = false) {
   const { policy: p, daily, weekly } = state;
   const cost = e.priceUsd == null ? null : micro(e.priceUsd);
   // Team BYOK charges and fal's unit rate cannot be capped by a gateway quote.
@@ -94,17 +94,13 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>) {
     if (!bounded) return deny("Cannot enforce a total cost ceiling with active limits.");
     if (cost !== null && cost > micro(period.remainingUsd)) return deny("Insufficient remaining budget.");
   }
-  const auto = bounded && cost < micro(p.autoBelowUsd) && p.allowReads;
-  return {
-    allowed: true,
-    auto,
-    bounded,
-    reason: auto
-      ? "Within spending policy"
-      : bounded
-        ? "Confirmation required"
-        : "Confirm uncertain final cost",
-  };
+  const approval = (reason: string) => ({ allowed: true, auto: false, bounded, reason });
+  if (!bounded) return approval("Confirm uncertain final cost");
+  if (!p.allowReads) return approval("Automatic public reads are disabled");
+  if (cost >= micro(p.autoBelowUsd))
+    return approval("Price meets or exceeds the automatic approval threshold");
+  if (approvalOnly) return approval("Confirmation requested");
+  return { allowed: true, auto: true, bounded, reason: "Within spending policy" };
 }
 export function decisions(db: DrizzleDb): Decision {
   const state = budget(db);
@@ -122,6 +118,7 @@ export function decisions(db: DrizzleDb): Decision {
           : "blocked";
     return {
       availability,
+      approvalReason: availability === "callable" && !decision.auto ? decision.reason : undefined,
       decisionHint:
         availability === "callable"
           ? decision.auto
