@@ -7,6 +7,12 @@ Compare public data APIs by price and availability. Try a Reddit search, look up
 - Follow pending runs from History and see both provider status and reported charges.
 - Use the same tools with your Rome agent in a private guardian conversation.
 
+## Agent search
+
+Start with `monid:monid_search_endpoints`. Try `抖音视频详情`, `dou yin video detail`, `XHS` or `RedNote`. Douyin and TikTok can appear as related platforms. Check the platform before using an ID.
+
+Supported results include the USD price and typed fields from the reviewed input list. Send the ID and flat input directly to `monid:monid_call` for a preview or a single authorized lookup. The app checks the live contract again. Use `monid:monid_inspect_endpoint` for more detail.
+
 ## Before you call
 
 The app checks the current fixed per-call quote against your budget before submitting. Monid determines the final charge. Variable-price tools are available for inspection only.

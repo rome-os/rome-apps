@@ -3,6 +3,7 @@ import { getCurrentAppPath, navigateToApp, subscribeToAppPath } from "@rome-os/a
 import { setCurrentActionContextResolver, type RomeAppApiRequest, type RomeAppContext } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api/index";
 import { createAction } from "../src/actions/call/index";
+import { createAction as createSearch } from "../src/actions/search-endpoints/index";
 import { testDb } from "./sqlite";
 
 const credential = "synthetic-test-credential";
@@ -282,4 +283,67 @@ test("projects the wallet without payment links", async () => {
     Response.json({ balance: { value: 12, currency: "USD" }, held: { value: 0, currency: "USD" }, topup: "secret" }),
   );
   expect(await (await api("account", {})).json()).toEqual({ balanceUsd: 12, heldUsd: 0 });
+});
+
+test("an agent can search a summary-only catalog and call without an inspect action", async () => {
+  await configure();
+  setCurrentActionContextResolver(() => ({ actorKind: "guardian" }) as never);
+  const { provider, endpoint, price } = detail;
+  network.mockResolvedValueOnce(
+    Response.json({
+      results: [
+        { provider, endpoint: "/unreviewed", price },
+        { provider, endpoint, price },
+      ],
+    }),
+  );
+  const search = createSearch({ name: "monid_search_endpoints" } as never, { appContext: ctx } as never);
+  const result = await search.execute({ query: "Reddit 搜索" });
+  expect(result).toMatchObject({
+    status: "ok",
+    data: [
+      {
+        id,
+        priceUsd: 0.001,
+        supported: true,
+        fields: [
+          { name: "query", type: "string", required: true },
+          { name: "limit", type: "integer", required: false, maximum: 25 },
+          { name: "sort", enum: expect.arrayContaining(["new"]) },
+          { name: "postedWithin", required: false },
+        ],
+      },
+      { supported: false, fields: [] },
+    ],
+  });
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body)).query).toBe("Reddit search");
+  const [match] = result.data as { id: string; fields: { name: string }[] }[];
+  catalog();
+  const call = createAction({ name: "monid_call" } as never, { appContext: ctx } as never);
+  const reply = await call.execute({ id: match.id, input: { [match.fields[0].name]: "typescript" } });
+  expect(reply).toMatchObject({ status: "ok", data: { status: "preview" } });
+  expect(network.mock.calls[1][0]).toBe("https://api.monid.ai/v1/inspect");
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
+test("aliases reach discovery, private queries do not, and free quotes stay zero", async () => {
+  await configure();
+  expect((await api("search", { query: "XHS token=secret" })).status).toBe(400);
+  expect(network).not.toHaveBeenCalled();
+  network.mockResolvedValueOnce(
+    Response.json({
+      results: [
+        {
+          provider: "everyinfra",
+          endpoint: "/xiaohongshu/note",
+          price: { type: "PER_CALL", currency: "USD", amount: 0 },
+        },
+      ],
+    }),
+  );
+  expect(await (await api("search", { query: "RedBook 笔记" })).json()).toMatchObject([
+    { priceUsd: 0, fields: [{ name: "url", required: true, type: "string" }] },
+  ]);
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body)).query).toBe("xiaohongshu note");
 });

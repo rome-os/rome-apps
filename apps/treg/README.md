@@ -7,6 +7,12 @@ Compare public data tools and choose a routed lookup or a direct provider. Searc
 - See the serving provider and reported gateway charge in History. Retrieve a stored answer when the gateway retains it.
 - Use the same tools with your Rome agent in a private guardian conversation.
 
+## Agent search
+
+Start with `treg:treg_search_endpoints`. Try `抖音视频详情`, `dou yin video detail`, `XHS` or `RedNote`. Douyin and TikTok can appear as related platforms. Check the platform before using an ID.
+
+Supported results include the USD price and typed fields from the catalog, including the identity alternatives. Send the ID and flat input directly to `treg:treg_call` for a preview or a single authorized lookup. The app checks the live contract again. Use `treg:treg_inspect_endpoint` for more detail.
+
 ## Before you call
 
 A routed lookup can try several providers and charge for misses. Set a positive ceiling for each request. The ceiling applies to treg charges. Your own provider may bill separately. If your key fails, the gateway can fall back to the team balance.
