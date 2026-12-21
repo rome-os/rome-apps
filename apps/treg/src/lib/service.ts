@@ -148,26 +148,20 @@ function parameters(row: Endpoint) {
           const parsed = spec.safeParse(props[name]);
           if (!parsed.success) return [];
           const { type, note, required } = parsed.data;
-          return [
-            {
-              name,
-              type,
-              description: note,
-              required: required || (read.identity.length === 1 && read.identity[0] === name),
-            },
-          ];
+          return [{ name, type, description: note, required }];
         })
       : [];
+  const identities = fields.filter((f) => read?.identity.includes(f.name));
+  if (identities.length === 1) identities[0]!.required = true;
   const supported =
     !!props &&
-    !!read &&
-    fields.some((f) => read.identity.includes(f.name)) &&
+    identities.length > 0 &&
     Object.entries(props).every(
       ([k, v]) => fields.some((f) => f.name === k) || z.object({ required: z.literal(false) }).safeParse(v).success,
     );
   return {
     supported,
-    identity: read?.identity.filter((name) => fields.some((f) => f.name === name)) ?? [],
+    identity: identities.map((field) => field.name),
     fields,
   };
 }

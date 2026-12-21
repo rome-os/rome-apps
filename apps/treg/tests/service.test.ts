@@ -332,3 +332,18 @@ test("search keeps missing and incompatible schemas out of executable matches", 
   expect(JSON.stringify(matches)).not.toContain("private_value");
   expect(new URL(String(network.mock.calls[0][0])).searchParams.get("q")).toBe("google");
 });
+
+test.each(["video_id", "url"])("the sole available identity %s is required from discovery to preview", async (name) => {
+  const endpoint = {
+    ...detail.endpoint,
+    input: { bodyType: "json", body: { [name]: { type: "string", required: false } } },
+  };
+  const expected = { supported: true, identity: [name], fields: [{ name, required: true }] };
+  network.mockResolvedValueOnce(Response.json({ results: [endpoint] }));
+  expect(await (await api("search", { query: "video detail" })).json()).toMatchObject([expected]);
+  network.mockImplementation(async () => Response.json({ endpoint }));
+  expect(await (await api("inspect", { id })).json()).toMatchObject(expected);
+  expect((await api("call", { id, input: {} })).status).toBe(400);
+  const value = name === "video_id" ? "12345678" : "https://www.douyin.com/video/12345678";
+  expect(await (await api("call", { id, input: { [name]: value } })).json()).toMatchObject({ status: "preview" });
+});

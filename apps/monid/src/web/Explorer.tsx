@@ -116,6 +116,12 @@ export function Explorer({ id, configured }: { id: string; configured: boolean }
                 <span className="line-clamp-2 text-sm text-muted-foreground">{item.description}</span>
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <strong className="text-foreground tabular-nums">{pricing(item, t)}</strong>
+                  {item.relatedPlatform && (
+                    <span className="rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground">
+                      {t("关联平台", "Related platform")} ·{" "}
+                      {item.relatedPlatform === "tiktok" ? "TikTok" : t("抖音", "Douyin")}
+                    </span>
+                  )}
                   {item.health && <span>{item.health}</span>}
                   {!item.supported && <span>{t("仅查看", "Inspect only")}</span>}
                 </span>
