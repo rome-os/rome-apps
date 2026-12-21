@@ -419,12 +419,12 @@ function pendingRun(
   const charges = gatewayCharges(row);
   const vendor = usd(row.vendorReportedCost);
   // A key selection alone can precede a legitimate refusal and platform retry.
-  // A successful workspace response or a vendor charge contradicts that history.
+  // A successful response or usage on the workspace attempt contradicts that history.
   const workspaceResponse =
     source === "workspace" || (source == null && (workspace || entry.biller !== monidPlatformBiller));
-  const workspaceSuccess =
+  const workspaceUsage =
     calls.some((c) => c.credentialSource === "workspace" && succeeded(c.httpStatus)) ||
-    (workspaceResponse && succeeded(record(row.providerResponse).httpStatus));
+    (workspaceResponse && (succeeded(record(row.providerResponse).httpStatus) || hasUsageEvidence(row)));
   const vendorChargePossible = row.vendorReportedCost !== undefined && vendor !== 0;
   const pending: Outcome = {
     remoteId,
@@ -435,7 +435,7 @@ function pendingRun(
       monidCeilingLost: prior.monidCeilingLost || losesCeiling(entry.biller, row.price, prior.reserved),
       monidGatewayMax: Math.max(prior.monidGatewayMax, ...charges.map((cost) => micro(cost ?? 0))),
       monidVendorMax: Math.max(prior.monidVendorMax, micro(vendor ?? 0)),
-      monidWorkspaceMayCharge: prior.monidWorkspaceMayCharge || workspaceSuccess || vendorChargePossible || conflict,
+      monidWorkspaceMayCharge: prior.monidWorkspaceMayCharge || workspaceUsage || vendorChargePossible || conflict,
     },
   };
   if (conflict || charges.includes(null)) pending.biller = uncertainBiller;
@@ -523,6 +523,14 @@ const blockedCredential = z.strictObject({
   credentialVersion: z.number().int(),
 });
 
+function hasUsageEvidence(row: Record<string, unknown>) {
+  return (
+    row.output != null ||
+    [row.billedUnits, row.resultCount, row.outputSizeBytes].some((value) => value !== undefined && value !== 0) ||
+    (row.resources !== undefined && (!Array.isArray(row.resources) || row.resources.length > 0))
+  );
+}
+
 // A block is free only if neither this receipt nor an earlier poll suggests
 // a vendor attempt. A selected credential on its own is not an attempt.
 function hasDispatchEvidence(row: Record<string, unknown>, charges = gatewayCharges(row)) {
@@ -534,9 +542,7 @@ function hasDispatchEvidence(row: Record<string, unknown>, charges = gatewayChar
     row.fallbackReason !== undefined ||
     row.fallbackSkippedReason !== undefined ||
     row.fallbackEstimate !== undefined ||
-    row.output != null ||
-    [row.billedUnits, row.resultCount, row.outputSizeBytes].some((value) => value !== undefined && value !== 0) ||
-    (row.resources !== undefined && (!Array.isArray(row.resources) || row.resources.length > 0)) ||
+    hasUsageEvidence(row) ||
     row.providerResponse != null ||
     charges.some((amount) => amount !== 0)
   );

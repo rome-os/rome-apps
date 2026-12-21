@@ -35,13 +35,14 @@ export const callSchema = routeSchema.extend({
 });
 type Call = z.infer<typeof callSchema>;
 export const approvalTtl = 15 * 60000;
+// A lost response and an abandoned submission both leave the charge unknown.
+const interruptedSubmission = {
+  status: "unknown",
+  monidPollState: sql`case when ${runs.gateway} = 'monid' then 'interrupted' end`,
+} as const;
 function clean(db: DrizzleDb, now = Date.now()) {
-  // A restart during submission leaves an ambiguous charge. Keep the reservation and never resend.
   db.update(runs)
-    .set({
-      status: "unknown",
-      monidPollState: sql`case when ${runs.gateway} = 'monid' then 'interrupted' end`,
-    })
+    .set(interruptedSubmission)
     .where(and(eq(runs.status, "submitting"), lt(runs.submitted, now - 120000)))
     .run();
   db.update(runs)
@@ -325,7 +326,7 @@ export async function call(
   } catch {
     const uncertain = db
       .update(runs)
-      .set({ status: "unknown" })
+      .set(interruptedSubmission)
       .where(and(eq(runs.id, row.id), eq(runs.status, "submitting")))
       .returning()
       .get();

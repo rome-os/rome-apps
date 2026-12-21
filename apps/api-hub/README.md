@@ -46,6 +46,8 @@ Migration 0007 marks each Monid lookup as unconfirmed before sending it. If the 
 
 Migration 0008 indexes unsettled runs. While a Monid submission or lookup has an outstanding receipt, automatic reads require approval even without daily or weekly limits and across period changes. Active spending limits still block submissions when the charge for that period is unknown.
 
+Migration 0009 protects earlier Monid submissions that lost their response and pending workspace calls whose billed units were not retained. If a submission response is missing, verify the total in **Activity** before automatic reads resume. Workspace usage keeps the hold even if a later receipt reports a free platform retry.
+
 If saving an automatic pause fails, the recovered run records the pause with its own policy revision. It blocks submissions even without periodic limits, after settlement and across budget periods. Review the bill, then open **Budget**, clear **Pause all submissions** and save the current policy to resume. An older form cannot clear a newer pause.
 
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.

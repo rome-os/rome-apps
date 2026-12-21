@@ -326,6 +326,42 @@ test("unknown submission holds the entire ceiling and retries reuse the run", as
   expect(await call(db(), args, "ui")).toMatchObject({ status: "unknown" });
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(budget(db()).weekly.heldUsd).toBe(0.004);
+  expect(budget(db()).monidReceiptPending).toBe(true);
+});
+test.each(["automatic", "approved"])("a lost %s Monid response gates reads until reconciliation", async (mode) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  setup();
+  configure();
+  const request = { ...args, approvalOnly: mode === "approved" };
+  reply(contract);
+  if (request.approvalOnly) {
+    expect(await call(db(), request, "agent")).toMatchObject({ status: "approval" });
+    reply(contract);
+  }
+  const lost = new ReadableStream({
+    start(controller) {
+      controller.error(new Error("Lost response body"));
+    },
+  });
+  fetcher.mockResolvedValueOnce(new Response(lost));
+  const first = request.approvalOnly
+    ? await resolveApproval(db(), history(db()).pending[0]!.runId, true)
+    : await call(db(), request, "agent");
+  expect(first).toMatchObject({ status: "unknown", actualUsd: null, canSettle: true });
+  expect(await call(db(), request, "agent")).toMatchObject({ runId: first.runId, status: "unknown" });
+  expect(budget(db())).toMatchObject({ monidReceiptPending: true, daily: { heldUsd: 0.004 } });
+  vi.setSystemTime(Date.now() + 8 * 86400000);
+  reply(contract);
+  expect(await call(db(), { ...args, requestId: "next" }, "agent")).toMatchObject({
+    status: "approval",
+    approvalReason: "An earlier Monid charge is unverified",
+  });
+  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(1);
+  expect((await api("settle", { runId: first.runId, actualUsd: 0.003 })).status).toBe(200);
+  expect(budget(db()).monidReceiptPending).toBe(false);
+  reply(contract);
+  reply(done);
+  expect(await call(db(), { ...args, requestId: "after" }, "agent")).toMatchObject({ status: "ok" });
 });
 test("rejects unreviewed parameters, changed required inputs and over-ceiling prices", async () => {
   setup();
@@ -971,6 +1007,37 @@ const inFlight = {
 };
 const platformAttempt = { credentialSource: "platform", httpStatus: 200 };
 const usageQuote = { ...contract.price, type: "PER_RESULT" };
+test("upgrading retains ambiguous Monid submissions and possible workspace usage only", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const row = find(db(), runId);
+  const lost = { ...row, status: "unknown" as const, remoteId: null };
+  const attempted = { ...row, biller: "everyinfra (workspace key)", monidDispatchPossible: true };
+  db().insert(runs).values([
+    { ...lost, id: "lost", requestId: "lost" },
+    { ...lost, id: "paid", requestId: "paid", actual: 3000 },
+    { ...lost, id: "other", requestId: "other", gateway: "fal" },
+    { ...attempted, id: "attempt", requestId: "attempt" },
+    { ...attempted, id: "selected", requestId: "selected", monidDispatchPossible: false },
+  ]).run();
+  applyMigration(sqlite.sqlite, "0009_monid_unverified_receipts");
+  const rows = db().select().from(runs).all();
+  expect(rows.filter((r) => r.monidPollState).map((r) => r.id)).toEqual(["lost"]);
+  expect(rows.filter((r) => r.monidWorkspaceMayCharge).map((r) => r.id)).toEqual(["attempt"]);
+  expect(budget(db()).monidReceiptPending).toBe(true);
+  expect((await api("settle", { runId: "lost", actualUsd: 0 })).status).toBe(200);
+  expect(budget(db()).monidReceiptPending).toBe(false);
+  reply({
+    ...done,
+    credentialSource: "platform",
+    vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, platformAttempt],
+  });
+  expect(await getRun(db(), "attempt")).toMatchObject({ actualUsd: null, canSettle: true });
+});
+
 test("upgrading pending Monid jobs blocks further capped calls until settlement", async () => {
   setup();
   configure({ dailyUsd: 0.008, weeklyUsd: 0.012 });
@@ -1529,6 +1596,13 @@ test.each([
 
 test.each([
   { vendorReportedCost: price(0.009).amount },
+  { credentialSource: "workspace", billedUnits: 1 },
+  { credentialSource: "workspace", resultCount: 1 },
+  { credentialSource: "workspace", outputSizeBytes: 42 },
+  { credentialSource: "workspace", output: { title: "Delivered" } },
+  { credentialSource: "workspace", resources: [{ action: "PROVISIONED" }] },
+  { vendorCalls: [{ credentialSource: "workspace" }], billedUnits: 0.25 },
+  { byok: { credentialId: "test", credentialVersion: 1 }, billedUnits: 1 },
   { vendorCalls: [{ credentialSource: "workspace", httpStatus: 200, outcome: "answered" }] },
   { credentialSource: "workspace", providerResponse: { httpStatus: 201 } },
   { byok: { credentialId: "test", credentialVersion: 1 }, providerResponse: { httpStatus: 200 } },
@@ -1611,6 +1685,26 @@ test.each([
     biller: expected === null ? "Monid / workspace key" : "Monid (fallback)",
   });
   expect(budget(db()).daily.heldUsd).toBe(expected === null ? 0.004 : 0);
+});
+
+test.each([
+  ["workspace", 0, 0.003],
+  ["workspace", 1, null],
+  ["platform", 1, 0.003],
+] as const)("a %s key followed by %s billed units", async (source, billedUnits, expected) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...inFlight, credentialSource: source });
+  const { runId } = await call(db(), args, "agent");
+  reply({ ...inFlight, billedUnits, credentialSource: source === "platform" ? source : undefined });
+  await getRun(db(), runId);
+  reply({
+    ...done,
+    credentialSource: "platform",
+    vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, platformAttempt],
+  });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: expected, canSettle: expected === null });
 });
 
 test.each(["workspace", "platform"])("verified fallback settles after a %s signal", async (source) => {
@@ -2542,13 +2636,14 @@ test.each([
   reply(incomplete);
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
   reply(contract);
+  const next = await call(db(), { ...args, requestId: "poll" }, "agent");
+  expect(next.status).toBe("approval");
+  reply(contract);
   reply({ ...done, status: "RUNNING", billing: undefined });
-  const pending = await call(db(), { ...args, requestId: "poll" }, "agent");
+  const pending = await resolveApproval(db(), next.runId, true);
   expect(pending.status).toBe("pending");
   reply(incomplete);
-  await expect(getRun(db(), history(db()).recent.find((r) => r.status === "pending")!.runId)).rejects.toThrow(
-    /identity/,
-  );
+  await expect(getRun(db(), next.runId)).rejects.toThrow(/identity/);
   expect(budget(db()).weekly.heldUsd).toBe(0.008);
 });
 
