@@ -1,7 +1,7 @@
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { sql } from "drizzle-orm";
 import { settings } from "../db/schema.js";
-import { dollars, micro } from "./common.js";
+import { dollars, micro, RequestError } from "./common.js";
 import type { Endpoint, Policy } from "./types.js";
 import type { Decision } from "./catalog.js";
 import { account } from "./accounts.js";
@@ -24,16 +24,48 @@ export const policySchema = z.strictObject({
       }
     }),
 });
-export function policy(db: DrizzleDb): Policy {
+function readSettings(db: DrizzleDb) {
   return (
-    db.select().from(settings).get()?.policy ?? {
-      dailyUsd: null,
-      weeklyUsd: null,
-      autoBelowUsd: 0,
-      allowReads: false,
-      paused: false,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    db.select().from(settings).get() ?? {
+      revision: 0,
+      policy: {
+        dailyUsd: null,
+        weeklyUsd: null,
+        autoBelowUsd: 0,
+        allowReads: false,
+        paused: false,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
     }
+  );
+}
+export function policy(db: DrizzleDb): Policy {
+  return readSettings(db).policy;
+}
+
+// All writers advance the same revision, including automatic pauses. Both
+// paths run inside an immediate transaction with the read that precedes them.
+function writePolicy(db: DrizzleDb, policy: Policy, revision: number) {
+  const next = { policy, revision: revision + 1 };
+  db.insert(settings)
+    .values({ id: 1, ...next })
+    .onConflictDoUpdate({ target: settings.id, set: next })
+    .run();
+}
+export function pauseSpending(db: DrizzleDb) {
+  const current = readSettings(db);
+  writePolicy(db, { ...current.policy, paused: true }, current.revision);
+}
+const policyUpdate = policySchema.extend({ revision: z.number().int().nonnegative().optional() });
+export function savePolicy(db: DrizzleDb, args: unknown) {
+  const { revision, ...next } = policyUpdate.parse(args);
+  db.transaction(
+    (tx) => {
+      if (revision !== readSettings(tx).revision)
+        throw new RequestError("Spending policy changed. Refresh and review it before saving.", 409);
+      writePolicy(tx, next, revision);
+    },
+    { behavior: "immediate" },
   );
 }
 export function periods(now: number, timeZone: string) {
@@ -59,7 +91,7 @@ export function periods(now: number, timeZone: string) {
   return { daily: midnight(date), weekly: midnight(date - ((new Date(date).getUTCDay() + 6) % 7) * day) };
 }
 export function budget(db: DrizzleDb, now = Date.now()) {
-  const p = policy(db),
+  const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);
   function usage(start: number, cap: number | null) {
     const { spent, held, unconfirmed } = db.get<{
@@ -78,7 +110,12 @@ export function budget(db: DrizzleDb, now = Date.now()) {
       remainingUsd: cap === null ? null : unconfirmed ? 0 : Math.max(0, micro(cap) - spent - held) / 1e6,
     };
   }
-  return { policy: p, daily: usage(starts.daily, p.dailyUsd), weekly: usage(starts.weekly, p.weeklyUsd) };
+  return {
+    policy: p,
+    policyRevision,
+    daily: usage(starts.daily, p.dailyUsd),
+    weekly: usage(starts.weekly, p.weeklyUsd),
+  };
 }
 export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnly = false) {
   const { policy: p, daily, weekly } = state;

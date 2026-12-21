@@ -1,7 +1,6 @@
 import { z, type RomeAppApiHandler, type RomeAppContext } from "@rome-os/app-runtime";
-import { settings } from "../db/schema.js";
 import { setAccount, testKey } from "../lib/accounts.js";
-import { budget, decisions, policySchema } from "../lib/budget.js";
+import { budget, decisions, savePolicy } from "../lib/budget.js";
 import { search, searchSchema, connections, inspect, synchronize } from "../lib/catalog.js";
 import { RequestError, id, message, dollars } from "../lib/common.js";
 import {
@@ -76,14 +75,9 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
             return Response.json(
               await synchronize(db, z.strictObject({ gateway }).parse(args).gateway, true),
             );
-          case "policy": {
-            const policy = policySchema.parse(args);
-            db.insert(settings)
-              .values({ id: 1, policy })
-              .onConflictDoUpdate({ target: settings.id, set: { policy } })
-              .run();
+          case "policy":
+            savePolicy(db, args);
             break;
-          }
           case "retire":
             return Response.json(retire(db, z.strictObject({ runId: id }).parse(args).runId));
           case "settle": {

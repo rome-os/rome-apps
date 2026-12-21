@@ -1,9 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray } from "drizzle-orm";
-import { accounts, runs, settings, type Run } from "../db/schema.js";
+import { accounts, runs, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { budget, check, policy } from "./budget.js";
+import { budget, check, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
 import { canonicalEnum, dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
 import { masterKey, open, seal } from "./secrets.js";
@@ -382,13 +382,6 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
     { behavior: "immediate" },
   );
 }
-function pauseSpending(db: DrizzleDb) {
-  const next = { ...policy(db), paused: true };
-  db.insert(settings)
-    .values({ id: 1, policy: next })
-    .onConflictDoUpdate({ target: settings.id, set: { policy: next } })
-    .run();
-}
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
   const final = outcome.status === "ok" || outcome.status === "failed";
   const raw = outcome.status === "ok" ? JSON.stringify(outcome.data ?? null) : null;
@@ -398,9 +391,8 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
     (tx) => {
       const current = tx.select().from(runs).where(eq(runs.id, r.id)).get()!;
       if (!["submitting", "pending"].includes(current.status)) return current;
-      // Another poll may have discovered a workspace key while this one was in flight.
-      // Discard a stale settlement and let the next lookup use the updated biller.
-      if (r.gateway === "monid" && current.biller !== r.biller) return current;
+      // A stalled worker must not settle after a newer lookup acquired the lease.
+      if (current.pollUntil !== r.pollUntil) return current;
       const result = tx
         .update(runs)
         .set({
@@ -436,6 +428,28 @@ export async function getRun(db: DrizzleDb, runId: string) {
   clean(db);
   const row = find(db, runId);
   if (!row.remoteId || row.status !== "pending") return view(row);
+  if (row.gateway !== "monid") return pollRun(db, row);
+  // Both the dashboard and actions use this database. Claim one lookup per
+  // run without holding a transaction over HTTP. GET times out after 10 s.
+  const now = Date.now();
+  const claimed = db
+    .update(runs)
+    .set({ pollUntil: now + 30000 })
+    .where(and(eq(runs.id, runId), eq(runs.status, "pending"), lte(runs.pollUntil, now)))
+    .returning()
+    .get();
+  if (!claimed) return view(find(db, runId));
+  try {
+    return await pollRun(db, claimed);
+  } finally {
+    db.update(runs)
+      .set({ pollUntil: 0 })
+      .where(and(eq(runs.id, runId), eq(runs.pollUntil, claimed.pollUntil)))
+      .run();
+  }
+}
+async function pollRun(db: DrizzleDb, row: Run) {
+  if (!row.remoteId) return view(row);
   const a = account(db, row.gateway);
   if (row.revision !== a?.revision) throw new RequestError("Original connection no longer available.");
   // Check settlement against the original billing route, independent of later catalog refreshes.

@@ -14,6 +14,15 @@ export function useLanguage(): Translate {
   return (zh, en) => (lang.startsWith("zh") ? zh : en);
 }
 
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, args?: unknown): Promise<T> {
   const res = await fetchAppApi(
     path,
@@ -26,6 +35,6 @@ export async function api<T>(path: string, args?: unknown): Promise<T> {
         },
   );
   const value = await res.json();
-  if (!res.ok) throw new Error(value.error ?? "HTTP " + res.status);
+  if (!res.ok) throw new ApiError(res.status, value.error ?? "HTTP " + res.status);
   return value as T;
 }

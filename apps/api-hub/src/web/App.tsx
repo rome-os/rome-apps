@@ -21,14 +21,13 @@ import { Button } from "@rome-os/ui/button";
 import { Input } from "@rome-os/ui/input";
 import { Badge } from "@rome-os/ui/badge";
 import { ClipboardCheck, Activity, Network, Search, Wallet, KeyRound, RefreshCw } from "lucide-react";
-import { api, useLanguage } from "./helpers";
+import { api, ApiError, useLanguage } from "./helpers";
 import { Explore } from "./Explore";
 import { ApprovalCard } from "./ApprovalCard";
 import { Json, money, useTask, Notice } from "./shared";
 import type { connections } from "../lib/catalog";
 import type { history } from "../lib/runs";
 import type { budget } from "../lib/budget";
-import type { Policy } from "../lib/types";
 
 type State = {
   connections: ReturnType<typeof connections>;
@@ -309,8 +308,8 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
   const t = useLanguage(),
     task = useTask(),
     b = state.budget;
-  const [p, set] = useState<Policy>(b.policy);
-  useEffect(() => set(b.policy), [b.policy]);
+  const [p, set] = useState({ ...b.policy, revision: b.policyRevision });
+  useEffect(() => set({ ...b.policy, revision: b.policyRevision }), [b.policy, b.policyRevision]);
   const inputs = [
     ["autoBelowUsd", t("单次免确认线", "Auto-approve below")],
     ["dailyUsd", t("每日限额", "Daily limit")],
@@ -350,7 +349,18 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
         onSubmit={(e) => {
           e.preventDefault();
           void task.run(async () => {
-            await api("policy", p);
+            try {
+              await api("policy", p);
+            } catch (error) {
+              if (!(error instanceof ApiError) || error.status !== 409) throw error;
+              await reload();
+              throw new Error(
+                t(
+                  "消费策略已变更，本次修改未保存。请核对最新策略后重新编辑。",
+                  "The spending policy changed. Your edits were not saved. Review the latest policy before editing again.",
+                ),
+              );
+            }
             await reload();
             return t("策略已保存", "Policy saved");
           });

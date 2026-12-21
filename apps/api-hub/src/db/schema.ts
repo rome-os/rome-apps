@@ -15,6 +15,7 @@ export const endpoints = sqliteTable(
 export const settings = sqliteTable("api_hub__settings", {
   id: integer("id").primaryKey(),
   policy: text("policy", { mode: "json" }).notNull().$type<Policy>(),
+  revision: integer("revision").notNull().default(0),
 });
 export const accounts = sqliteTable("api_hub__accounts", {
   gateway: text("gateway").primaryKey().$type<Gateway>(),
@@ -51,6 +52,7 @@ export const runs = sqliteTable(
     actual: integer("actual"),
     confirmedAt: integer("confirmed_at"),
     remoteId: text("remote_id"),
+    pollUntil: integer("poll_until").notNull().default(0),
     approval: text("approval"),
     output: text("output"),
   },

@@ -999,7 +999,11 @@ test("a Monid acceptance preserves key evidence but only a final vendor charge c
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
 });
 
-test("an overlapping Monid poll cannot settle against an outdated platform biller", async () => {
+test("dashboard and agent polls share one Monid lookup across SQLite connections", async () => {
+  const file = "file:monid-polls?mode=memory&cache=shared";
+  sqlite.close();
+  sqlite = testDb(file);
+  const other = testDb(file, false);
   setup();
   configure({ dailyUsd: 0.008 });
   reply(contract);
@@ -1007,12 +1011,59 @@ test("an overlapping Monid poll cannot settle against an outdated platform bille
   const { runId } = await call(db(), args, "agent");
   const delayed = Promise.withResolvers<Response>();
   fetcher.mockImplementationOnce(() => delayed.promise);
-  const poll = getRun(db(), runId);
-  reply({ ...inFlight, credentialSource: "workspace" });
-  await getRun(db(), runId);
-  delayed.resolve(Response.json({ ...done, billing: undefined, cost: price(0).amount }));
-  expect(await poll).toMatchObject({ actualUsd: null, biller: expect.stringContaining("workspace") });
+  const poll = api("get_run", { runId });
+  reply({ ...done, billing: undefined, cost: price(0).amount });
+  setCurrentActionContextResolver(() => ({ actorKind: "guardian" }) as never);
+  const get = createGetRun({ name: "get_run" } as never, { appContext: { ...ctx(), db: other.db } } as never);
+  let concurrent;
+  try {
+    concurrent = await get.execute({ runId });
+  } finally {
+    delayed.resolve(Response.json({ ...inFlight, credentialSource: "workspace" }));
+    other.close();
+  }
+  const pending = await (await poll).json();
+  expect(concurrent).toMatchObject({ status: "ok", data: { status: "pending", actualUsd: null } });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(pending).toMatchObject({
+    status: "pending",
+    actualUsd: null,
+    biller: expect.stringContaining("workspace"),
+  });
+  expect(policy(db()).paused).toBe(true);
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "second" }, "agent")).rejects.toThrow(/paused/);
+});
+
+test.each([
+  {},
+  { vendorCalls: [{ credentialSource: "platform" }] },
+  { byok: { credentialVersion: 1 } },
+  { vendorCalls: [{ credentialSource: "workspace", httpStatus: 200 }, { credentialSource: "platform" }] },
+])("a platform label alone cannot clear a possible workspace charge (%j)", async (extra) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...inFlight, credentialSource: "workspace" });
+  const { runId } = await call(db(), args, "agent");
+  reply({ ...done, credentialSource: "platform", cost: price(0).amount, billing: undefined, ...extra });
+  expect(await getRun(db(), runId)).toMatchObject({
+    actualUsd: null,
+    canSettle: true,
+    biller: expect.stringContaining("workspace"),
+  });
+  configure({ paused: false });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+});
+
+test("a verified workspace refusal followed by platform fallback can settle on a later poll", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...inFlight, credentialSource: "workspace" });
+  const { runId } = await call(db(), args, "agent");
   reply({
     ...done,
     credentialSource: "platform",
@@ -1024,6 +1075,88 @@ test("an overlapping Monid poll cannot settle against an outdated platform bille
     actualUsd: 0.003,
   });
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
+});
+
+test("a failed Monid lookup releases its lease for immediate retry", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(getRun(db(), runId)).rejects.toThrow(/503/);
+  reply(done);
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003 });
+});
+
+test("an expired Monid lookup cannot settle or release a newer lookup's lease", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const stalled = Promise.withResolvers<Response>();
+  const active = Promise.withResolvers<Response>();
+  fetcher.mockImplementationOnce(() => stalled.promise).mockImplementationOnce(() => active.promise);
+  const first = getRun(db(), runId);
+  vi.setSystemTime(Date.now() + 31000);
+  const retry = getRun(db(), runId);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  stalled.resolve(Response.json(done));
+  expect(await first).toMatchObject({ status: "pending", actualUsd: null });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  active.resolve(Response.json({ ...inFlight, credentialSource: "workspace" }));
+  expect(await retry).toMatchObject({ biller: "everyinfra (workspace key)", actualUsd: null });
+  expect(policy(db()).paused).toBe(true);
+});
+
+test("a delayed Monid response cannot change a guardian settlement", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const delayed = Promise.withResolvers<Response>();
+  fetcher.mockImplementationOnce(() => delayed.promise);
+  const poll = getRun(db(), runId);
+  setAccount(db(), "monid", null, false);
+  expect((await api("retire", { runId })).status).toBe(200);
+  expect((await api("settle", { runId, actualUsd: 0.002 })).status).toBe(200);
+  delayed.resolve(Response.json({ ...inFlight, credentialSource: "workspace" }));
+  expect(await poll).toMatchObject({ status: "unknown", actualUsd: 0.002, canSettle: false });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.002 });
+});
+
+test("saving an old Budget form cannot undo an automatic pause", async () => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  const snapshot = async () => (await (await api("state")).json()).budget;
+  const original = await snapshot();
+  reply(contract);
+  reply({ ...done, billing: { actualCost: price(0.006).amount } });
+  await call(db(), args, "agent");
+  expect(policy(db()).paused).toBe(true);
+  const stale = { ...original.policy, revision: original.policyRevision, weeklyUsd: 1 };
+  expect((await api("policy", stale)).status).toBe(409);
+  expect((await api("policy", original.policy)).status).toBe(409);
+  const current = await snapshot();
+  expect(current.policy).toMatchObject({ paused: true, weeklyUsd: null });
+  expect(current.policyRevision).not.toBe(original.policyRevision);
+  const resume = { ...current.policy, revision: current.policyRevision, paused: false };
+  expect((await api("policy", resume)).status).toBe(200);
+  expect(policy(db()).paused).toBe(false);
+  expect((await api("policy", stale)).status).toBe(409);
+  expect((await api("policy", resume)).status).toBe(409);
+});
+
+test("only one initial Budget form can save against the default revision", async () => {
+  const { policy, policyRevision } = (await (await api("state")).json()).budget;
+  const draft = { ...policy, revision: policyRevision };
+  expect((await api("policy", { ...draft, dailyUsd: 0.008 })).status).toBe(200);
+  expect((await api("policy", { ...draft, weeklyUsd: 1 })).status).toBe(409);
+  expect(budget(db()).policy).toMatchObject({ dailyUsd: 0.008, weeklyUsd: null });
 });
 
 test("a gateway charge without a source cannot confirm a previously observed workspace bill", async () => {

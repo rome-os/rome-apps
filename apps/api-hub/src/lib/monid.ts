@@ -399,8 +399,20 @@ function settlement(
     if (gatewayCost !== null && gatewayCost !== 0) return uncertain;
     return { actual: vendorCost === null ? null : micro(vendorCost), biller: provider + workspaceKeySuffix };
   }
-  // A gateway amount alone cannot settle a possible workspace charge from an earlier poll.
-  if (source == null && (workspace || entry.biller !== monidPlatformBiller)) return uncertain;
+  // The last key alone cannot rule out an earlier workspace charge. Require
+  // the ordered refusal and retry before accepting a platform fallback.
+  if (workspace || entry.biller !== monidPlatformBiller) {
+    const [first, retry] = calls;
+    if (
+      calls.length !== 2 ||
+      first?.credentialSource !== "workspace" ||
+      (first.outcome != null && first.outcome !== "answered") ||
+      typeof first.httpStatus !== "number" ||
+      ![401, 402, 403, 429].includes(first.httpStatus) ||
+      retry?.credentialSource !== "platform"
+    )
+      return uncertain;
+  }
   // A verified provider 402 carries no platform fee. Never infer a free workspace call.
   if (
     provider402 &&
