@@ -1,0 +1,228 @@
+import { z } from "@rome-os/app-runtime";
+import type { Endpoint, Field, Input, Outcome } from "./types.js";
+import { id, modelInfo, money, makeRoute, operation, record, RequestError, text } from "./common.js";
+import { request, query } from "./http.js";
+
+// Reviewed public read contracts from the standalone treg app. Catalog entries cannot widen them.
+const routes = new Map<string, [identities: string[], filters?: string[]]>([
+  ["bilibili.search.videos", [["q"], ["limit"]]],
+  ["bilibili.video.comments", [["aid", "bvid"]]],
+  ["douyin.search.videos", [["q"], ["limit", "cursor"]]],
+  ["douyin.search.users", [["q"], ["limit", "cursor"]]],
+  ["douyin.user.videos", [["sec_uid"], ["limit", "cursor"]]],
+  ["douyin.video.comments", [["video_id"], ["cursor", "limit"]]],
+  ["douyin.video.detail", [["video_id", "url"]]],
+  ["google.serp.organic", [["q"], ["country", "language", "limit"]]],
+  ["instagram.hashtag.posts", [["hashtag"], ["cursor"]]],
+  ["instagram.post.detail", [["shortcode", "url", "post_id"]]],
+  ["instagram.search.users", [["q"], ["cursor"]]],
+  ["instagram.user.profile", [["username", "user_id"]]],
+  ["instagram.user.posts", [["username", "user_id"], ["cursor"]]],
+  [
+    "instagram.user.reels",
+    [
+      ["username", "user_id"],
+      ["limit", "cursor"],
+    ],
+  ],
+  ["reddit.search.posts", [["q"], ["sort"]]],
+  ["tiktok.search.videos", [["q"], ["limit", "cursor"]]],
+  ["tiktok.user.videos", [["sec_uid"], ["limit", "cursor"]]],
+  ["tiktok.video.detail", [["video_id", "url"]]],
+  ["x.search.posts", [["q"], ["cursor"]]],
+  ["x.user.posts", [["username", "user_id"], ["cursor"]]],
+  ["x.user.profile", [["username", "user_id"]]],
+  ["xiaohongshu.note.comments", [["note_id"]]],
+  ["xiaohongshu.user.notes", [["user_id"]]],
+  ["youtube.channel.videos", [["channel_id"], ["cursor"]]],
+  ["youtube.search.videos", [["q"], ["cursor"]]],
+  ["youtube.video.comments", [["video_id", "url"], ["cursor"]]],
+  ["youtube.video.detail", [["video_id", "url"]]],
+]);
+const direct = new Map<string, [string, string[], string[]?]>([
+  ["bilibili-web-fetch-one-video", ["bilibili/web/fetch_one_video", ["bv_id"]]],
+  ["bilibili-web-fetch-one-video-v3", ["bilibili/web/fetch_one_video_v3", ["url"]]],
+  ["douyin-app-v3-fetch-one-video", ["douyin/app/v3/fetch_one_video", ["aweme_id"]]],
+  [
+    "douyin-app-v3-fetch-one-video-by-share-url",
+    ["douyin/app/v3/fetch_one_video_by_share_url", ["share_url"]],
+  ],
+  ["instagram-v1-fetch-post-by-id", ["instagram/v1/fetch_post_by_id", ["post_id"]]],
+  ["reddit-app-fetch-dynamic-search", ["reddit/app/fetch_dynamic_search", ["query"], ["sort", "after"]]],
+  ["tiktok.video.detail", ["tiktok/web/fetch_post_detail", ["itemId"], ["region"]]],
+  [
+    "twitter-web-fetch-search-timeline",
+    ["twitter/web/fetch_search_timeline", ["keyword"], ["cursor", "search_type"]],
+  ],
+  ["xiaohongshu-app-v2-get-image-note-detail", ["xiaohongshu/app_v2/get_image_note_detail", ["note_id"]]],
+  ["xiaohongshu-app-v2-get-video-note-detail", ["xiaohongshu/app_v2/get_video_note_detail", ["note_id"]]],
+  ["youtube.video.comments", ["youtube/web_v2/get_video_comments", ["video_id"], ["continuation_token"]]],
+]);
+
+export function treg(value: unknown): Endpoint {
+  const r = record(value),
+    nativeId = text(r.id),
+    provider = text(r.provider);
+  if (!/^[\w-]+(?:\.[\w-]+)+$/.test(nativeId) || !nativeId.startsWith(provider + "."))
+    throw new RequestError("Invalid treg tool.");
+  const local = nativeId.slice(provider.length + 1);
+  const route = provider === "treg" ? routes.get(local) : undefined;
+  const tool = provider === "tikhub" ? direct.get(local) : undefined;
+  const cost = record(r.cost),
+    priceUsd = cost.currency === "USD" ? money(cost.usd) : null;
+  const routed = !!route && r.kind === "routed" && r.method === "POST" && r.path === "/" + local;
+  const fixed =
+    !!tool &&
+    r.kind === "data" &&
+    r.method === "GET" &&
+    r.path === "/api/v1/" + tool[0] &&
+    cost.type === "per_call" &&
+    !cost.varies;
+  const input = record(r.input),
+    props = record(input[routed ? "body" : "queryParams"] ?? input.body);
+  const identities = route?.[0] ?? tool?.[1] ?? [],
+    allowed = [...identities, ...(route?.[1] ?? tool?.[2] ?? [])];
+  const fields: Field[] = Object.entries(props).flatMap(([name, val]) => {
+    const p = record(val),
+      type = text(p.type);
+    if (
+      (allowed.length && !allowed.includes(name)) ||
+      !["string", "integer"].includes(type) ||
+      typeof p.required !== "boolean"
+    )
+      return [];
+    return [
+      {
+        name,
+        type,
+        required: p.required,
+        description: text(p.note),
+        ...(type === "integer" ? { minimum: 1, maximum: 100 } : {}),
+      },
+    ];
+  });
+  const identity = identities.filter((k) => fields.some((f) => f.name === k));
+  if (identity.length === 1) fields.find((f) => f.name === identity[0])!.required = true;
+  const supported = !!(
+    (fixed || (routed && input.bodyType === "json")) &&
+    !r.async &&
+    !r.status &&
+    !r.superseded_by &&
+    !r.platform_blocked &&
+    r.platform_eligible !== false &&
+    priceUsd !== null &&
+    identity.length &&
+    Object.entries(props).every(
+      ([name, p]) => fields.some((f) => f.name === name) || record(p).required === false,
+    )
+  );
+  const capability = text(r.capability);
+  return {
+    ...modelInfo(text(r.name), nativeId),
+    upstreamPath: text(r.path),
+    gateway: "treg",
+    routeId: makeRoute("treg", nativeId),
+    nativeId,
+    operation: operation(capability || local),
+    name: text(r.name) || nativeId,
+    description:
+      text(r.summary) ||
+      text(r.capability_description) ||
+      (identity.length
+        ? "Read " + operation(local).replaceAll(".", " ") + " using " + identity.join(" or ") + "."
+        : "No summary supplied by treg."),
+    provider: r.kind === "routed" ? "dynamic" : provider,
+    biller: "treg / upstream key",
+    priceUsd,
+    unit: routed ? "routed" : text(cost.unit) || text(cost.type) || "unknown",
+    method: text(r.method),
+    fixed,
+    supported,
+    fields,
+    identity,
+    limitations: [
+      text(cost.note),
+      routed ? "treg may try multiple providers. Result fields depend on the selected provider." : "",
+      "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
+    ].filter(Boolean),
+    outputSummary: text(r.capability_description) || undefined,
+  };
+}
+export async function tregPage(q: string) {
+  const { row } = await request(
+    "treg",
+    "/catalog/search" + query(q ? { q, limit: "25" } : { sort: "newest", limit: "75" }),
+  );
+  return { rows: z.array(z.unknown()).parse(row.results), cursor: null };
+}
+export async function inspectTreg(e: Endpoint) {
+  const { row } = await request("treg", "/catalog/endpoints/" + e.nativeId);
+  const entry = treg(row.endpoint);
+  if (entry.routeId !== e.routeId) throw new RequestError("treg contract changed.");
+  return { entry, schema: record(row.endpoint).input, pricing: record(row.endpoint).cost };
+}
+export async function runTreg(
+  e: Endpoint,
+  key: string,
+  input: Input,
+  runId: string,
+  remote?: string,
+): Promise<Outcome> {
+  const post = e.method === "POST";
+  const qs = new URLSearchParams();
+  if (!post) for (const [k, v] of Object.entries(input)) qs.set(k, String(v));
+  const { res, data, row } = remote
+    ? await request("treg", "/calls/" + id.parse(remote) + "/result", key)
+    : await request(
+        "treg",
+        "/call/" + e.nativeId + (qs.size ? "?" + qs : ""),
+        key,
+        post ? input : undefined,
+        { "Idempotency-Key": runId, "X-Treg-Route-Max-Cost": String(e.priceUsd) },
+      );
+  function header(name: string) {
+    const h = res.headers.get("X-Treg-" + name);
+    return h && !h.includes(key) ? h : null;
+  }
+  const cost = header("Cost-Micro"),
+    served = header("Served-By");
+  const pending = res.headers.has("X-Treg-Async") || res.status === 202;
+  const failed =
+    res.headers.has("X-Treg-Upstream-Failed") ||
+    header("Result-State") === "empty" ||
+    record(row._treg).incomplete === true;
+  const remoteId = remote ?? id.safeParse(header("Call-Id")).data;
+  const via = header("Served-Via");
+  const fallback = via === "own-key-fallback" || via?.startsWith("overflow:");
+  // A replay or a team key can report zero gateway cost for a paid upstream operation.
+  const charge =
+    !pending &&
+    !remote &&
+    !header("Idempotent-Replay") &&
+    cost &&
+    /^\d+$/.test(cost) &&
+    Number.isSafeInteger(+cost) &&
+    +cost > 0
+      ? +cost
+      : null;
+  return {
+    status: failed
+      ? "failed"
+      : pending
+        ? remoteId
+          ? "pending"
+          : "unknown"
+        : data === null
+          ? "unknown"
+          : "ok",
+    actual: charge,
+    biller: fallback ? "treg (fallback)" : charge !== null ? "treg" : undefined,
+    remoteId,
+    provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,
+    data,
+  };
+}
+export async function checkTreg(key: string) {
+  const { row } = await request("treg", "/auth/me", key);
+  if (!row.org_id) throw new RequestError("No active treg team.");
+}

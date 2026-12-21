@@ -1,0 +1,133 @@
+import { z, type DrizzleDb } from "@rome-os/app-runtime";
+import { sql } from "drizzle-orm";
+import { settings } from "../db/schema.js";
+import { dollars, micro } from "./common.js";
+import type { Endpoint, Policy } from "./types.js";
+import type { Decision } from "./catalog.js";
+import { account } from "./accounts.js";
+export const policySchema = z.strictObject({
+  dailyUsd: dollars.nullable(),
+  weeklyUsd: dollars.nullable(),
+  autoBelowUsd: dollars,
+  allowReads: z.boolean(),
+  paused: z.boolean(),
+  timeZone: z
+    .string()
+    .max(80)
+    .refine((s) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: s });
+        return !!s;
+      } catch {
+        return false;
+      }
+    }),
+});
+export function policy(db: DrizzleDb): Policy {
+  return (
+    db.select().from(settings).get()?.policy ?? {
+      dailyUsd: null,
+      weeklyUsd: null,
+      autoBelowUsd: 0,
+      allowReads: false,
+      paused: false,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }
+  );
+}
+export function periods(now: number, timeZone: string) {
+  const fmt = new Intl.DateTimeFormat("sv-SE", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const day = 86400000;
+  const date = Date.parse(fmt.format(now));
+  // Locate the beginning of a local calendar day even across offset changes.
+  function midnight(target: number) {
+    let low = target - day,
+      high = target + day;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (Date.parse(fmt.format(mid)) < target) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  return { daily: midnight(date), weekly: midnight(date - ((new Date(date).getUTCDay() + 6) % 7) * day) };
+}
+export function budget(db: DrizzleDb, now = Date.now()) {
+  const p = policy(db),
+    starts = periods(now, p.timeZone);
+  function usage(start: number, cap: number | null) {
+    const { spent, held, unconfirmed } = db.get<{
+      spent: number;
+      held: number;
+      unconfirmed: number;
+    }>(sql`select coalesce(sum(actual),0) spent,
+ coalesce(sum(case when actual is null then reserved else 0 end),0) held, count(*) filter(where gateway!='monid' and actual is null) unconfirmed
+ from api_hub__runs where submitted>=${start}`)!;
+    return {
+      unconfirmed,
+      limitUsd: cap,
+      spentUsd: spent / 1e6,
+      heldUsd: held / 1e6,
+      remainingUsd: cap === null ? null : unconfirmed ? 0 : Math.max(0, micro(cap) - spent - held) / 1e6,
+    };
+  }
+  return { policy: p, daily: usage(starts.daily, p.dailyUsd), weekly: usage(starts.weekly, p.weeklyUsd) };
+}
+export function check(e: Endpoint, state: ReturnType<typeof budget>) {
+  const { policy: p, daily, weekly } = state;
+  const cost = e.priceUsd == null ? null : micro(e.priceUsd);
+  // Team BYOK charges and fal's unit rate cannot be capped by a gateway quote.
+  const bounded = e.gateway === "monid" && e.fixed && cost !== null;
+  const deny = (reason: string) => ({ allowed: false, auto: false, reason, bounded });
+  if (!e.supported) return deny("Catalog only. No reviewed execution contract.");
+  if (p.paused) return deny("Spending is paused.");
+  for (const period of [daily, weekly]) {
+    if (period.remainingUsd === null) continue;
+    if (period.unconfirmed) return deny("An earlier uncapped charge is still unknown.");
+    if (!bounded) return deny("Cannot enforce a total cost ceiling with active limits.");
+    if (cost !== null && cost > micro(period.remainingUsd)) return deny("Insufficient remaining budget.");
+  }
+  const auto = bounded && cost < micro(p.autoBelowUsd) && p.allowReads;
+  return {
+    allowed: true,
+    auto,
+    bounded,
+    reason: auto
+      ? "Within spending policy"
+      : bounded
+        ? "Confirmation required"
+        : "Confirm uncertain final cost",
+  };
+}
+export function decisions(db: DrizzleDb): Decision {
+  const state = budget(db);
+  const accounts = new Map();
+  return (e) => {
+    if (!accounts.has(e.gateway)) accounts.set(e.gateway, account(db, e.gateway));
+    const a = accounts.get(e.gateway),
+      decision = check(e, state);
+    const availability = !e.supported
+      ? "catalog_only"
+      : !a?.enabled || !a?.encrypted
+        ? "connect"
+        : decision.allowed
+          ? "callable"
+          : "blocked";
+    return {
+      availability,
+      decisionHint:
+        availability === "callable"
+          ? decision.auto
+            ? "auto"
+            : "approval"
+          : decision.allowed
+            ? "unavailable"
+            : decision.reason,
+    };
+  };
+}

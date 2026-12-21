@@ -1,0 +1,10 @@
+name: sync
+type: custom
+visibility: explicit
+description: >-
+  Refresh public API metadata on schedule without user credentials or inference.
+entry: ./index.ts
+complexity: simple
+speed: slow
+reliability: medium
+sideEffects: write

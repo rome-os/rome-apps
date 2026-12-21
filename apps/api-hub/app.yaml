@@ -1,0 +1,31 @@
+formatVersion: 2
+id: api-hub
+name: API Hub
+version: 0.1.0
+description: >-
+  Search fal, Monid and treg for models, image generation and public posts, videos, profiles and transcripts.
+  Start with api-hub:search for English operation IDs, inputs, billing and availability. Private guardian only.
+tagline: Compare API routes, manage access and control spending across platforms
+icon: assets/icon.svg
+appRoot: dist
+includeSource: true
+web:
+  manifest: web/manifest.json
+  displayName: API Hub
+  navLabel: API Hub
+api:
+  entry: api/index
+db:
+  migrations: db/migrations
+  tablePrefix: api_hub
+hooks:
+  - hooks/app-started
+actions:
+  - actions/search
+  - actions/inspect
+  - actions/call
+  - actions/get-run
+  - actions/budget
+  - actions/sync
+skills:
+  - skills/api-hub

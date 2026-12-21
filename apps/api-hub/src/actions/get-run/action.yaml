@@ -1,0 +1,9 @@
+name: get_run
+type: custom
+description: >-
+  Look up a local runId or refresh a pending request. Returns status, result and reported charges without submitting a new call.
+entry: ./index.ts
+complexity: simple
+speed: moderate
+reliability: medium
+sideEffects: read-only

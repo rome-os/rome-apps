@@ -1,0 +1,14 @@
+title: API Hub
+description: Search fal, Monid and treg with a single local catalog.
+long_description: |
+  Compare providers and billing routes, preview requests, and let your private agent run supported operations within your spending limits.
+  Connect your own keys, approve individual requests, and track usage from the same dashboard.
+categories:
+  - Developer Tools
+  - Productivity
+keywords:
+  - fal
+  - Monid
+  - treg
+  - API
+noindex: false
