@@ -6,6 +6,7 @@ import {
 } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api";
 import { createAction } from "../src/actions/call";
+import { createAction as createGetRun } from "../src/actions/get-run";
 import { createHook } from "../src/hooks/app-started";
 import { testDb } from "./sqlite";
 import { monid } from "../src/lib/monid";
@@ -87,10 +88,10 @@ const reply = (v: unknown, headers?: Record<string, string>) =>
   fetcher.mockImplementationOnce(async () => Response.json(v, { headers }));
 function api(path: string, body?: unknown, via = "cookie") {
   return createApiHandler(ctx()).handle({
-    path: [path],
+    path: [path.split("?")[0]],
     method: body ? "POST" : "GET",
     headers: { "content-type": "application/json" },
-    query: new URLSearchParams(),
+    query: new URLSearchParams(path.split("?")[1]),
     caller: { kind: "guardian", via },
     body: body ? Buffer.from(JSON.stringify(body)) : undefined,
   } as RomeAppApiRequest);
@@ -646,8 +647,21 @@ test.each([
   });
   expect(second.supported).toBe(true);
   upsert(db(), [second]);
-  if (issue === "offline") fetcher.mockRejectedValueOnce(new Error("Offline"));
-  else reply({ ...contract, status: "disabled" });
+  fetcher.mockImplementation(async (_url, request) => {
+    if (JSON.parse(request.body).provider === contract.provider) {
+      if (issue === "offline") throw new Error("Offline");
+      return Response.json({ ...contract, status: "disabled" });
+    }
+    return Response.json({
+      ...contract,
+      provider: second.provider,
+      endpoint: second.upstreamPath,
+      method: "GET",
+      input: {
+        queryParams: { type: "object", properties: { aweme_id: { type: "string" } }, required: ["aweme_id"] },
+      },
+    });
+  });
   const page = (offset: number) =>
     search(
       db(),
@@ -656,22 +670,13 @@ test.each([
     );
   const first = await page(0);
   expect(first.nextOffset).toBe(1);
-  reply({
-    ...contract,
-    provider: second.provider,
-    endpoint: second.upstreamPath,
-    method: "GET",
-    input: {
-      queryParams: { type: "object", properties: { aweme_id: { type: "string" } }, required: ["aweme_id"] },
-    },
-  });
   const next = await page(first.nextOffset!);
-  expect(next.results[0]?.availability).toBe("callable");
-  expect([first.results[0]?.routeId, next.results[0]?.routeId]).toEqual([item.routeId, second.routeId]);
-  expect(first.results[0]?.availability).toBe("catalog_only");
+  expect(first.results[0]?.availability).toBe("callable");
+  expect([first.results[0]?.routeId, next.results[0]?.routeId]).toEqual([second.routeId, item.routeId]);
+  expect(next.results[0]?.availability).toBe("catalog_only");
   if (issue === "offline") expect(first.issues).toContain("monid detail");
   expect(next.nextOffset).toBeNull();
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher).toHaveBeenCalledTimes(4);
 });
 
 test("only an authenticated platform inspection permits auto-approval under all three limits", async () => {
@@ -1134,7 +1139,6 @@ test.each([
   [200, { ...blockedByok, vendorReportedCost: price(0.001).amount }],
   [200, { ...blockedByok, fallbackEstimate: price(0.001).amount }],
   [200, { ...blockedByok, byok: { credentialVersion: 1 } }],
-  [202, blocked],
   [400, { ...validationRefusal, runId: "started" }],
   [403, { ...scopeRefusal, cost: price(0.003).amount }],
   [403, { ...validationRefusal, code: 403 }],
@@ -1786,4 +1790,224 @@ test.each([
   expect(run.actualUsd).toBe(actualUsd);
   configure({ dailyUsd: 1 });
   expect(budget(db()).daily.remainingUsd).toBe(actualUsd === null ? 0 : 1 - actualUsd);
+});
+
+test.each([
+  "unauthorized",
+  "invalid_token",
+  "no session",
+])("a marked treg 401 releases the shared budget (%s)", async (detail) => {
+  const run = await approvedTreg(
+    Response.json({ detail }, { status: 401, headers: { "X-Treg-Error": "1" } }),
+  );
+  expect(run).toMatchObject({ status: "failed", actualUsd: 0 });
+  configure({ dailyUsd: 1, weeklyUsd: 2 });
+  expect(budget(db()).weekly).toMatchObject({ remainingUsd: 2, heldUsd: 0, unconfirmed: 0 });
+});
+test.each([
+  [{}, { detail: "unauthorized" }],
+  [{ "X-Treg-Error": "1", "X-Treg-Served-By": "vendor" }, { error: "unauthorized" }],
+  [{ "X-Treg-Error": "1", "X-Treg-Cost-Micro": "1300" }, { error: "unauthorized" }],
+  [{ "X-Treg-Error": "1", "X-Treg-Idempotent-Replay": "1" }, { error: "unauthorized" }],
+  [{ "X-Treg-Error": "1" }, { message: "unauthorized", tried: ["vendor"] }],
+  [{ "X-Treg-Error": "1" }, { message: "unauthorized", _treg: { charged_micro: 3 } }],
+  [{ "X-Treg-Error": "1" }, { message: "unauthorized", _treg: { served_by: "vendor" } }],
+  [{ "X-Treg-Error": "1" }, null],
+] as const)("ambiguous treg 401 retains its hold (case %#)", async (headers, body) => {
+  const run = await approvedTreg(Response.json(body, { status: 401, headers }));
+  expect(run).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+});
+
+test("a 202 block waits for a verified zero-cost receipt before releasing funds", async () => {
+  setup();
+  configure();
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json(blocked, { status: 202 }));
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "pending", actualUsd: null });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  reply(blocked);
+  expect(await getRun(db(), history(db()).recent[0]!.runId)).toMatchObject({
+    status: "failed",
+    actualUsd: 0,
+  });
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
+test.each([
+  "COMPLETED",
+  "FAILED",
+  "BLOCKED",
+  "TIMED_OUT",
+  "RUNNING",
+])("Monid 202 %s is only an acceptance until polled", async (status) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  fetcher.mockImplementationOnce(async (_url, opts) =>
+    Response.json(
+      {
+        runId: done.runId,
+        provider: contract.provider,
+        endpoint: contract.endpoint,
+        tag: JSON.parse(opts.body).tag,
+        status,
+        price: contract.price,
+        createdAt: new Date().toISOString(),
+      },
+      { status: 202 },
+    ),
+  );
+  const submitted = await call(db(), args, "agent");
+  expect(submitted).toMatchObject({ status: "pending", remoteId: done.runId, actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0 });
+  const { runId } = history(db()).recent[0]!;
+  reply({ ...done, tag: runId });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: 0.003, data: done.output });
+  expect(fetcher.mock.calls[2]?.[0]).toContain("/v1/runs/upstream?");
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, remainingUsd: 0.001 });
+});
+test.each([
+  { tag: "other" },
+  { endpoint: "/wrong" },
+  { provider: "other" },
+])("Monid 202 cannot attach a mismatched job (%j)", async (change) => {
+  setup();
+  configure();
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json({ ...done, ...change }, { status: 202 }));
+  expect(await call(db(), args, "agent")).toMatchObject({
+    status: "unknown",
+    remoteId: null,
+    actualUsd: null,
+  });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+});
+
+test.each([
+  { exclusiveMaximum: 5 },
+  { multipleOf: 2 },
+  { not: { const: 5 } },
+  { format: "unrecognized" },
+])("treg approval cannot bypass a new restriction (%j)", async (filter) => {
+  setup("treg");
+  const endpoint = tregVideoSearch({ note: "filter", example: 5, default: 1 });
+  const route = treg(endpoint);
+  expect(route.supported).toBe(true);
+  upsert(db(), [route]);
+  reply({ endpoint });
+  await call(db(), { ...args, routeId: route.routeId, input: { q: "cats", limit: 5 } }, "agent");
+  reply({ endpoint: tregVideoSearch(filter) });
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(
+    /invalid parameter|executable route/,
+  );
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(history(db()).pendingCount).toBe(1);
+});
+test("treg accepts documented URL annotations and intersects exclusive integer limits", () => {
+  const entry = treg(
+    tregVideoSearch({ exclusiveMinimum: 1.5, exclusiveMaximum: 5, description: "Count", note: "Filter" }),
+  );
+  expect(entry.supported).toBe(true);
+  expect(entry.fields[1]).toMatchObject({ minimum: 2, maximum: 4, description: "Filter" });
+  const body = {
+    ...routed.input.body,
+    url: { ...routed.input.body.url, format: "url", note: "identity", example: "https://douyin.com/" },
+  };
+  expect(treg({ ...routed, input: { ...routed.input, body } }).supported).toBe(true);
+  expect(
+    treg({ ...routed, input: { ...routed.input, body: { ...body, video_id: body.url } } }).supported,
+  ).toBe(false);
+});
+
+test.each([
+  true,
+  false,
+])("search ranks verified automatic reads before equally relevant workspace routes with a stable offset (capped %s)", async (capped) => {
+  setup();
+  configure({ dailyUsd: capped ? 1 : null });
+  const second = {
+    ...contract,
+    provider: "tikhub",
+    endpoint: "/api/v1/douyin/app/v3/fetch_one_video",
+    method: "GET",
+    input: {
+      queryParams: { type: "object", properties: { aweme_id: { type: "string" } }, required: ["aweme_id"] },
+    },
+  };
+  upsert(db(), [monid(second)]);
+  fetcher.mockImplementation(async (_url, request) =>
+    Response.json(JSON.parse(request.body).provider === "tikhub" ? second : workspace),
+  );
+  const page = (limit: number, offset = 0) =>
+    search(
+      db(),
+      searchSchema.parse({ query: "douyin.video.detail", limit, offset, filters: { gateway: "monid" } }),
+      decisions(db()),
+    );
+  const full = await page(2);
+  expect(full.results[0]).toMatchObject({
+    routeId: monid(second).routeId,
+    availability: "callable",
+    decisionHint: "auto",
+  });
+  expect(full.results[1]).toMatchObject({
+    routeId: item.routeId,
+    availability: capped ? "blocked" : "callable",
+  });
+  const first = await page(1);
+  expect(first.nextOffset).toBe(1);
+  const tail = await page(1, 1);
+  expect(tail.nextOffset).toBeNull();
+  expect([...first.results, ...tail.results]).toEqual(full.results);
+});
+
+test.each(
+  ["x".repeat(65000), '汉"\\'.repeat(30000), "🌍".repeat(80000)].map((payload) => [payload] as const),
+)("large agent results keep receipt fields and a bounded preview (case %#)", async (payload) => {
+  const headers = { "X-Treg-Call-Id": "receipt", "X-Treg-Cost-Micro": "1300" };
+  const run = await approvedTreg(Response.json({ payload }, { headers }));
+  const { runId } = history(db()).recent[0]!;
+  setCurrentActionContextResolver(() => ({ actorKind: "guardian" }) as never);
+  const get = createGetRun({ name: "get_run" } as never, { appContext: ctx() } as never);
+  const result = await get.execute({ runId });
+  expect(result).toMatchObject({
+    status: "ok",
+    data: {
+      runId,
+      remoteId: "receipt",
+      status: "ok",
+      actualUsd: 0.0013,
+      routeId: treg(routed).routeId,
+      data: { truncated: true, preview: expect.stringContaining("payload") },
+    },
+  });
+  expect(Buffer.byteLength(JSON.stringify(result.data))).toBeLessThanOrEqual(60000);
+  expect(run).toMatchObject({ status: "ok", actualUsd: 0.0013 });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+test("31 approvals paginate independently, count all requests and recover after the last item is resolved", async () => {
+  setup();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  for (let i = 0; i < 31; i++) {
+    reply(contract);
+    await call(db(), { ...args, approvalOnly: true, requestId: "request-" + i }, "agent");
+  }
+  const first = await (await api("state")).json();
+  const last = await (await api("state?pendingOffset=30")).json();
+  expect(first.history.pendingCount).toBe(31);
+  expect(first.history.pending).toHaveLength(30);
+  expect(last.history.pendingCount).toBe(31);
+  expect(last.history.pending).toHaveLength(1);
+  const all = [...first.history.pending, ...last.history.pending];
+  expect(new Set(all.map((r) => r.runId)).size).toBe(31);
+  expect(last.history.recent).toEqual(first.history.recent);
+  expect((await (await api("state?offset=30")).json()).history.pending).toEqual(first.history.pending);
+  await resolveApproval(db(), last.history.pending[0].runId, false);
+  const after = await (await api("state?pendingOffset=30")).json();
+  expect(after.history.pendingCount).toBe(30);
+  expect(after.history.pendingOffset).toBe(0);
+  expect(after.history.pending).toHaveLength(30);
+  expect((await api("state?pendingOffset=-1")).status).toBe(400);
+  expect(budget(db()).daily.heldUsd).toBe(0);
 });

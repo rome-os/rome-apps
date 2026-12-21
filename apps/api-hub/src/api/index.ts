@@ -21,16 +21,13 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
       const route = req.path.join("/");
       try {
         if (req.method === "GET" && route === "state") {
-          const offset = z.coerce
-            .number()
-            .int()
-            .min(0)
-            .max(100000)
-            .parse(req.query.get("offset") ?? 0);
+          const offset = z.coerce.number().int().min(0).max(100000);
+          const recent = offset.parse(req.query.get("offset") ?? 0);
+          const pending = offset.parse(req.query.get("pendingOffset") ?? 0);
           return Response.json({
             connections: connections(db),
             budget: budget(db),
-            history: history(db, offset),
+            history: history(db, recent, pending),
           });
         }
         const contentType = Object.entries(req.headers).find(

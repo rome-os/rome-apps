@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
-import { and, desc, eq, lt, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, lt, lte, isNotNull } from "drizzle-orm";
 import { runs, settings, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, policy } from "./budget.js";
@@ -28,19 +28,19 @@ export const callSchema = routeSchema.extend({
 });
 type Call = z.infer<typeof callSchema>;
 const ttl = 15 * 60000;
-function clean(db: DrizzleDb) {
+function clean(db: DrizzleDb, now = Date.now()) {
   // A restart during submission leaves an ambiguous charge. Keep the reservation and never resend.
   db.update(runs)
     .set({ status: "unknown" })
-    .where(and(eq(runs.status, "submitting"), lt(runs.submitted, Date.now() - 120000)))
+    .where(and(eq(runs.status, "submitting"), lt(runs.submitted, now - 120000)))
     .run();
   db.update(runs)
     .set({ status: "expired", approval: null })
-    .where(and(eq(runs.status, "approval"), lt(runs.created, Date.now() - ttl)))
+    .where(and(eq(runs.status, "approval"), lte(runs.created, now - ttl)))
     .run();
   db.update(runs)
     .set({ output: null })
-    .where(and(isNotNull(runs.output), lt(runs.completed, Date.now() - 86400000)))
+    .where(and(isNotNull(runs.output), lt(runs.completed, now - 86400000)))
     .run();
 }
 export function find(db: DrizzleDb, runId: string) {
@@ -64,23 +64,43 @@ function info(r: Run) {
     actualUsd: r.actual === null ? null : r.actual / 1e6,
   };
 }
-export function history(db: DrizzleDb, offset = 0) {
-  clean(db);
-  const recent = db.select().from(runs).orderBy(desc(runs.created)).limit(31).offset(offset).all();
+export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
+  const now = Date.now();
+  clean(db, now);
+  const size = 30;
+  const order = [desc(runs.created), desc(runs.id)];
+  const recent = db
+    .select()
+    .from(runs)
+    .orderBy(...order)
+    .limit(size + 1)
+    .offset(offset)
+    .all();
+  const waiting = eq(runs.status, "approval");
+  const pendingCount = db.select({ n: count() }).from(runs).where(waiting).get()!.n;
+  // Resolving the last request on a page returns the guardian to the last nonempty page.
+  const last = Math.floor(Math.max(0, pendingCount - 1) / size) * size;
+  const pendingOffset = requestedPendingOffset >= pendingCount ? last : requestedPendingOffset;
   const pending = db
     .select()
     .from(runs)
-    .where(eq(runs.status, "approval"))
-    .orderBy(desc(runs.created))
-    .limit(30)
+    .where(waiting)
+    .orderBy(...order)
+    .limit(size)
+    .offset(pendingOffset)
     .all();
   return {
-    recent: recent.slice(0, 30).map(info),
-    more: recent.length > 30,
-    pending: pending.map((r) => ({ ...info(r), ...unpack(r) })),
+    recent: recent.slice(0, size).map(info),
+    more: recent.length > size,
+    pendingCount,
+    pendingOffset,
+    pending: pending.map((r) => ({ ...info(r), ...unpack(r, now) })),
   };
 }
-function unpack(r: Run): {
+function unpack(
+  r: Run,
+  now = Date.now(),
+): {
   call: Call;
   quote: string;
   warning: string;
@@ -88,7 +108,7 @@ function unpack(r: Run): {
   limitations: string[];
   bounded: boolean;
 } {
-  if (!r.approval || r.status !== "approval" || Date.now() - r.created >= ttl)
+  if (!r.approval || r.status !== "approval" || now - r.created >= ttl)
     throw new RequestError("Approval unavailable or expired.", 409);
   return JSON.parse(open(masterKey(), r.id, r.approval));
 }

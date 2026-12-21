@@ -2,6 +2,8 @@ import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import {
   fieldSchema,
+  liveField,
+  readField,
   intersectParam,
   id,
   modelInfo,
@@ -70,9 +72,18 @@ const direct = new Map<string, [string, string[], string[]?]>([
   ["youtube.video.comments", ["youtube/web_v2/get_video_comments", ["video_id"], ["continuation_token"]]],
 ]);
 
-const tregParam = fieldSchema.extend({
+const tregMetadata = {
   type: z.enum(["string", "integer"]),
   required: z.boolean(),
+  note: z.string().optional(),
+};
+const catalogParam = fieldSchema.extend(tregMetadata);
+const tregParam = liveField.extend({
+  ...tregMetadata,
+  format: z
+    .enum(["url", "uri"])
+    .transform(() => "uri" as const)
+    .optional(),
 });
 
 export function treg(value: unknown): Endpoint {
@@ -98,18 +109,23 @@ export function treg(value: unknown): Endpoint {
     props = record(r.method === "GET" ? input.queryParams : input.body);
   const identities = route?.[0] ?? tool?.[1] ?? [],
     allowed = [...identities, ...(route?.[1] ?? tool?.[2] ?? [])];
-  let incompatible = false;
+  let incompatible = Object.keys(input).some(
+    (key) =>
+      key !== "note" && (r.method === "GET" ? key !== "queryParams" : key !== "bodyType" && key !== "body"),
+  );
   const fields: Field[] = Object.entries(props).flatMap(([name, val]) => {
     if (allowed.length && !allowed.includes(name)) return [];
-    const param = tregParam.safeParse(val);
-    if (!param.success) {
+    const param = allowed.length ? tregParam.safeParse(val).data : catalogParam.safeParse(val).data;
+    const constraints = allowed.length ? readField(name, param) : fieldSchema.safeParse(param).data;
+    if (!param || !constraints) {
       if (allowed.length) incompatible = true;
       return [];
     }
     const field = {
-      ...param.data,
+      ...constraints,
       name,
-      description: text(record(val).note) || text(param.data.description),
+      required: param.required,
+      description: text(param.note) || text(param.description),
     };
     if (!allowed.length) return [field];
     const reviewed =
@@ -268,23 +284,36 @@ export async function runTreg(
       ? +cost
       : null;
   const refusal = row.error ?? row.code ?? row.detail;
+  const meta = record(row._treg);
+  // A marked 401 from the gateway rejects authentication before dispatch. A vendor
+  // 401 can be billable. Require a readable refusal and no evidence of attempts.
+  const authRefusal =
+    res.status === 401 &&
+    [refusal, row.message].some((value) => typeof value === "string" && value.trim()) &&
+    row.tried == null &&
+    meta.tried == null &&
+    row.served_by == null &&
+    meta.served_by == null &&
+    !res.headers.has("X-Treg-Own-Key-Status");
   // A routed 429 can follow multiple vendor attempts. Only a direct tool was stopped at the gateway.
   const directRateLimit =
     !post && res.status === 429 && refusal === "provider_rate_limited" && row.tried == null;
   if (
     !remote &&
     header("Error") === "1" &&
-    typeof refusal === "string" &&
-    (directRateLimit || refusedBeforeDispatch.get(res.status)?.includes(refusal)) &&
+    (authRefusal ||
+      directRateLimit ||
+      (typeof refusal === "string" && refusedBeforeDispatch.get(res.status)?.includes(refusal))) &&
     !pending &&
     !failed &&
-    !served &&
-    !via &&
-    !header("Idempotent-Replay") &&
-    (cost === null || cost === "0") &&
+    !res.headers.has("X-Treg-Served-By") &&
+    !res.headers.has("X-Treg-Served-Via") &&
+    !res.headers.has("X-Treg-Idempotent-Replay") &&
+    (!res.headers.has("X-Treg-Cost-Micro") || cost === "0") &&
     !row.charged &&
     !row.charged_micro &&
-    !record(row._treg).charged_micro
+    !meta.charged &&
+    !meta.charged_micro
   ) {
     return { status: "failed", actual: 0, remoteId, biller: "treg" };
   }

@@ -2,7 +2,9 @@ import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import {
   fieldSchema,
-  inputPatterns,
+  annotations,
+  liveField,
+  readField,
   intersectParam,
   id,
   modelInfo,
@@ -186,16 +188,6 @@ function usd(val: unknown) {
           : null,
   );
 }
-// Metadata does not constrain requests. Unknown validation keywords disable reviewed execution.
-const annotations = {
-  title: z.string().optional(),
-  description: z.string().optional(),
-  examples: z.unknown().optional(),
-  example: z.unknown().optional(),
-  default: z.unknown().optional(),
-  deprecated: z.boolean().optional(),
-  $comment: z.string().optional(),
-};
 const liveObject = z.strictObject({
   ...annotations,
   $schema: z.string().optional(),
@@ -204,34 +196,6 @@ const liveObject = z.strictObject({
   required: z.array(z.string()).optional(),
   additionalProperties: z.boolean().optional(),
 });
-const liveField = z.strictObject({
-  ...annotations,
-  ...fieldSchema.shape,
-  exclusiveMinimum: z.number().optional(),
-  exclusiveMaximum: z.number().optional(),
-  pattern: z
-    .string()
-    .refine((p) => inputPatterns.has(p))
-    .optional(),
-  format: z.literal("uri").optional(),
-});
-function readField(name: string, value: unknown) {
-  const parsed = liveField.safeParse(value).data;
-  if (!parsed) return;
-  if (parsed.format && (parsed.type !== "string" || !["url", "share_url"].includes(name))) return;
-  if (parsed.pattern && parsed.type !== "string") return;
-  const field: Param = { ...fieldSchema.parse(parsed), name };
-  if (parsed.pattern) field.pattern = parsed.pattern;
-  if (parsed.exclusiveMinimum != null || parsed.exclusiveMaximum != null) {
-    if (field.type !== "integer") return;
-    if (parsed.exclusiveMinimum != null)
-      field.minimum = Math.max(field.minimum ?? -Infinity, Math.floor(parsed.exclusiveMinimum) + 1);
-    if (parsed.exclusiveMaximum != null)
-      field.maximum = Math.min(field.maximum ?? Infinity, Math.ceil(parsed.exclusiveMaximum) - 1);
-  }
-  return field;
-}
-
 export function monid(value: unknown, live = false): Endpoint {
   const r = record(value),
     provider = text(r.provider),
@@ -263,7 +227,7 @@ export function monid(value: unknown, live = false): Endpoint {
     ? Object.entries(props).flatMap(([name, obj]) => {
         const reviewed = policy?.fields.find((v) => v.name === name);
         if (policy && !reviewed) return [];
-        const f = reviewed ? readField(name, obj) : fieldSchema.safeParse(obj).data;
+        const f = reviewed ? readField(name, liveField.safeParse(obj).data) : fieldSchema.safeParse(obj).data;
         if (!f) {
           if (reviewed) incompatible = true;
           return [];
@@ -472,6 +436,9 @@ export async function runMonid(
     row.endpoint !== path
   )
     throw new RequestError("Run identity changed.");
+  // A 202 is only an acknowledgement, even if the job already reports a terminal state.
+  // Keep the reservation and retrieve the full receipt using the verified remote ID.
+  if (res.status === 202) return { remoteId, status: "pending", actual: null };
   const code = record(row.providerResponse).httpStatus;
   const status = text(row.status);
   // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.

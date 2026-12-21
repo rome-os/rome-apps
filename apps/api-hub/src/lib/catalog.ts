@@ -210,15 +210,18 @@ export type Candidate = Endpoint & {
   approvalReason?: string;
   reason: string;
 };
-export function rank(rows: Candidate[], sort: Search["sort"]) {
-  const ready = (a: Candidate) => (a.availability === "callable" ? 2 : a.supported ? 1 : 0);
-  const auto = (a: Candidate) => Number(a.decisionHint === "auto");
-  const compare = (a: Candidate, b: Candidate) =>
+function relevance(a: Candidate, b: Candidate) {
+  return (
     Number(!!a.relatedPlatform) - Number(!!b.relatedPlatform) ||
     b.matches - a.matches ||
     Number(b.exact) - Number(a.exact) ||
-    b.primaryHits - a.primaryHits ||
-    ready(b) - ready(a);
+    b.primaryHits - a.primaryHits
+  );
+}
+export function rank(rows: Candidate[], sort: Search["sort"]) {
+  const ready = (a: Candidate) => (a.availability === "callable" ? 2 : a.supported ? 1 : 0);
+  const auto = (a: Candidate) => Number(a.decisionHint === "auto");
+  const compare = (a: Candidate, b: Candidate) => relevance(a, b) || ready(b) - ready(a);
   const tie = (a: Candidate, b: Candidate) => auto(b) - auto(a) || b.uses - a.uses;
   const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.priceUsd ?? Infinity);
   const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
@@ -390,14 +393,12 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         .join(" · "),
     };
   }
-  const ranked = rank(
-    rows.items.map((r) => candidate(r, r.entry)),
-    args.sort,
-  );
+  const items = rows.items.map((r) => candidate(r, r.entry)).sort(relevance);
   async function enrich(e: Candidate) {
     if (e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return e;
     try {
-      return candidate(e, (await inspect(db, e.routeId)).entry);
+      const live = (await inspect(db, e.routeId)).entry;
+      return { ...candidate(e, live), exact: e.exact };
     } catch {
       issues.push(e.gateway + " detail");
       return candidate(e, {
@@ -407,34 +408,25 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
       });
     }
   }
-  // Keep the catalog order. For an explicit biller filter, resolve Monid identities
-  // in small batches only until the requested page and one more match are known.
-  const batchSize = 5;
+  // Availability may reorder an entire relevance tie. Resolve both boundary ties
+  // before slicing, so page size cannot change who competes for any given slot.
+  // A live biller filter can also remove earlier entries and shift every offset.
   const next = args.offset + args.limit;
   const biller = args.filters?.biller?.toLowerCase();
-  let matches = ranked;
-  if (biller !== undefined) {
-    matches = [];
-    for (let i = 0; i < ranked.length && matches.length <= next; i += batchSize) {
-      const batch = await Promise.all(
-        ranked.slice(i, i + batchSize).map((e) => (e.gateway === "monid" ? enrich(e) : e)),
-      );
-      matches.push(...batch.filter((e) => e.biller.toLowerCase() === biller));
-    }
+  let start = biller === undefined ? Math.min(args.offset, items.length) : 0;
+  let end = biller === undefined ? Math.min(next, items.length) : items.length;
+  while (start > 0 && start < items.length && !relevance(items[start - 1]!, items[start]!)) start--;
+  while (end < items.length && !relevance(items[end - 1]!, items[end]!)) end++;
+  const matches: Candidate[] = [];
+  const batchSize = 5;
+  for (let i = start; i < end; i += batchSize) {
+    const batch = await Promise.all(items.slice(i, Math.min(i + batchSize, end)).map(enrich));
+    matches.push(...batch.filter((e) => biller === undefined || e.biller.toLowerCase() === biller));
   }
-  const page = matches.slice(args.offset, next);
-  const results: Candidate[] = [];
-  for (let i = 0; i < page.length; i += batchSize) {
-    const batch = await Promise.all(
-      page
-        .slice(i, i + batchSize)
-        .map((e) => (biller !== undefined && e.gateway === "monid" ? e : enrich(e))),
-    );
-    results.push(...batch);
-  }
+  const results = rank(matches, args.sort).slice(args.offset - start, next - start);
   return {
     results,
-    nextOffset: matches.length > next ? next : null,
+    nextOffset: (biller === undefined ? items.length : matches.length) > next ? next : null,
     issues: [...new Set(issues)],
     limited: rows.limited,
   };

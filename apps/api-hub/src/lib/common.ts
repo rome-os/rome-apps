@@ -91,6 +91,43 @@ export const fieldSchema = z.object({
   minLength: z.number().optional(),
   maxLength: z.number().optional(),
 });
+// Metadata does not constrain requests. Unknown validation keywords disable reviewed execution.
+export const annotations = {
+  title: z.string().optional(),
+  description: z.string().optional(),
+  examples: z.unknown().optional(),
+  example: z.unknown().optional(),
+  default: z.unknown().optional(),
+  deprecated: z.boolean().optional(),
+  $comment: z.string().optional(),
+};
+export const liveField = z.strictObject({
+  ...annotations,
+  ...fieldSchema.shape,
+  exclusiveMinimum: z.number().optional(),
+  exclusiveMaximum: z.number().optional(),
+  pattern: z
+    .string()
+    .refine((p) => inputPatterns.has(p))
+    .optional(),
+  format: z.literal("uri").optional(),
+});
+export function readField(name: string, parsed: z.infer<typeof liveField> | undefined) {
+  if (!parsed) return;
+  if (parsed.format && (parsed.type !== "string" || !["url", "share_url"].includes(name))) return;
+  if (parsed.pattern && parsed.type !== "string") return;
+  const field: Omit<Field, "required"> = { ...fieldSchema.parse(parsed), name };
+  if (parsed.pattern) field.pattern = parsed.pattern;
+  if (parsed.exclusiveMinimum != null || parsed.exclusiveMaximum != null) {
+    if (field.type !== "integer") return;
+    if (parsed.exclusiveMinimum != null)
+      field.minimum = Math.max(field.minimum ?? -Infinity, Math.floor(parsed.exclusiveMinimum) + 1);
+    if (parsed.exclusiveMaximum != null)
+      field.maximum = Math.min(field.maximum ?? Infinity, Math.ceil(parsed.exclusiveMaximum) - 1);
+  }
+  return field;
+}
+
 // Intersect both contracts before exposing fields to search, approval and submission.
 export function intersectParam(live: Field, reviewed: Omit<Field, "required">): Field | null {
   if (live.type !== reviewed.type) return null;

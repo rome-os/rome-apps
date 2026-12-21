@@ -1,5 +1,5 @@
 import "./styles.css";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   buildAppUrl,
   getCurrentAppPath,
@@ -38,17 +38,23 @@ type Reload = () => Promise<void>;
 export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const t = useLanguage(),
     [path, setPath] = useState(getCurrentAppPath),
-    [offset, setOffset] = useState(0);
+    [offset, setOffset] = useState(0),
+    [pendingOffset, setPendingOffset] = useState(0);
+  const latest = useRef(0);
   const [state, setState] = useState<State>();
   const task = useTask();
   const reload = async () => {
-    setState(await api<State>("state?offset=" + offset));
+    const request = ++latest.current;
+    const next = await api<State>("state?offset=" + offset + "&pendingOffset=" + pendingOffset);
+    if (request !== latest.current) return;
+    setState(next);
+    if (next.history.pendingOffset !== pendingOffset) setPendingOffset(next.history.pendingOffset);
   };
   useEffect(() => subscribeToAppPath(setPath), []);
   useEffect(() => {
     void task.run(reload);
-  }, [offset, path]);
-  const pending = state?.history.pending.length;
+  }, [offset, pendingOffset, path]);
+  const pending = state?.history.pendingCount;
   const nav = [
     ["", t("探索", "Explore"), Search],
     ["connections", t("接入", "Connections"), Network],
@@ -75,7 +81,7 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
       <PageNav aria-label="API Hub">
         {nav.map(([route, label, Icon]) => (
           <PageNavLink
-            key={route}
+            key={route === "approvals" ? label : route}
             href={buildAppUrl(route)}
             active={route === path}
             onClick={(e) => {
@@ -107,7 +113,7 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
               ))}
             </>
           ) : path === "approvals" ? (
-            <Approvals state={state} reload={reload} />
+            <Approvals state={state} reload={reload} setOffset={setPendingOffset} loading={task.busy} />
           ) : path === "budget" ? (
             <Budget state={state} reload={reload} />
           ) : path === "activity" ? (
@@ -211,21 +217,56 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
     </section>
   );
 }
-function Approvals({ state, reload }: { state: State; reload: Reload }) {
+function Approvals({
+  state,
+  reload,
+  setOffset,
+  loading,
+}: {
+  state: State;
+  reload: Reload;
+  setOffset: (n: number) => void;
+  loading: boolean;
+}) {
+  const { pending, pendingCount, pendingOffset } = state.history;
+  const end = pendingOffset + pending.length;
   const t = useLanguage(),
     task = useTask(),
     b = state.budget;
   return (
     <>
       <SectionTitle>
-        {t("待批准", "Waiting for approval")} · {state.history.pending.length}
+        {t("待批准", "Waiting for approval")} · {pendingCount}
       </SectionTitle>
-      {!state.history.pending.length && (
+      {(pendingOffset > 0 || end < pendingCount) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading || task.busy || !pendingOffset}
+            onClick={() => setOffset(Math.max(0, pendingOffset - 30))}
+          >
+            {t("上一页", "Previous")}
+          </Button>
+          <span className="text-muted-foreground tabular-nums">
+            {pending.length === 1 ? end : pendingOffset + 1 + "–" + end} / {pendingCount}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading || task.busy || end >= pendingCount}
+            onClick={() => setOffset(end)}
+          >
+            {t("下一页", "Next")}
+          </Button>
+        </div>
+      )}
+      {!pendingCount && (
         <p className="text-muted-foreground">
           {t("目前没有待批准的请求。", "No requests need your approval.")}
         </p>
       )}
-      {state.history.pending.map((r) => (
+      {pending.map((r) => (
         <section key={r.runId} className="grid gap-2 border-b pb-4">
           <strong className="break-all">
             {r.operation} · {r.gateway} · {r.provider} · {r.biller}
@@ -271,7 +312,7 @@ function Approvals({ state, reload }: { state: State; reload: Reload }) {
               <Button
                 key={String(approve)}
                 variant={approve ? "default" : "outline"}
-                disabled={task.busy}
+                disabled={loading || task.busy}
                 onClick={() =>
                   task.run(async () => {
                     const result = await api<{ status: string }>("resolve", { runId: r.runId, approve });
