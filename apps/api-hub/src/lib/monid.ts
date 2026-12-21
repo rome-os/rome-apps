@@ -353,8 +353,23 @@ export async function inspectMonid(e: Endpoint, key: string) {
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
   return { entry, schema: row.input, pricing: row.price };
 }
+// An omitted history is valid. A partial history can hide an upstream charge
+// even when the last attempt clearly used Monid's key.
+const vendorHistory = z
+  .array(
+    z.object({
+      credentialSource: z.enum(["workspace", "platform"]),
+      outcome: z.enum(["answered", "timed_out", "deadline", "stopped", "failed"]).optional(),
+      httpStatus: z.number().int().min(100).max(599).optional(),
+      code: z.string().optional(),
+    }),
+  )
+  .max(2)
+  .default([]);
+
 function credentialEvidence(row: Record<string, unknown>) {
-  const calls = Array.isArray(row.vendorCalls) ? row.vendorCalls.map(record) : [];
+  const history = vendorHistory.safeParse(row.vendorCalls);
+  const calls = history.data ?? [];
   const last = calls.at(-1)?.credentialSource;
   const source = row.credentialSource ?? last;
   const workspace =
@@ -366,8 +381,12 @@ function credentialEvidence(row: Record<string, unknown>) {
     row.fallbackSkippedReason != null ||
     row.fallbackEstimate != null;
   const conflict =
+    !history.success ||
+    (calls.length === 2 && (calls[0]?.credentialSource !== "workspace" || last !== "platform")) ||
     (last != null && last !== source) ||
-    (source != null && source !== "workspace" && source !== "platform") ||
+    (row.credentialSource !== undefined &&
+      row.credentialSource !== "workspace" &&
+      row.credentialSource !== "platform") ||
     (source === "platform" && (row.fallbackSkippedReason != null || row.vendorReportedCost != null));
   return { calls, source, workspace, conflict };
 }
@@ -419,9 +438,7 @@ function settlement(
     entry.biller === monidPlatformBiller &&
     !workspace &&
     !Object.hasOwn(row, "cost") &&
-    !Object.hasOwn(row, "billing") &&
-    (row.vendorCalls == null ||
-      (Array.isArray(row.vendorCalls) && calls.every((c) => c.credentialSource === "platform")))
+    !Object.hasOwn(row, "billing")
   )
     return { actual: 0, biller: monidPlatformBiller };
   if (gatewayCost === null) return { actual: null };
@@ -504,9 +521,10 @@ export async function runMonid(
       throw new RequestError("Unverified Monid no-charge receipt.", 502);
     }
     if (status === "BLOCKED") {
+      if (row.vendorCalls !== undefined && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0))
+        return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
       if (
         res.status !== 200 ||
-        (row.vendorCalls != null && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0)) ||
         row.credentialSource != null ||
         (row.byok != null && !blockedCredential.safeParse(row.byok).success) ||
         row.vendorReportedCost != null ||

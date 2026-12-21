@@ -107,6 +107,37 @@ const callRate = z
   .refine(({ value, usd }) => value === undefined || value === usd)
   .transform(({ type, unit, per, varies }) => ({ type, unit, per, varies }));
 
+// treg's usd is normalized to one unit. A started block can cost more than
+// that even for one result, so keep the display amount and unit together.
+function discoveryRate(cost: Record<string, unknown>) {
+  const unit = text(cost.unit) || text(cost.type) || "unknown";
+  if (
+    cost.display_usd !== undefined ||
+    cost.display_unit !== undefined ||
+    record(cost.display).grouped === true
+  ) {
+    const label = text(cost.display_unit);
+    return { priceUsd: label ? money(cost.display_usd) : null, unit: label || unit };
+  }
+  const { usd, per } = cost;
+  const priceUsd = money(usd);
+  // Keep sub-micro rates out of the ledger. Quote a whole block only when
+  // it can be represented without rounding away any part of the rate.
+  if (priceUsd !== null || typeof usd !== "number" || !(usd > 0) || !text(cost.unit))
+    return { priceUsd, unit };
+  const blocks = cost.type === "per_result" ? [1000, 1000000, 1000000000] : [];
+  if (typeof per === "number" && Number.isSafeInteger(per) && per > 1) blocks.unshift(per);
+  for (const block of blocks) {
+    const total = usd * block;
+    const amount = Number(total.toFixed(6));
+    if (amount > 0 && Math.abs(total - amount) <= total * Number.EPSILON && money(amount) !== null) {
+      const plural = unit.endsWith("s") ? unit : unit + "s";
+      return { priceUsd: amount, unit: block.toLocaleString("en-US") + " " + plural };
+    }
+  }
+  return { priceUsd, unit };
+}
+
 export function treg(value: unknown): Endpoint {
   const r = record(value),
     nativeId = text(r.id),
@@ -118,10 +149,10 @@ export function treg(value: unknown): Endpoint {
   const tool = provider === "tikhub" ? direct.get(local) : undefined;
   // A converted USD estimate is useful for discovery. Only native USD quotes
   // qualify for the reviewed execution contracts.
-  const cost = record(r.cost),
-    priceUsd = money(cost.usd);
+  const cost = record(r.cost);
   // Direct per_call listings may omit the implicit single-call unit.
   const priceBasis = callRate.safeParse(tool ? { unit: "call", per: 1, ...cost } : cost).data;
+  const rate = priceBasis ? { priceUsd: money(cost.usd), unit: priceBasis.unit } : discoveryRate(cost);
   const routed = !!route && r.kind === "routed" && r.method === "POST" && r.path === "/" + local;
   const fixed =
     !!tool &&
@@ -193,9 +224,8 @@ export function treg(value: unknown): Endpoint {
         : "No summary supplied by treg."),
     provider: r.kind === "routed" ? "dynamic" : provider,
     biller: "treg / upstream key",
-    priceUsd,
+    ...rate,
     priceBasis,
-    unit: priceBasis?.unit ?? (text(cost.unit) || text(cost.type) || "unknown"),
     method: text(r.method),
     fixed,
     supported,

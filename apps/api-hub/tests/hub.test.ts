@@ -919,6 +919,58 @@ test("polling an upstream job with a zero gateway cost cannot turn it into a fre
 });
 
 const inFlight = { runId: done.runId, provider: done.provider, endpoint: done.endpoint, status: "RUNNING" };
+const platformAttempt = { credentialSource: "platform", httpStatus: 200 };
+test.each([
+  { vendorCalls: null },
+  { vendorCalls: {} },
+  { vendorCalls: "platform" },
+  { vendorCalls: [null] },
+  { vendorCalls: [{ httpStatus: 200 }, platformAttempt] },
+  { vendorCalls: [{ credentialSource: "unknown" }, platformAttempt] },
+  { vendorCalls: [platformAttempt, { httpStatus: 200 }] },
+  { vendorCalls: [platformAttempt, { credentialSource: "other" }, platformAttempt] },
+  { vendorCalls: [{ ...platformAttempt, httpStatus: "200" }] },
+  { vendorCalls: [{ ...platformAttempt, outcome: "unrecognized" }] },
+])("invalid Monid attempt history keeps both pending and final charges uncertain (%j)", async (history) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  const evidence = { ...history, credentialSource: "platform", cost: price(0).amount };
+  reply({ ...inFlight, ...evidence });
+  const pending = await call(db(), args, "agent");
+  expect(pending).toMatchObject({ status: "pending", actualUsd: null, biller: "Monid / workspace key" });
+  expect(policy(db()).paused).toBe(true);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+  reply({ ...done, billing: undefined, cost: price(0).amount });
+  expect(await getRun(db(), pending.runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
+  expect((await api("settle", { runId: pending.runId, actualUsd: 0 })).status).toBe(200);
+  configure({ paused: false });
+  reply(contract);
+  reply({ ...done, billing: undefined, ...evidence });
+  const final = await call(db(), { ...args, requestId: "next" }, "agent");
+  expect(final).toMatchObject({
+    status: "ok",
+    actualUsd: null,
+    canSettle: true,
+    biller: "Monid / workspace key",
+  });
+  expect(policy(db()).paused).toBe(true);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "blocked" }, "agent")).rejects.toThrow(/paused/);
+});
+test.each([
+  { vendorCalls: [] },
+  { vendorCalls: [platformAttempt] },
+])("valid Monid platform histories still settle an explicit zero receipt (%j)", async (history) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply({ ...done, ...history, billing: undefined, cost: price(0).amount });
+  expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: 0, biller: "Monid" });
+  expect(policy(db()).paused).toBe(false);
+  expect(budget(db()).daily.remainingUsd).toBe(0.008);
+});
 test("a Monid poll revealing a workspace key pauses spending before the next automatic call", async () => {
   setup();
   configure({ dailyUsd: 0.008, weeklyUsd: 0.012 });
@@ -1412,6 +1464,7 @@ test.each([
   [200, { ...blocked, endpoint: "/different" }],
   [200, { ...blocked, cost: price(0.001).amount }],
   [200, { ...blocked, cost: { ...price(0).amount, unit: "CENT" } }],
+  [200, { ...blocked, vendorCalls: null }],
   [200, { ...blocked, vendorCalls: [{ credentialSource: "platform" }] }],
   [200, { ...blocked, credentialSource: "workspace", cost: price(0).amount }],
   [200, { ...blocked, vendorReportedCost: price(0.001).amount }],
@@ -2031,6 +2084,8 @@ test("a mismatched tag cannot settle a Monid poll, and a matching tag still work
 const provider402 = { ...done, billing: undefined, output: undefined, providerResponse: { httpStatus: 402 } };
 test.each([
   [{}, 0],
+  [{ vendorCalls: [platformAttempt] }, 0],
+  [{ vendorCalls: [{}, platformAttempt] }, null],
   [{ cost: price(0.002).amount }, 0.002],
   [{ billing: { reportedCost: { currency: "USD", unit: "MICRO_DOLLAR", value: 1000 } } }, 0.001],
   [{ billing: { reportedCost: { currency: "USD", unit: "CENT", value: 1 } } }, 0.01],
@@ -3083,6 +3138,79 @@ test("fal status and result lookups remain retryable on unconfirmed or transient
 });
 
 const converted = { type: "per_success", value: 0.1, currency: "CNY", usd: 0.01476, unit: "call" };
+const hunterCost = {
+  type: "per_result",
+  currency: "credit",
+  value: 1,
+  per: 10,
+  unit: "record",
+  usd: 0.00245,
+  display: { unit: "emails", grouped: true, round_up: true },
+  display_usd: 0.0245,
+  display_unit: "started 10 emails",
+};
+const diffbotCost = {
+  type: "per_result",
+  currency: "credit",
+  value: 1,
+  per: 10000,
+  unit: "character",
+  usd: 0.00000012,
+};
+test.each([
+  ["hunter.companies.emails", hunterCost, 0.0245, "started 10 emails"],
+  ["diffbot.nl-process", diffbotCost, 0.0012, "10,000 characters"],
+  ["example.tokens", { ...diffbotCost, usd: 1.23e-8, per: 1, unit: "tokens" }, 0.0123, "1,000,000 tokens"],
+] as const)("treg preserves the billing unit for %s across SQLite search and inspection", async (id, cost, priceUsd, unit) => {
+  const provider = id.split(".")[0]!;
+  const endpoint = { id, provider, cost, kind: "data", method: "GET" };
+  const entry = treg(endpoint);
+  upsert(db(), [entry]);
+  const page = await search(
+    db(),
+    searchSchema.parse({ query: provider, filters: { gateway: "treg" } }),
+    decisions(db()),
+  );
+  expect(page.results[0]).toMatchObject({
+    priceUsd,
+    unit,
+    availability: "catalog_only",
+    supported: false,
+    fixed: false,
+  });
+  reply({ endpoint });
+  const inspected = await api("inspect", { routeId: entry.routeId });
+  expect(await inspected.json()).toMatchObject({
+    entry: { priceUsd, unit, supported: false },
+    pricing: cost,
+  });
+});
+test.each([
+  { ...routed.cost, display_usd: 0.025, display_unit: "started 10 calls" },
+  { ...routed.cost, usd: diffbotCost.usd, per: 10000, unit: "character" },
+])("a displayable treg price never authorizes a new pricing rule (%j)", async (cost) => {
+  setup("treg");
+  const endpoint = { ...routed, cost };
+  const listing = treg(endpoint);
+  expect(listing.priceUsd).not.toBeNull();
+  expect(listing.priceBasis).toBeUndefined();
+  expect(listing.supported).toBe(false);
+  reply({ endpoint });
+  await expect(
+    call(db(), { ...args, routeId: listing.routeId, input: { video_id: "123" } }, "agent"),
+  ).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
+test.each([
+  { display_usd: undefined },
+  { display_unit: undefined },
+  { display_usd: -1 },
+  { display_usd: undefined, display_unit: undefined },
+  { display_unit: " " },
+])("a partial treg display quote cannot fall back to an understated record price (%j)", (changes) => {
+  expect(treg({ ...routed, cost: { ...hunterCost, ...changes } }).priceUsd).toBeNull();
+});
 test("treg conversion survives SQLite catalog search without enabling non-USD execution", async () => {
   const entry = treg({
     id: "justoneapi.douyin-get-video-comment-v1",
