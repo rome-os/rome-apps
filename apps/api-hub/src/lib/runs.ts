@@ -5,7 +5,7 @@ import { runs, settings, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, policy } from "./budget.js";
 import { current, inspect } from "./catalog.js";
-import { dollars, id, micro, RequestError, validate } from "./common.js";
+import { dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
 import { monidPlatformBiller, runMonid } from "./monid.js";
@@ -16,7 +16,14 @@ export const routeSchema = z.strictObject({ routeId: z.string().min(1).max(700) 
 export const callSchema = routeSchema.extend({
   input: z.record(
     z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/),
-    z.union([z.string().trim().min(1).max(2048), z.number(), z.boolean()]),
+    z.union([
+      z
+        .string()
+        .trim()
+        .refine((value) => withinLength(value)),
+      z.number(),
+      z.boolean(),
+    ]),
   ),
   requestId: id.optional(),
   dryRun: z.boolean().default(true),
@@ -187,7 +194,8 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
         e.method,
         e.priceUsd,
         e.unit,
-        e.fields,
+        // Property enumeration order is not part of the approved contract.
+        [...e.fields].sort((a, b) => a.name.localeCompare(b.name)),
         e.identity,
         e.fixed,
         e.platformBillingConfirmed,

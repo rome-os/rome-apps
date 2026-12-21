@@ -198,12 +198,13 @@ export async function inspectTreg(e: Endpoint) {
   return { entry, schema: record(row.endpoint).input, pricing: record(row.endpoint).cost };
 }
 
-// Documented pre-dispatch refusals at https://treg.to/calling.md. A provider error
-// or an idempotency conflict can still involve a paid call.
-const refusedBeforeDispatch = new Map<number, string[]>([
+// Documented uncharged refusals on the initial call at https://treg.to/calling.md.
+// A withheld async result or an idempotency conflict may already have been billed.
+const unchargedRefusals = new Map<number, string[]>([
   [400, ["catalog_parameter_invalid"]],
   [402, ["route_max_cost", "insufficient_balance"]],
   [403, ["capability_pinned", "funds_required", "own_key_required"]],
+  [451, ["opted_out", "opted_out_answer"]],
   [
     429,
     [
@@ -288,22 +289,22 @@ export async function runTreg(
   // A marked 401 from the gateway rejects authentication before dispatch. A vendor
   // 401 can be billable. Require a readable refusal and no evidence of attempts.
   const authRefusal =
-    res.status === 401 &&
-    [refusal, row.message].some((value) => typeof value === "string" && value.trim()) &&
+    res.status === 401 && [refusal, row.message].some((value) => typeof value === "string" && value.trim());
+  const noDispatchEvidence =
     row.tried == null &&
     meta.tried == null &&
     row.served_by == null &&
     meta.served_by == null &&
     !res.headers.has("X-Treg-Own-Key-Status");
   // A routed 429 can follow multiple vendor attempts. Only a direct tool was stopped at the gateway.
-  const directRateLimit =
-    !post && res.status === 429 && refusal === "provider_rate_limited" && row.tried == null;
+  const directRateLimit = !post && res.status === 429 && refusal === "provider_rate_limited";
   if (
     !remote &&
     header("Error") === "1" &&
+    noDispatchEvidence &&
     (authRefusal ||
       directRateLimit ||
-      (typeof refusal === "string" && refusedBeforeDispatch.get(res.status)?.includes(refusal))) &&
+      (typeof refusal === "string" && unchargedRefusals.get(res.status)?.includes(refusal))) &&
     !pending &&
     !failed &&
     !res.headers.has("X-Treg-Served-By") &&

@@ -15,7 +15,7 @@ import { fal } from "../src/lib/fal";
 import { setAccount } from "../src/lib/accounts";
 import { upsert, search, searchSchema, connections, synchronize } from "../src/lib/catalog";
 import { budget, periods, policy, decisions } from "../src/lib/budget";
-import { call, resolveApproval, getRun, history } from "../src/lib/runs";
+import { call, callSchema, resolveApproval, getRun, history } from "../src/lib/runs";
 import { accounts, settings, runs, sync, endpoints } from "../src/db/schema";
 import { words } from "../src/lib/terms";
 import { checkUrl, operation } from "../src/lib/common";
@@ -1498,9 +1498,13 @@ test.each([
 });
 
 const falCall = { ...args, routeId: fal(model).routeId, input: { prompt: "a blue boat" } };
-function falInspection(fields: Record<string, unknown> = {}, schemas: Record<string, unknown> = {}) {
+function falInspection(
+  fields: Record<string, unknown> = {},
+  schemas: Record<string, unknown> = {},
+  restrictions: Record<string, unknown> = {},
+) {
   const original = model.openapi.components.schemas.FluxSchnellInput;
-  const input = { ...original, properties: { ...original.properties, ...fields } };
+  const input = { ...original, properties: { ...original.properties, ...fields }, ...restrictions };
   reply({
     models: [{ ...model, openapi: { components: { schemas: { FluxSchnellInput: input, ...schemas } } } }],
   });
@@ -2010,4 +2014,151 @@ test("31 approvals paginate independently, count all requests and recover after 
   expect(after.history.pending).toHaveLength(30);
   expect((await api("state?pendingOffset=-1")).status).toBe(400);
   expect(budget(db()).daily.heldUsd).toBe(0);
+});
+
+test.each([
+  "opted_out",
+  "opted_out_answer",
+])("an initial marked treg 451 %s releases the hold without a retry", async (error) => {
+  const run = await approvedTreg(Response.json({ error }, { status: 451, headers: { "X-Treg-Error": "1" } }));
+  expect(run).toMatchObject({ status: "failed", actualUsd: 0 });
+  configure({ weeklyUsd: 2 });
+  expect(budget(db()).weekly).toMatchObject({ heldUsd: 0, remainingUsd: 2, unconfirmed: 0 });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+test.each([
+  [{}, {}],
+  [{ "X-Treg-Error": "1", "X-Treg-Async": "1" }, {}],
+  [{ "X-Treg-Error": "1", "X-Treg-Idempotent-Replay": "1" }, {}],
+  [{ "X-Treg-Error": "1", "X-Treg-Cost-Micro": "1200" }, {}],
+  [{ "X-Treg-Error": "1", "X-Treg-Own-Key-Status": "401" }, {}],
+  [{ "X-Treg-Error": "1" }, { charged: true }],
+  [{ "X-Treg-Error": "1" }, { _treg: { charged_micro: 1200 } }],
+  [{ "X-Treg-Error": "1" }, { error: "other" }],
+] as const)("ambiguous or billed treg 451 cannot be recorded as free (case %#)", async (headers, evidence) => {
+  const run = await approvedTreg(
+    Response.json({ error: "opted_out", ...evidence }, { status: 451, headers }),
+  );
+  expect(run.actualUsd).toBeNull();
+  expect(budget(db()).daily.heldUsd).toBe(0.002);
+});
+test("a withheld async treg answer does not release a prior reservation", async () => {
+  const run = await approvedTreg(
+    Response.json({}, { status: 202, headers: { "X-Treg-Call-Id": "pending-1" } }),
+  );
+  expect(run.status).toBe("pending");
+  fetcher.mockResolvedValueOnce(
+    Response.json(
+      { error: "opted_out_answer", charged: true },
+      { status: 451, headers: { "X-Treg-Error": "1" } },
+    ),
+  );
+  await expect(getRun(db(), history(db()).recent[0]!.runId)).rejects.toThrow(/451/);
+  expect(budget(db()).daily.heldUsd).toBe(0.002);
+});
+
+test.each([
+  [{}, 0],
+  [{ cost: price(0.002).amount }, 0.002],
+  [{ billing: { actualCost: price(0.001).amount } }, 0.001],
+  [{ credentialSource: "workspace" }, null],
+  [{ fallbackReason: "vendor" }, null],
+  [{ status: "FAILED" }, null],
+  [{ billing: {} }, null],
+] as const)("a polled Monid 402 only releases an unbilled completed platform receipt (%j)", async (extra, actualUsd) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...provider402, status: "RUNNING", providerResponse: undefined }, { status: 202 }),
+  );
+  await call(db(), args, "agent");
+  const { runId } = history(db()).recent[0]!;
+  reply({ ...provider402, tag: runId, ...extra });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd });
+  expect(budget(db()).daily.heldUsd).toBe(actualUsd === null ? 0.004 : 0);
+});
+
+test.each([
+  { additionalProperties: false },
+  { additionalProperties: { type: "string" } },
+  { type: "array" },
+  { allOf: [{ not: { required: ["num_images"] } }] },
+  { maxProperties: 3 },
+  { minProperties: 5 },
+  { dependentRequired: { prompt: ["seed"] } },
+  { required: ["prompt", "seed"] },
+])("fal rejects object-level drift before approving (%j)", async (change) => {
+  setup("fal");
+  falInspection();
+  await call(db(), falCall, "agent");
+  falInspection({}, {}, change);
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
+test("fal permits a closed object declaring every key of the submitted payload", async () => {
+  setup("fal");
+  falInspection(
+    { enable_safety_checker: { type: "boolean" } },
+    {},
+    {
+      type: "object",
+      additionalProperties: false,
+      minProperties: 4,
+      maxProperties: 4,
+      "x-fal-order-properties": ["prompt", "num_images", "image_size", "enable_safety_checker"],
+    },
+  );
+  expect(await call(db(), { ...falCall, dryRun: true }, "agent")).toMatchObject({
+    entry: { supported: true },
+  });
+});
+test.each([
+  false,
+  true,
+])("field order alone cannot invalidate approval (substantive change %s)", async (changed) => {
+  setup("treg");
+  const { url, video_id } = routed.input.body;
+  reply({ endpoint: routed });
+  await call(db(), { ...args, routeId: treg(routed).routeId, input: { video_id: "1234" } }, "agent");
+  reply({
+    endpoint: {
+      ...routed,
+      input: { ...routed.input, body: { url, video_id: changed ? { ...video_id, maxLength: 5 } : video_id } },
+    },
+  });
+  const runId = history(db()).pending[0]!.runId;
+  if (changed) {
+    await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/quote changed/);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } else {
+    reply({ title: "Example" }, { "X-Treg-Cost-Micro": "1300" });
+    expect(await resolveApproval(db(), runId, true)).toMatchObject({ status: "ok", actualUsd: 0.0013 });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  }
+});
+
+test("Unicode code points determine input and enum lengths before automatic submission", async () => {
+  setup();
+  configure();
+  const query = { type: "string", minLength: 2, maxLength: 2 };
+  const live = sftSearch("x", { query });
+  const route = monid(live);
+  upsert(db(), [route]);
+  const lookup = (query: string) =>
+    call(db(), { ...args, routeId: route.routeId, input: { query } }, "agent");
+  reply(live);
+  await expect(lookup("🚀")).rejects.toThrow(/invalid parameter/);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const values = sftSearch("x", { query: { ...query, enum: ["🚀", "🚀月", "🚀🚀", "🌍ab"] } });
+  expect(monid(values, true).fields[0]?.enum).toEqual(["🚀月", "🚀🚀"]);
+  reply(values);
+  reply({ ...done, provider: live.provider, endpoint: live.endpoint });
+  expect(await lookup("🚀月")).toMatchObject({ status: "ok" });
+});
+test("the action input cap also counts code points", () => {
+  const parse = (text: string) => callSchema.safeParse({ ...args, input: { text } }).success;
+  expect(parse("🚀".repeat(2048))).toBe(true);
+  expect(parse("🚀".repeat(2049))).toBe(false);
 });

@@ -128,6 +128,13 @@ export function readField(name: string, parsed: z.infer<typeof liveField> | unde
   return field;
 }
 
+// JSON Schema counts Unicode code points rather than UTF-16 code units.
+export function withinLength(value: string, min = 1, max = 2048) {
+  let count = 0;
+  for (const _ of value) if (++count > max) return false;
+  return count >= min;
+}
+
 // Intersect both contracts before exposing fields to search, approval and submission.
 export function intersectParam(live: Field, reviewed: Omit<Field, "required">): Field | null {
   if (live.type !== reviewed.type) return null;
@@ -148,7 +155,7 @@ export function intersectParam(live: Field, reviewed: Omit<Field, "required">): 
       if (field.type === "integer")
         return typeof v === "number" && Number.isSafeInteger(v) && v >= field.minimum! && v <= field.maximum!;
       if (field.type === "string")
-        return typeof v === "string" && v.length >= field.minLength! && v.length <= field.maxLength!;
+        return typeof v === "string" && withinLength(v, field.minLength, field.maxLength);
       return typeof v === field.type;
     });
     if (!field.enum.length) return null;
@@ -169,7 +176,7 @@ export function validate(route: Endpoint, input: Input) {
       (f.enum && !f.enum.includes(v!)) ||
       (f.pattern && (typeof v !== "string" || !inputPatterns.get(f.pattern)?.test(v))) ||
       (typeof v === "number" && (v < (f.minimum ?? 0) || v > (f.maximum ?? 100))) ||
-      (typeof v === "string" && (v.length < (f.minLength ?? 1) || v.length > (f.maxLength ?? 2048)))
+      (typeof v === "string" && !withinLength(v, f.minLength, f.maxLength))
     )
       throw new RequestError("Missing or invalid parameter " + f.name);
     if (typeof v !== "string") continue;

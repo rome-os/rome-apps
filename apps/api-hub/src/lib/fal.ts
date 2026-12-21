@@ -176,7 +176,28 @@ const safetyConstraint = z
       .optional(),
   })
   .optional();
-function permitsFixedInputs(props: Record<string, unknown>, schemas: Record<string, unknown>) {
+const inputConstraint = z.strictObject({
+  ...metadata,
+  "x-fal-order-properties": z.array(z.string()).optional(),
+  type: z.literal("object").optional(),
+  required: z.array(z.string()),
+  properties: object,
+  additionalProperties: z.boolean().optional(),
+  minProperties: z.number().int().nonnegative().optional(),
+  maxProperties: z.number().int().nonnegative().optional(),
+});
+const payloadKeys = ["prompt", ...Object.keys(fixedInputs)];
+function permitsPayload(schema: unknown, schemas: Record<string, unknown>) {
+  const spec = inputConstraint.safeParse(schema).data;
+  if (
+    !spec ||
+    spec.required.some((k) => !payloadKeys.includes(k)) ||
+    payloadKeys.length < (spec.minProperties ?? 0) ||
+    payloadKeys.length > (spec.maxProperties ?? Infinity)
+  )
+    return false;
+  const props = spec.properties;
+  if (spec.additionalProperties === false && payloadKeys.some((k) => !Object.hasOwn(props, k))) return false;
   return (
     permitsNumber(props.num_images, fixedInputs.num_images) &&
     permitsSize(props.image_size, schemas) &&
@@ -193,7 +214,11 @@ export async function inspectFal(e: Endpoint, key?: string) {
   if (entry.nativeId !== e.nativeId) throw new RequestError("fal endpoint changed.");
   const open = record(raw.openapi),
     schemas = record(record(open.components).schemas);
-  const schema = record(Object.entries(schemas).find(([name]) => name.endsWith("Input"))?.[1]);
+  const schema = record(
+    entry.supported
+      ? schemas.FluxSchnellInput
+      : Object.entries(schemas).find(([name]) => name.endsWith("Input"))?.[1],
+  );
   const props = record(schema.properties);
   if (entry.supported) {
     const prompt = promptConstraint.safeParse(props.prompt).data;
@@ -205,11 +230,7 @@ export async function inspectFal(e: Endpoint, key?: string) {
         reviewed,
       );
     entry.fields = field ? [field] : [];
-    entry.supported =
-      !!field &&
-      permitsFixedInputs(props, schemas) &&
-      Array.isArray(schema.required) &&
-      schema.required.every((k) => k === "prompt" || Object.hasOwn(fixedInputs, k));
+    entry.supported = !!field && permitsPayload(schema, schemas);
   } else
     entry.fields = Object.entries(props)
       .slice(0, 24)

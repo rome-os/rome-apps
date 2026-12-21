@@ -356,7 +356,7 @@ function settlement(
     return uncertain;
   // A zero gateway receipt cannot clear an unverified upstream charge, including on a later poll.
   if (source == null && gatewayCost === 0 && entry.biller !== monidPlatformBiller) return uncertain;
-  // A verified provider 402 relayed as 502 carries no platform fee. Never infer a free workspace call.
+  // A verified provider 402 carries no platform fee. Never infer a free workspace call.
   if (
     provider402 &&
     entry.biller === monidPlatformBiller &&
@@ -469,6 +469,8 @@ export async function runMonid(
   if (!res.ok && (row.status !== "COMPLETED" || (code === 402 ? 502 : code) !== res.status)) {
     throw new RequestError("Unverified Monid run receipt.", 502);
   }
+  // Submission relays provider 402 as 502. Lookup returns a stored receipt under HTTP 200.
+  const provider402 = status === "COMPLETED" && code === 402 && res.status === (remote ? 200 : 502);
   const failed = typeof code === "number" && (code < 200 || code >= 300);
   return {
     remoteId,
@@ -478,7 +480,7 @@ export async function runMonid(
         : status === "COMPLETED"
           ? "ok"
           : "pending",
-    ...settlement(row, e, res.status === 502 && code === 402),
+    ...settlement(row, e, provider402),
     data: row.output,
   };
 }
