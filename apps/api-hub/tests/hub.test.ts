@@ -1007,6 +1007,50 @@ const inFlight = {
 };
 const platformAttempt = { credentialSource: "platform", httpStatus: 200 };
 const usageQuote = { ...contract.price, type: "PER_RESULT" };
+const refusedAttempt = { credentialSource: "workspace", outcome: "answered", httpStatus: 401 };
+const failedAttempt = { credentialSource: "workspace", outcome: "answered", httpStatus: 503 };
+test.each([
+  [[failedAttempt], { error: "Unavailable" }, "failed"],
+  [[failedAttempt], {}, "failed"],
+  [[failedAttempt], { httpStatus: 200 }, "ok"],
+  [[refusedAttempt, platformAttempt], {}, "ok"],
+  [[refusedAttempt, platformAttempt], { httpStatus: 503 }, "failed"],
+  [[refusedAttempt, { ...platformAttempt, httpStatus: 503 }], {}, "failed"],
+  [[refusedAttempt, { credentialSource: "platform" }], {}, "ok"],
+  [[{ credentialSource: "workspace" }], { error: "Unavailable" }, "failed"],
+  [[{ ...failedAttempt, httpStatus: 402 }], {}, "failed"],
+  [[{ credentialSource: "workspace", outcome: "timed_out" }], {}, "failed"],
+] as const)("Monid classifies the final vendor attempt without changing its bill (case %#)", async (
+  vendorCalls,
+  providerResponse,
+  status,
+) => {
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const vendor = vendorCalls.length === 1;
+  reply({
+    ...done,
+    vendorCalls,
+    providerResponse,
+    output: undefined,
+    billing: undefined,
+    cost: price(vendor ? 0 : 0.003).amount,
+    vendorReportedCost: vendor ? price(0.002).amount : undefined,
+  });
+  expect(await getRun(db(), runId)).toMatchObject({ status, actualUsd: vendor ? 0.002 : 0.003 });
+  expect(budget(db()).daily.heldUsd).toBe(0);
+  reply(contract);
+  const page = await search(
+    db(),
+    searchSchema.parse({ query: item.operation, filters: { gateway: "monid" } }),
+    decisions(db()),
+  );
+  expect(page.results[0]?.uses).toBe(status === "ok" ? 1 : 0);
+});
+
 test("upgrading retains ambiguous Monid submissions and possible workspace usage only", async () => {
   setup();
   configure();
@@ -1639,6 +1683,52 @@ test.each([
   expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
   expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009 });
+});
+
+test.each([
+  [0.0090001, 9001, 0, null],
+  [0.0090001, 9001, 0.009, null],
+  [0.0090001, 9001, 0.009001, 0.009001],
+  [0.0090001, 9001, 0.0090001, null],
+  [0.0000001, 1, 0, null],
+  [0.000123, 123, 0.000123, 0.000123],
+  [1e20, Number.MAX_SAFE_INTEGER, 0, null],
+] as const)("pending Monid vendor cost %s requires at least %i microdollars (case %#)", async (
+  pending,
+  bound,
+  total,
+  expected,
+) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const workspace = { credentialSource: "workspace", cost: price(0).amount };
+  reply({ ...inFlight, ...workspace, vendorReportedCost: price(pending).amount });
+  await getRun(db(), runId);
+  reply(inFlight);
+  await getRun(db(), runId);
+  expect(find(db(), runId).monidVendorMax).toBe(bound);
+  reply({ ...done, ...workspace, billing: undefined, vendorReportedCost: price(total).amount });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: expected, canSettle: expected === null });
+  expect(budget(db()).daily.heldUsd).toBe(expected === null ? 0.004 : 0);
+});
+
+test.each([
+  { cost: price(0.0040001).amount },
+  { billing: { actualCost: price(0.0040001).amount } },
+])("a fractional microdollar overage on a Monid acceptance preserves the hold (%j)", async (charge) => {
+  setup();
+  configure();
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json({ ...inFlight, ...charge }, { status: 202 }));
+  const { runId } = await call(db(), args, "agent");
+  expect(find(db(), runId).monidGatewayMax).toBe(4001);
+  expect(policy(db()).paused).toBe(true);
+  reply({ ...done, billing: undefined, cost: price(0.004).amount });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
 });
 
 test.each([0, 0.009])("a final workspace charge of %s must account for the pending charge", async (total) => {
