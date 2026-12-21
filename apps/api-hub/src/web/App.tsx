@@ -23,7 +23,8 @@ import { Badge } from "@rome-os/ui/badge";
 import { ClipboardCheck, Activity, Network, Search, Wallet, KeyRound, RefreshCw } from "lucide-react";
 import { api, useLanguage } from "./helpers";
 import { Explore } from "./Explore";
-import { decisionText, Json, money, useTask, Notice } from "./shared";
+import { ApprovalCard } from "./ApprovalCard";
+import { Json, money, useTask, Notice } from "./shared";
 import type { connections } from "../lib/catalog";
 import type { history } from "../lib/runs";
 import type { budget } from "../lib/budget";
@@ -267,65 +268,20 @@ function Approvals({
         </p>
       )}
       {pending.map((r) => (
-        <section key={r.runId} className="grid gap-2 border-b pb-4">
-          <strong className="break-all">
-            {r.operation} · {r.gateway} · {r.provider} · {r.biller}
-          </strong>
-          <span className="break-all">
-            {r.routeId} · {new Date(r.created).toLocaleString()}
-          </span>
-          <Json data={r.call.input} />
-          <p>
-            {decisionText(r.warning, t)} ·{" "}
-            {r.bounded ? t("最高", "Maximum") : t("参考单价", "Indicative rate")} {money(r.estimateUsd)} /{" "}
-            {r.unit}
-          </p>
-          {r.bounded && r.estimateUsd !== null && (
-            <p>
-              {t("批准一次后预计可用", "After one approval")} ·{" "}
-              {(["daily", "weekly"] as const)
-                .map((k) => {
-                  const funds = b[k].remainingUsd;
-                  return (
-                    (k === "daily" ? t("今天", "Today") : t("本周", "Week")) +
-                    " " +
-                    (funds === null
-                      ? t("无限额", "Unlimited")
-                      : funds < r.estimateUsd!
-                        ? t("额度不足", "Over budget")
-                        : money(funds - r.estimateUsd!))
-                  );
-                })
-                .join(" · ")}
-            </p>
-          )}
-          {r.limitations.map((line) => (
-            <p key={line} className="text-muted-foreground">
-              {line}
-            </p>
-          ))}
-          <p>
-            {t("过期时间", "Expires")} · {new Date(r.created + 15 * 60000).toLocaleString()}
-          </p>
-          <div className="flex gap-2">
-            {[true, false].map((approve) => (
-              <Button
-                key={String(approve)}
-                variant={approve ? "default" : "outline"}
-                disabled={loading || task.busy}
-                onClick={() =>
-                  task.run(async () => {
-                    const result = await api<{ status: string }>("resolve", { runId: r.runId, approve });
-                    await reload();
-                    return result.status;
-                  })
-                }
-              >
-                {approve ? t("批准一次", "Approve once") : t("拒绝", "Reject")}
-              </Button>
-            ))}
-          </div>
-        </section>
+        <ApprovalCard
+          key={r.runId}
+          request={r}
+          funds={b}
+          disabled={loading || task.busy}
+          t={t}
+          resolve={(approve) =>
+            void task.run(async () => {
+              const result = await api<{ status: string }>("resolve", { runId: r.runId, approve });
+              await reload();
+              return result.status === "rejected" ? t("已拒绝", "Rejected") : result.status;
+            })
+          }
+        />
       ))}
       <Notice task={task} />
     </>
