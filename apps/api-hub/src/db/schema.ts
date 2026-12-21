@@ -1,4 +1,4 @@
-import { isNotNull } from "drizzle-orm";
+import { isNotNull, isNull } from "drizzle-orm";
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { Endpoint, Gateway, Policy, RunStatus } from "../lib/types.js";
 
@@ -67,6 +67,7 @@ export const runs = sqliteTable(
   (t) => [
     index("api_hub__frequency").on(t.routeId, t.status, t.completed),
     index("api_hub__budget").on(t.submitted),
+    index("api_hub__unsettled").on(t.gateway, t.status).where(isNull(t.actual)),
     index("api_hub__pause").on(t.pauseRevision).where(isNotNull(t.pauseRevision)),
     index("api_hub__recent").on(t.created),
   ],

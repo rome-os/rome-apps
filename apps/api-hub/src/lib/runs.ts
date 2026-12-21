@@ -38,7 +38,10 @@ export const approvalTtl = 15 * 60000;
 function clean(db: DrizzleDb, now = Date.now()) {
   // A restart during submission leaves an ambiguous charge. Keep the reservation and never resend.
   db.update(runs)
-    .set({ status: "unknown" })
+    .set({
+      status: "unknown",
+      monidPollState: sql`case when ${runs.gateway} = 'monid' then 'interrupted' end`,
+    })
     .where(and(eq(runs.status, "submitting"), lt(runs.submitted, now - 120000)))
     .run();
   db.update(runs)
@@ -394,6 +397,9 @@ function requiresPause(current: Run, result: Run) {
   const finalOverage = result.actual !== null && result.actual > result.reserved;
   return lostCeiling || changedBiller || pendingOverage || finalOverage;
 }
+function remainingPollState(r: Run, outcome: Outcome): Run["monidPollState"] {
+  return r.monidPollState === "interrupted" && outcome.actual === null ? "interrupted" : null;
+}
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
   let row: Run;
   try {
@@ -409,7 +415,7 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
       actual: pending ? null : outcome.actual,
       ...outcome.monidEvidence,
       monidCeilingLost: r.monidCeilingLost || (r.gateway === "monid" && outcome.actual === null),
-      monidPollState: null,
+      monidPollState: remainingPollState(r, outcome),
     };
     const recovered = db
       .update(runs)
@@ -447,8 +453,7 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
           ...outcome.monidEvidence,
-          monidPollState:
-            current.monidPollState === "interrupted" && outcome.actual === null ? "interrupted" : null,
+          monidPollState: remainingPollState(current, outcome),
           output,
         })
         .where(eq(runs.id, r.id))
@@ -475,8 +480,10 @@ export async function getRun(db: DrizzleDb, runId: string) {
     .update(runs)
     .set({
       pollUntil: now + 30000,
-      // A prior lookup that never stored its receipt cannot be cleared by
-      // a retry that only observes a quote or a network error.
+      // A lost receipt could have shown a successful workspace call. Carry
+      // that risk into both refusal checks and settlement before retrying.
+      monidDispatchPossible: sql`${runs.monidDispatchPossible} or ${runs.monidPollState} is not null`,
+      monidWorkspaceMayCharge: sql`${runs.monidWorkspaceMayCharge} or ${runs.monidPollState} is not null`,
       monidPollState: sql`case when ${runs.monidPollState} is null then 'checking' else 'interrupted' end`,
     })
     .where(and(eq(runs.id, runId), eq(runs.status, "pending"), lte(runs.pollUntil, now)))

@@ -16,6 +16,7 @@ export function decisionText(reason: string, t: Translate) {
     "Spending is paused.": "已暂停提交",
     "Cannot enforce a total cost ceiling with active limits.": "已设置限额，无法保证费用上限的请求已被拦截",
     "An earlier uncapped charge is still unknown.": "先前的调用仍有费用未确认",
+    "An earlier Monid charge is unverified": "先前的 Monid 费用尚未核实",
   };
   return t(messages[reason] ?? reason, reason);
 }

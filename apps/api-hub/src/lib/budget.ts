@@ -128,6 +128,11 @@ export function budget(db: DrizzleDb, now = Date.now()) {
   return {
     policy: p,
     policyRevision,
+    // Until a receipt is durable we cannot distinguish an in-flight write
+    // from a lost one. A new budget period cannot verify an earlier charge.
+    monidReceiptPending: !!db.get(sql`select 1 from api_hub__runs
+      where gateway = 'monid' and actual is null
+      and (monid_poll_state is not null or status = 'submitting') limit 1`),
     daily: usage(starts.daily, p.dailyUsd),
     weekly: usage(starts.weekly, p.weeklyUsd),
   };
@@ -151,6 +156,7 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnl
   if (!p.allowReads) return approval("Automatic public reads are disabled");
   if (cost >= micro(p.autoBelowUsd))
     return approval("Price meets or exceeds the automatic approval threshold");
+  if (state.monidReceiptPending) return approval("An earlier Monid charge is unverified");
   if (approvalOnly) return approval("Confirmation requested");
   return { allowed: true, auto: true, bounded, reason: "Within spending policy" };
 }

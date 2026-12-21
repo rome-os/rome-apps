@@ -16,7 +16,7 @@ import { fal } from "../src/lib/fal";
 import { account, credential, setAccount } from "../src/lib/accounts";
 import { upsert, search, searchSchema, connections, synchronize } from "../src/lib/catalog";
 import { budget, periods, policy, decisions } from "../src/lib/budget";
-import { call, callSchema, resolveApproval, getRun, history } from "../src/lib/runs";
+import { call, callSchema, resolveApproval, find, getRun, history } from "../src/lib/runs";
 import { accounts, settings, runs, sync, endpoints } from "../src/db/schema";
 import { words } from "../src/lib/terms";
 import { checkUrl, operation } from "../src/lib/common";
@@ -1153,6 +1153,26 @@ test("a failed receipt and recovery write cannot leave a reusable Monid allowanc
   expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
 });
 
+test("uncapped automatic reads wait for an interrupted Monid submission to be reconciled", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  setup();
+  configure();
+  sqlite.sqlite.exec(`CREATE TRIGGER fail_run BEFORE UPDATE ON api_hub__runs
+    BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+  reply(contract);
+  reply({ ...done, billing: { actualCost: price(0.009).amount } });
+  await expect(call(db(), args, "agent")).rejects.toThrow();
+  sqlite.sqlite.exec("DROP TRIGGER fail_run");
+  expect(budget(db()).monidReceiptPending).toBe(true);
+  vi.setSystemTime(Date.now() + 180000);
+  const { runId } = history(db()).recent[0]!;
+  reply(contract);
+  expect(await call(db(), { ...args, requestId: "next" }, "agent")).toMatchObject({ status: "approval" });
+  expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
+  expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
+  expect(budget(db())).toMatchObject({ monidReceiptPending: false, policy: { paused: true } });
+});
+
 test.each([
   usageQuote,
   { ...contract.price, type: "METERED" },
@@ -1612,14 +1632,13 @@ test.each(["workspace", "platform"])("verified fallback settles after a %s signa
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.003, unconfirmed: 0 });
 });
 
-test.each(["all", "receipt"])("an unsaved poll blocks capped spending after %s writes fail", async (failure) => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
-  setup();
-  configure({ dailyUsd: 0.008, weeklyUsd: 0.012, timeZone: "UTC" });
-  reply(contract);
-  reply(inFlight);
-  const { runId } = await call(db(), args, "agent");
+const workspaceCharge = {
+  credentialSource: "workspace",
+  vendorReportedCost: price(0.009).amount,
+  cost: price(0).amount,
+};
+
+async function interruptPoll(runId: string, failure: string) {
   const delayed = Promise.withResolvers<Response>();
   fetcher.mockImplementationOnce(() => delayed.promise);
   const poll = getRun(db(), runId);
@@ -1628,9 +1647,21 @@ test.each(["all", "receipt"])("an unsaved poll blocks capped spending after %s w
   const columns = failure === "receipt" ? "OF status" : "";
   sqlite.sqlite.exec(`CREATE TRIGGER prevent_receipt BEFORE UPDATE ${columns} ON api_hub__runs
     BEGIN SELECT RAISE(ABORT, 'failed receipt write'); END`);
-  delayed.resolve(Response.json({ ...done, billing: { actualCost: price(0.009).amount } }));
+  delayed.resolve(Response.json({ ...inFlight, ...workspaceCharge }));
   await expect(poll).rejects.toThrow();
   sqlite.sqlite.exec("DROP TRIGGER prevent_receipt");
+  return during;
+}
+
+test.each(["all", "receipt"])("an unsaved poll blocks capped spending after %s writes fail", async (failure) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.012, timeZone: "UTC" });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  const during = await interruptPoll(runId, failure);
   vi.setSystemTime(Date.now() + 31000);
   for (const period of [budget(db()).daily, budget(db()).weekly, during])
     expect(period).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
@@ -1643,10 +1674,72 @@ test.each(["all", "receipt"])("an unsaved poll blocks capped spending after %s w
   reply(inFlight);
   await getRun(db(), runId);
   expect(budget(db()).daily.unconfirmed).toBe(1);
-  reply({ ...done, billing: { actualCost: price(0.009).amount } });
+  reply({ ...done, billing: undefined, ...workspaceCharge });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: 0.009 });
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009, unconfirmed: 0 });
   expect(policy(db()).paused).toBe(true);
+});
+
+test.each([
+  { ...inFlight, status: "BLOCKED" },
+  { ...inFlight, status: "TIMED_OUT" },
+  { ...done, billing: undefined, providerResponse: { httpStatus: 402 } },
+  { ...done, billing: undefined, cost: price(0).amount },
+  done,
+  {
+    ...done,
+    credentialSource: "platform",
+    vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, platformAttempt],
+  },
+])("a gateway receipt cannot erase a lost workspace charge (%j)", async (receipt) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  await interruptPoll(runId, "receipt");
+  reply(receipt);
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown|paused/);
+  expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009, unconfirmed: 0 });
+});
+
+test.each(["all", "receipt"])("an interrupted poll stops uncapped automatic reads (%s)", async (failure) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  setup();
+  configure();
+  reply(contract);
+  reply(inFlight);
+  const { runId } = await call(db(), args, "agent");
+  await interruptPoll(runId, failure);
+  reply(contract);
+  expect(await call(db(), { ...args, requestId: "next" }, "agent")).toMatchObject({
+    status: "approval",
+    approvalReason: expect.stringMatching(/Monid/),
+  });
+  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(1);
+  vi.setSystemTime(Date.now() + 8 * 86400000);
+  reply(inFlight);
+  await getRun(db(), runId);
+  reply(contract);
+  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({ decision: { auto: false } });
+  // A failed policy write must not lose the interruption during receipt recovery.
+  sqlite.sqlite.exec(failPause);
+  reply({ ...done, billing: undefined, cost: price(0).amount });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
+  sqlite.sqlite.exec("DROP TRIGGER fail_pause");
+  expect(find(db(), runId).monidPollState).toBe("interrupted");
+  const snapshot = budget(db());
+  const resume = { ...snapshot.policy, paused: false, revision: snapshot.policyRevision };
+  expect((await api("policy", resume)).status).toBe(200);
+  reply(contract);
+  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({ decision: { auto: false } });
+  expect((await api("settle", { runId, actualUsd: 0.003 })).status).toBe(200);
+  reply(contract);
+  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({ decision: { auto: true } });
 });
 
 test.each([false, true])("a missing poll cannot hide a later usage quote (failed pause %s)", async (fail) => {

@@ -318,11 +318,20 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
   return (
     <>
       <Notice task={task} />
-      {b.weekly.unconfirmed > 0 && (
+      {b.monidReceiptPending ? (
         <p role="status">
-          {b.weekly.unconfirmed}{" "}
-          {t("笔费用仍未知，预占仅为估算。", "charges unconfirmed. Holds are estimates.")}
+          {t(
+            "Monid 费用尚未核实，自动调用已暂停。请在调用记录中查看。",
+            "Automatic calls are on hold. Check the unverified Monid charge in Activity.",
+          )}
         </p>
+      ) : (
+        b.weekly.unconfirmed > 0 && (
+          <p role="status">
+            {b.weekly.unconfirmed}{" "}
+            {t("笔费用仍未知，预占仅为估算。", "charges unconfirmed. Holds are estimates.")}
+          </p>
+        )
       )}
       <div className="grid grid-cols-2 gap-3">
         {(
