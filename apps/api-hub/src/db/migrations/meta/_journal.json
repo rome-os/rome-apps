@@ -1,0 +1,83 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797852420310,
+      "tag": "0000_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797862133786,
+      "tag": "0001_guardian_settlement",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797866917154,
+      "tag": "0002_spending_concurrency",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797868593710,
+      "tag": "0003_monid_dispatch",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797869463958,
+      "tag": "0004_monid_billing_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797870161887,
+      "tag": "0005_monid_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797870859350,
+      "tag": "0006_backfill_monid_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797872165131,
+      "tag": "0007_monid_poll_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797872781169,
+      "tag": "0008_unsettled_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797873534160,
+      "tag": "0009_monid_unverified_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797875222620,
+      "tag": "0010_monid_workspace_failures",
+      "breakpoints": true
+    }
+  ]
+}

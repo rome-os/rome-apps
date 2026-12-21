@@ -8,6 +8,7 @@ on:
         type: choice
         required: true
         options:
+          - api-hub
           - brainstorm
           - code-review
           - company-research

@@ -1,0 +1,1 @@
+CREATE INDEX `api_hub__unsettled` ON `api_hub__runs` (`gateway`,`status`) WHERE "api_hub__runs"."actual" is null;

@@ -1,0 +1,1 @@
+ALTER TABLE `api_hub__runs` ADD `monid_ceiling_lost` integer DEFAULT false NOT NULL;

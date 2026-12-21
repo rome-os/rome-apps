@@ -1,0 +1,9 @@
+name: budget
+type: custom
+description: >-
+  Read the spending policy, amounts held, spent and remaining for the current day and week.
+entry: ./index.ts
+complexity: simple
+speed: moderate
+reliability: medium
+sideEffects: read-only

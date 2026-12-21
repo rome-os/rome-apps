@@ -1,0 +1,1 @@
+ALTER TABLE `api_hub__runs` ADD `confirmed_at` integer;

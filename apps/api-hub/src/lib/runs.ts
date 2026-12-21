@@ -1,0 +1,516 @@
+import { randomUUID, createHash } from "node:crypto";
+import { z, type DrizzleDb } from "@rome-os/app-runtime";
+import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
+import { accounts, runs, type Run } from "../db/schema.js";
+import { account, credential } from "./accounts.js";
+import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
+import { current, inspect } from "./catalog.js";
+import { canonicalEnum, dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
+import { masterKey, open, seal } from "./secrets.js";
+import { runFal } from "./fal.js";
+import { monidPlatformBiller, runMonid } from "./monid.js";
+import { runTreg } from "./treg.js";
+import type { Endpoint, Outcome } from "./types.js";
+
+export const routeSchema = z.strictObject({ routeId: z.string().min(1).max(700) });
+export const callSchema = routeSchema.extend({
+  input: z.record(
+    z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/),
+    z.union([
+      z
+        .string()
+        .trim()
+        .refine((value) => withinLength(value)),
+      z.number(),
+      z.boolean(),
+    ]),
+  ),
+  requestId: id.optional(),
+  dryRun: z.boolean().default(true),
+  approvalOnly: z
+    .boolean()
+    .optional()
+    .describe("Require approval even if the current price qualifies for automatic execution."),
+  maxCostUsd: dollars.optional(),
+});
+type Call = z.infer<typeof callSchema>;
+export const approvalTtl = 15 * 60000;
+// A lost response and an abandoned submission both leave the charge unknown.
+const interruptedSubmission = {
+  status: "unknown",
+  monidPollState: sql`case when ${runs.gateway} = 'monid' then 'interrupted' end`,
+} as const;
+function clean(db: DrizzleDb, now = Date.now()) {
+  db.update(runs)
+    .set(interruptedSubmission)
+    .where(and(eq(runs.status, "submitting"), lt(runs.submitted, now - 120000)))
+    .run();
+  db.update(runs)
+    .set({ status: "expired", approval: null })
+    .where(and(eq(runs.status, "approval"), lte(runs.created, now - approvalTtl)))
+    .run();
+  db.update(runs)
+    .set({ output: null })
+    .where(and(isNotNull(runs.output), lt(runs.completed, now - 86400000)))
+    .run();
+}
+export function find(db: DrizzleDb, runId: string) {
+  const row = db.select().from(runs).where(eq(runs.id, runId)).get();
+  if (!row) throw new RequestError("Unknown run.", 404);
+  return row;
+}
+function info(r: Run) {
+  return {
+    runId: r.id,
+    status: r.status,
+    ...(r.status === "approval" ? { approvalReason: unpack(r).warning } : {}),
+    operation: r.operation,
+    routeId: r.routeId,
+    gateway: r.gateway,
+    provider: r.provider,
+    biller: r.biller,
+    created: r.created,
+    source: r.source,
+    remoteId: r.remoteId,
+    ...(r.confirmedAt !== null ? { confirmedAt: r.confirmedAt } : {}),
+    canSettle: r.submitted !== null && r.actual === null && ["ok", "failed", "unknown"].includes(r.status),
+    estimateUsd: r.gateway === "fal" && !r.reserved ? null : r.reserved / 1e6,
+    actualUsd: r.actual === null ? null : r.actual / 1e6,
+  };
+}
+// Age only enables a guardian decision. Never infer a result or release funds on a timer.
+const trackingGracePeriod = 24 * 60 * 60 * 1000;
+function retirementReason(r: Run, revision: string | undefined, now: number) {
+  if (r.status !== "pending" || r.submitted === null || r.actual !== null || !r.remoteId) return null;
+  if (r.revision !== revision) return "key_changed";
+  return now - r.submitted >= trackingGracePeriod ? "stale" : null;
+}
+export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
+  const now = Date.now();
+  clean(db, now);
+  const size = 30;
+  const order = [desc(runs.created), desc(runs.id)];
+  const recent = db
+    .select()
+    .from(runs)
+    .orderBy(...order)
+    .limit(size + 1)
+    .offset(offset)
+    .all();
+  const waiting = eq(runs.status, "approval");
+  const pendingCount = db.select({ n: count() }).from(runs).where(waiting).get()!.n;
+  // Resolving the last request on a page returns the guardian to the last nonempty page.
+  const last = Math.floor(Math.max(0, pendingCount - 1) / size) * size;
+  const pendingOffset = requestedPendingOffset >= pendingCount ? last : requestedPendingOffset;
+  const pending = db
+    .select()
+    .from(runs)
+    .where(waiting)
+    .orderBy(...order)
+    .limit(size)
+    .offset(pendingOffset)
+    .all();
+  const revisions = new Map(
+    db
+      .select({ gateway: accounts.gateway, revision: accounts.revision })
+      .from(accounts)
+      .all()
+      .map((a) => [a.gateway, a.revision]),
+  );
+  return {
+    recent: recent.slice(0, size).map((r) => {
+      const retireReason = retirementReason(r, revisions.get(r.gateway), now);
+      return { ...info(r), canRetire: retireReason !== null, retireReason };
+    }),
+    more: recent.length > size,
+    pendingCount,
+    pendingOffset,
+    pending: pending.map((r) => approvalView(r, now)),
+  };
+}
+export function unpack(
+  r: Run,
+  now = Date.now(),
+): {
+  rome?: { root: string; id?: string };
+  call: Call;
+  quote: string;
+  warning: string;
+  unit: string;
+  limitations: string[];
+  bounded: boolean;
+} {
+  if (!r.approval || r.status !== "approval" || now - r.created >= approvalTtl)
+    throw new RequestError("Approval unavailable or expired.", 409);
+  return JSON.parse(open(masterKey(), r.id, r.approval));
+}
+export function approvalView(r: Run, now = Date.now()) {
+  const { rome, quote: _quote, ...details } = unpack(r, now);
+  return { ...info(r), ...details, managedByRome: !!rome, romeApprovalId: rome?.id };
+}
+
+export function bindApproval(db: DrizzleDb, runId: string, root: string, id: string) {
+  const r = find(db, runId);
+  if (r.status !== "approval") return;
+  const data = unpack(r);
+  if (data.rome?.root !== root || data.rome.id) throw new RequestError("Approval already bound.", 409);
+  data.rome.id = id;
+  db.update(runs)
+    .set({ approval: seal(masterKey(), r.id, JSON.stringify(data)) })
+    .where(and(eq(runs.id, r.id), eq(runs.approval, r.approval!)))
+    .run();
+}
+
+export function closeApproval(db: DrizzleDb, runId: string, status: "failed" | "rejected") {
+  const result = db
+    .update(runs)
+    .set({ status, approval: null })
+    .where(and(eq(runs.id, runId), eq(runs.status, "approval")))
+    .returning()
+    .get();
+  if (!result) throw new RequestError("Approval no longer available.", 409);
+  return info(result);
+}
+export async function resolveApproval(db: DrizzleDb, runId: string, approve: boolean) {
+  const r = find(db, runId);
+  const pending = unpack(r);
+  if (pending.rome) throw new RequestError("Resolve this request through Rome.", 409);
+  if (!approve) return closeApproval(db, runId, "rejected");
+  return call(db, pending.call, "ui", { approvalId: r.id });
+}
+function fingerprint(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function ready(db: DrizzleDb, requestId: string, digest: string) {
+  const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
+  if (previous && previous.digest !== digest)
+    throw new RequestError("This request ID was already used for different parameters.", 409);
+  return previous;
+}
+export async function call(
+  db: DrizzleDb,
+  args: Call,
+  source: "ui" | "agent",
+  { approvalId, root, replaying }: { approvalId?: string; root?: string; replaying?: boolean } = {},
+) {
+  const { routeId, input, requestId, dryRun, maxCostUsd } = args;
+  const digest = fingerprint([
+    routeId,
+    Object.entries(input).sort(([a], [b]) => a.localeCompare(b)),
+    maxCostUsd,
+    ...(args.approvalOnly ? ["approvalOnly"] : []),
+  ]);
+  if (!dryRun) {
+    if (!requestId) throw new RequestError("A unique requestId is required to submit.");
+    clean(db);
+    const existing = ready(db, requestId, digest);
+    if (existing && !approvalId) return info(existing);
+    if (replaying && !existing) throw new RequestError("Original approval no longer available.", 409);
+  }
+  const route = current(db, routeId);
+  const revision = account(db, route.gateway)?.revision;
+  const key = credential(db, route.gateway, !dryRun, revision);
+  const { entry: e } = await inspect(db, routeId);
+  validate(e, input);
+  const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
+  const initial = check(e, budget(db), args.approvalOnly);
+  const exceeds = maxCostUsd !== undefined && (!initial.bounded || estimated > micro(maxCostUsd));
+  const reason = "Cannot guarantee the requested ceiling.";
+  if (dryRun)
+    return {
+      status: "preview" as const,
+      entry: e,
+      decision: exceeds ? { ...initial, allowed: false, auto: false, reason } : initial,
+      configured: !!key,
+    };
+  if (exceeds) throw new RequestError(reason);
+
+  // Nothing asynchronous between the final policy check and committing the reservation.
+  const { row, send, created } = db.transaction(
+    (tx) => {
+      const previous = ready(db, requestId!, digest);
+      if (previous && !approvalId) return { row: previous, send: false, created: false };
+      const a = account(db, e.gateway);
+      if (!a?.enabled || !a.encrypted || a.revision !== revision)
+        throw new RequestError("Connection changed. Preview again.");
+      const state = budget(db);
+      const decision = check(e, state, args.approvalOnly);
+      const quote = fingerprint([
+        e.routeId,
+        e.operation,
+        e.model,
+        e.version,
+        e.provider,
+        e.biller,
+        e.method,
+        e.priceUsd,
+        e.unit,
+        ...(e.priceBasis ? [e.priceBasis] : []),
+        // Property and choice order are not part of the approved contract.
+        e.fields
+          .map((f) => ({ ...f, enum: canonicalEnum(f.enum) }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+        e.identity,
+        e.fixed,
+        e.platformBillingConfirmed,
+        e.limitations,
+        state.policy,
+      ]);
+      if (!decision.allowed) throw new RequestError(decision.reason);
+      const now = Date.now();
+      if (approvalId) {
+        if (
+          !previous ||
+          previous.id !== approvalId ||
+          previous.revision !== revision ||
+          unpack(previous).quote !== quote
+        )
+          throw new RequestError(
+            "Connection, policy or quote changed. Reject and create a new request.",
+            409,
+          );
+        const row = tx
+          .update(runs)
+          .set({ status: "submitting", approval: null, submitted: now })
+          .where(and(eq(runs.id, approvalId), eq(runs.status, "approval")))
+          .returning()
+          .get();
+        if (!row) throw new RequestError("Already processed.", 409);
+        return { row, send: true, created: false };
+      }
+      const runId = randomUUID(),
+        send = decision.auto;
+      const row = tx
+        .insert(runs)
+        .values({
+          id: runId,
+          requestId: requestId!,
+          digest,
+          revision: a.revision,
+          source,
+          routeId,
+          operation: e.operation,
+          provider: e.provider,
+          gateway: e.gateway,
+          biller: e.biller,
+          created: now,
+          submitted: send ? now : null,
+          status: send ? "submitting" : "approval",
+          reserved: estimated,
+          approval: send
+            ? null
+            : seal(
+                masterKey(),
+                runId,
+                JSON.stringify({
+                  rome: root ? { root } : undefined,
+                  call: args,
+                  quote,
+                  warning: decision.reason,
+                  unit: e.unit,
+                  limitations: e.limitations,
+                  bounded: decision.bounded,
+                }),
+              ),
+        })
+        .returning()
+        .get();
+      return { row, send, created: true };
+    },
+    { behavior: "immediate" },
+  );
+  if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
+  let result: Outcome;
+  try {
+    result = await execute(e, key!, input, row);
+  } catch {
+    const uncertain = db
+      .update(runs)
+      .set(interruptedSubmission)
+      .where(and(eq(runs.id, row.id), eq(runs.status, "submitting")))
+      .returning()
+      .get();
+    return info(uncertain ?? find(db, row.id));
+  }
+  return finish(db, row, result);
+}
+function execute(e: Endpoint, key: string, input: Call["input"], run: Run) {
+  const remote = run.remoteId ?? undefined;
+  if (e.gateway === "monid") return runMonid(e, key, input, run);
+  if (e.gateway === "treg") return runTreg(e, key, input, run.id, remote);
+  return runFal(e, key, input, remote);
+}
+// Stop local tracking only after rechecking eligibility inside the transaction.
+// The budget still counts the reservation until the guardian verifies the bill.
+export function retire(db: DrizzleDb, runId: string) {
+  return db.transaction(
+    (tx) => {
+      const row = find(tx, runId);
+      if (!retirementReason(row, account(tx, row.gateway)?.revision, Date.now()))
+        throw new RequestError(
+          "A pending job can be retired after 24 hours or if its original key was replaced or removed.",
+          409,
+        );
+      const retired = tx
+        .update(runs)
+        .set({ status: "unknown" })
+        .where(and(eq(runs.id, runId), eq(runs.status, "pending"), isNull(runs.actual)))
+        .returning()
+        .get();
+      if (!retired) throw new RequestError("Request already updated.", 409);
+      return info(retired);
+    },
+    { behavior: "immediate" },
+  );
+}
+// Only the signed-in guardian can record a verified total. Preserve the
+// original outcome and estimate, and never replace a gateway receipt.
+export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
+  return db.transaction(
+    (tx) => {
+      const row = tx
+        .update(runs)
+        .set({ actual: micro(actualUsd), confirmedAt: Date.now(), monidPollState: null })
+        .where(
+          and(
+            eq(runs.id, runId),
+            isNotNull(runs.submitted),
+            isNull(runs.actual),
+            inArray(runs.status, ["ok", "failed", "unknown"]),
+          ),
+        )
+        .returning()
+        .get();
+      if (!row) throw new RequestError("Only unresolved charges on finished requests can be recorded.", 409);
+      if (row.gateway === "monid" && row.actual! > row.reserved) pauseSpending(tx);
+      return info(row);
+    },
+    { behavior: "immediate" },
+  );
+}
+function requiresPause(current: Run, result: Run) {
+  if (result.gateway !== "monid") return false;
+  const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+  const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
+  const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
+  const pendingOverage =
+    newHigh > result.reserved && newHigh > Math.max(current.monidGatewayMax, current.monidVendorMax);
+  const finalOverage = result.actual !== null && result.actual > result.reserved;
+  return lostCeiling || changedBiller || pendingOverage || finalOverage;
+}
+function remainingPollState(r: Run, outcome: Outcome): Run["monidPollState"] {
+  return r.monidPollState === "interrupted" && outcome.actual === null ? "interrupted" : null;
+}
+function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
+  let row: Run;
+  try {
+    row = recordReceipt(db, r, outcome);
+  } catch (error) {
+    if (r.gateway !== "monid" && r.status !== "submitting") throw error;
+    // If storing the pause or output rolls back the receipt, retain billing
+    // evidence without retrying the request or overwriting a newer poll.
+    const pending = outcome.status === "pending" && !!outcome.remoteId;
+    const evidence = {
+      remoteId: outcome.remoteId ?? r.remoteId,
+      biller: outcome.biller ?? r.biller,
+      actual: pending ? null : outcome.actual,
+      ...outcome.monidEvidence,
+      monidCeilingLost: r.monidCeilingLost || (r.gateway === "monid" && outcome.actual === null),
+      monidPollState: remainingPollState(r, outcome),
+    };
+    const recovered = db
+      .update(runs)
+      .set({
+        status: pending ? "pending" : "unknown",
+        ...evidence,
+        pauseRevision: requiresPause(r, { ...r, ...evidence }) ? nextPauseRevision : undefined,
+      })
+      .where(and(eq(runs.id, r.id), eq(runs.status, r.status), eq(runs.pollUntil, r.pollUntil)))
+      .returning()
+      .get();
+    return info(recovered ?? find(db, r.id));
+  }
+  return view(row);
+}
+function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
+  const final = outcome.status === "ok" || outcome.status === "failed";
+  const raw = outcome.status === "ok" ? JSON.stringify(outcome.data ?? null) : null;
+  const data = raw && raw.length > 150000 ? { truncated: true, preview: raw.slice(0, 140000) } : outcome.data;
+  const output = raw ? seal(masterKey(), r.id, JSON.stringify(data ?? null)) : null;
+  return db.transaction(
+    (tx) => {
+      const current = tx.select().from(runs).where(eq(runs.id, r.id)).get()!;
+      if (!["submitting", "pending"].includes(current.status)) return current;
+      // A stalled worker must not settle after a newer lookup acquired the lease.
+      if (current.pollUntil !== r.pollUntil) return current;
+      const result = tx
+        .update(runs)
+        .set({
+          status: outcome.status,
+          completed: final ? Date.now() : null,
+          // A verified synchronous charge survives an unreadable provider result.
+          actual: outcome.status === "pending" ? null : outcome.actual,
+          provider: outcome.provider ?? current.provider,
+          biller: outcome.biller ?? current.biller,
+          remoteId: outcome.remoteId ?? current.remoteId,
+          ...outcome.monidEvidence,
+          monidPollState: remainingPollState(current, outcome),
+          output,
+        })
+        .where(eq(runs.id, r.id))
+        .returning()
+        .get();
+      if (requiresPause(current, result)) pauseSpending(tx);
+      return result;
+    },
+    { behavior: "immediate" },
+  );
+}
+function view(row: Run) {
+  return { ...info(row), data: row.output ? JSON.parse(open(masterKey(), row.id, row.output)) : undefined };
+}
+export async function getRun(db: DrizzleDb, runId: string) {
+  clean(db);
+  const row = find(db, runId);
+  if (!row.remoteId || row.status !== "pending") return view(row);
+  if (row.gateway !== "monid") return finish(db, row, await lookup(db, row));
+  // Both the dashboard and actions use this database. Claim one lookup per
+  // run without holding a transaction over HTTP. GET times out after 10 s.
+  const now = Date.now();
+  const claimed = db
+    .update(runs)
+    .set({
+      pollUntil: now + 30000,
+      // A lost receipt could have shown a successful workspace call. Carry
+      // that risk into both refusal checks and settlement before retrying.
+      monidDispatchPossible: sql`${runs.monidDispatchPossible} or ${runs.monidPollState} is not null`,
+      monidWorkspaceMayCharge: sql`${runs.monidWorkspaceMayCharge} or ${runs.monidPollState} is not null`,
+      monidPollState: sql`case when ${runs.monidPollState} is null then 'checking' else 'interrupted' end`,
+    })
+    .where(and(eq(runs.id, runId), eq(runs.status, "pending"), lte(runs.pollUntil, now)))
+    .returning()
+    .get();
+  if (!claimed) return view(find(db, runId));
+  let receipt: Outcome | undefined;
+  try {
+    receipt = await lookup(db, claimed);
+    return finish(db, claimed, receipt);
+  } finally {
+    // Release the lease independently. Once a receipt arrived only its
+    // successful persistence can clear the marker set by this lookup.
+    db.update(runs)
+      .set({
+        pollUntil: 0,
+        monidPollState: !receipt && claimed.monidPollState === "checking" ? null : undefined,
+      })
+      .where(and(eq(runs.id, runId), eq(runs.pollUntil, claimed.pollUntil)))
+      .run();
+  }
+}
+async function lookup(db: DrizzleDb, row: Run) {
+  if (!row.remoteId) throw new RequestError("Missing remote run ID.");
+  const key = credential(db, row.gateway, true, row.revision)!;
+  // Check settlement against the original billing route, independent of later catalog refreshes.
+  const entry = { ...current(db, row.routeId), biller: row.biller };
+  return execute(entry, key, {}, row);
+}

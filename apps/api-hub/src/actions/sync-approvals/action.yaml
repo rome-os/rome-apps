@@ -1,0 +1,9 @@
+name: sync_approvals
+type: custom
+visibility: explicit
+description: Reconcile pending API Hub requests with decisions recorded by Rome. Internal use only.
+entry: ./index.ts
+complexity: simple
+speed: moderate
+reliability: medium
+sideEffects: write

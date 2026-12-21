@@ -1,0 +1,100 @@
+import { RequestError, record } from "./common.js";
+
+const maxBytes = 4 * 1024 * 1024;
+
+// Consume the decoded stream with a byte limit, including chunked replies.
+async function readJson(res: Response, key: string | undefined) {
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error();
+  const decoder = new TextDecoder();
+  let raw = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel();
+      throw new Error();
+    }
+    raw += decoder.decode(value, { stream: true });
+  }
+  const data: unknown = JSON.parse(raw + decoder.decode(), (name, value) => {
+    if (
+      /^(?:authorization|proxy-authorization|cookie|set-cookie|password|secret|api[_-]?key|(?:access|refresh)?[_-]?token|sessionid)$/i.test(
+        name,
+      )
+    )
+      return "[redacted]";
+    if (typeof value === "string") {
+      return value
+        .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")
+        .replace(
+          /([?&](?:api[_-]?key|access_token|token|signature|password|sessionid)=)[^&#\s]*/gi,
+          "$1[redacted]",
+        );
+    }
+    return value;
+  });
+  // Check decoded keys too. Never return an echoed credential even via JSON escapes.
+  if (key && JSON.stringify(data).includes(key)) throw new Error();
+  return data;
+}
+
+const origins = {
+  monid: "https://api.monid.ai",
+  treg: "https://treg.to",
+  fal: "https://api.fal.ai",
+  queue: "https://queue.fal.run",
+};
+export class UpstreamError extends RequestError {
+  constructor(
+    host: string,
+    readonly upstreamStatus: number,
+  ) {
+    super(host + " returned HTTP " + upstreamStatus, 502);
+  }
+}
+export async function request(
+  host: keyof typeof origins,
+  path: string,
+  key?: string,
+  body?: unknown,
+  extra: Record<string, string> = {},
+) {
+  try {
+    const headers: Record<string, string> = { Accept: "application/json", ...extra };
+    if (key) {
+      if (host === "treg") headers["X-Treg-Token"] = key;
+      else headers.Authorization = (host === "monid" ? "Bearer " : "Key ") + key;
+    }
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(origins[host] + path, {
+      headers,
+      redirect: "error",
+      method: body === undefined ? "GET" : "POST",
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(body === undefined ? 10000 : 30000),
+    });
+    // A synchronous Monid run mirrors the provider status. Its adapter verifies the
+    // returned run envelope before accepting a non-success response as a receipt.
+    const pathname = path.split("?", 1)[0]!;
+    const monidRun = host === "monid" && pathname === "/v1/run" && body !== undefined;
+    const tregCall = host === "treg" && pathname.startsWith("/call/");
+    const tregRefusal = tregCall && res.headers.get("X-Treg-Error") === "1";
+    if (!res.ok && !monidRun && !tregRefusal) {
+      await res.body?.cancel();
+      if (tregCall) return { res, data: null, row: record(null) };
+      throw new UpstreamError(host, res.status);
+    }
+    // treg bills some misses via response headers, even with a non-JSON provider body.
+    const data = tregCall ? await readJson(res, key).catch(() => null) : await readJson(res, key);
+    return { res, data, row: record(data) };
+  } catch (e) {
+    if (e instanceof RequestError) throw e;
+    throw new RequestError(host + " is unavailable or returned an unreadable response.", 502);
+  }
+}
+export function query(params: Record<string, string>) {
+  return "?" + new URLSearchParams(params).toString();
+}

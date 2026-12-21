@@ -1,0 +1,9 @@
+name: call
+type: custom
+description: >-
+  Preview a supported route with flat input. Submit with dryRun=false and a unique requestId only when intended. Reuse that ID on retries. Rome sends any required approval to the original conversation and resumes it after the guardian decides. Never automatically resubmit uncertain requests.
+entry: ./index.ts
+complexity: simple
+speed: moderate
+reliability: medium
+sideEffects: write
