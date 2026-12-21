@@ -1,0 +1,10 @@
+name: approve_call
+type: custom
+visibility: explicit
+requiresApproval: true
+description: Resume a single API Hub request after Rome's guardian approval. Internal use only.
+entry: ./index.ts
+complexity: simple
+speed: moderate
+reliability: medium
+sideEffects: write

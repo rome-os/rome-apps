@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
-import { and, count, desc, eq, lt, lte, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray } from "drizzle-orm";
 import { runs, settings, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, policy } from "./budget.js";
@@ -34,7 +34,7 @@ export const callSchema = routeSchema.extend({
   maxCostUsd: dollars.optional(),
 });
 type Call = z.infer<typeof callSchema>;
-const ttl = 15 * 60000;
+export const approvalTtl = 15 * 60000;
 function clean(db: DrizzleDb, now = Date.now()) {
   // A restart during submission leaves an ambiguous charge. Keep the reservation and never resend.
   db.update(runs)
@@ -43,7 +43,7 @@ function clean(db: DrizzleDb, now = Date.now()) {
     .run();
   db.update(runs)
     .set({ status: "expired", approval: null })
-    .where(and(eq(runs.status, "approval"), lte(runs.created, now - ttl)))
+    .where(and(eq(runs.status, "approval"), lte(runs.created, now - approvalTtl)))
     .run();
   db.update(runs)
     .set({ output: null })
@@ -59,6 +59,7 @@ function info(r: Run) {
   return {
     runId: r.id,
     status: r.status,
+    ...(r.status === "approval" ? { approvalReason: unpack(r).warning } : {}),
     operation: r.operation,
     routeId: r.routeId,
     gateway: r.gateway,
@@ -67,6 +68,8 @@ function info(r: Run) {
     created: r.created,
     source: r.source,
     remoteId: r.remoteId,
+    ...(r.confirmedAt !== null ? { confirmedAt: r.confirmedAt } : {}),
+    canSettle: r.submitted !== null && r.actual === null && ["ok", "failed", "unknown"].includes(r.status),
     estimateUsd: r.gateway === "fal" && !r.reserved ? null : r.reserved / 1e6,
     actualUsd: r.actual === null ? null : r.actual / 1e6,
   };
@@ -101,13 +104,14 @@ export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
     more: recent.length > size,
     pendingCount,
     pendingOffset,
-    pending: pending.map((r) => ({ ...info(r), ...unpack(r, now) })),
+    pending: pending.map((r) => approvalView(r, now)),
   };
 }
-function unpack(
+export function unpack(
   r: Run,
   now = Date.now(),
 ): {
+  rome?: { root: string; id?: string };
   call: Call;
   quote: string;
   warning: string;
@@ -115,23 +119,43 @@ function unpack(
   limitations: string[];
   bounded: boolean;
 } {
-  if (!r.approval || r.status !== "approval" || now - r.created >= ttl)
+  if (!r.approval || r.status !== "approval" || now - r.created >= approvalTtl)
     throw new RequestError("Approval unavailable or expired.", 409);
   return JSON.parse(open(masterKey(), r.id, r.approval));
 }
+export function approvalView(r: Run, now = Date.now()) {
+  const { rome, quote: _quote, ...details } = unpack(r, now);
+  return { ...info(r), ...details, managedByRome: !!rome, romeApprovalId: rome?.id };
+}
+
+export function bindApproval(db: DrizzleDb, runId: string, root: string, id: string) {
+  const r = find(db, runId);
+  if (r.status !== "approval") return;
+  const data = unpack(r);
+  if (data.rome?.root !== root || data.rome.id) throw new RequestError("Approval already bound.", 409);
+  data.rome.id = id;
+  db.update(runs)
+    .set({ approval: seal(masterKey(), r.id, JSON.stringify(data)) })
+    .where(and(eq(runs.id, r.id), eq(runs.approval, r.approval!)))
+    .run();
+}
+
+export function closeApproval(db: DrizzleDb, runId: string, status: "failed" | "rejected") {
+  const result = db
+    .update(runs)
+    .set({ status, approval: null })
+    .where(and(eq(runs.id, runId), eq(runs.status, "approval")))
+    .returning()
+    .get();
+  if (!result) throw new RequestError("Approval no longer available.", 409);
+  return info(result);
+}
 export async function resolveApproval(db: DrizzleDb, runId: string, approve: boolean) {
   const r = find(db, runId);
-  if (!approve) {
-    const result = db
-      .update(runs)
-      .set({ status: "rejected", approval: null })
-      .where(and(eq(runs.id, r.id), eq(runs.status, "approval")))
-      .returning()
-      .get();
-    if (!result) throw new RequestError("Approval no longer available.", 409);
-    return info(result);
-  }
-  return call(db, unpack(r).call, "ui", r.id);
+  const pending = unpack(r);
+  if (pending.rome) throw new RequestError("Resolve this request through Rome.", 409);
+  if (!approve) return closeApproval(db, runId, "rejected");
+  return call(db, pending.call, "ui", { approvalId: r.id });
 }
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -142,7 +166,12 @@ function ready(db: DrizzleDb, requestId: string, digest: string) {
     throw new RequestError("This request ID was already used for different parameters.", 409);
   return previous;
 }
-export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", approvalId?: string) {
+export async function call(
+  db: DrizzleDb,
+  args: Call,
+  source: "ui" | "agent",
+  { approvalId, root, replaying }: { approvalId?: string; root?: string; replaying?: boolean } = {},
+) {
   const { routeId, input, requestId, dryRun, maxCostUsd } = args;
   const digest = fingerprint([
     routeId,
@@ -155,6 +184,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
     clean(db);
     const existing = ready(db, requestId, digest);
     if (existing && !approvalId) return info(existing);
+    if (replaying && !existing) throw new RequestError("Original approval no longer available.", 409);
   }
   const route = current(db, routeId);
   const revision = account(db, route.gateway)?.revision;
@@ -175,10 +205,10 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
   if (exceeds) throw new RequestError(reason);
 
   // Nothing asynchronous between the final policy check and committing the reservation.
-  const { row, send } = db.transaction(
+  const { row, send, created } = db.transaction(
     (tx) => {
       const previous = ready(db, requestId!, digest);
-      if (previous && !approvalId) return { row: previous, send: false };
+      if (previous && !approvalId) return { row: previous, send: false, created: false };
       const a = account(db, e.gateway);
       if (!a?.enabled || !a.encrypted || a.revision !== revision)
         throw new RequestError("Connection changed. Preview again.");
@@ -222,7 +252,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
           .returning()
           .get();
         if (!row) throw new RequestError("Already processed.", 409);
-        return { row, send: true };
+        return { row, send: true, created: false };
       }
       const runId = randomUUID(),
         send = decision.auto;
@@ -249,6 +279,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
                 masterKey(),
                 runId,
                 JSON.stringify({
+                  rome: root ? { root } : undefined,
                   call: args,
                   quote,
                   warning: decision.reason,
@@ -260,11 +291,11 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
         })
         .returning()
         .get();
-      return { row, send };
+      return { row, send, created: true };
     },
     { behavior: "immediate" },
   );
-  if (!send) return info(row);
+  if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
   try {
     const result = await execute(e, key!, input, row.id);
     return finish(db, row, result);
@@ -282,6 +313,38 @@ function execute(e: Endpoint, key: string, input: Call["input"], runId: string, 
   if (e.gateway === "monid") return runMonid(e, key, input, runId, remote);
   if (e.gateway === "treg") return runTreg(e, key, input, runId, remote);
   return runFal(e, key, input, remote);
+}
+// Only the signed-in guardian can record a verified total. Preserve the
+// original outcome and estimate, and never replace a gateway receipt.
+export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
+  return db.transaction(
+    (tx) => {
+      const row = tx
+        .update(runs)
+        .set({ actual: micro(actualUsd), confirmedAt: Date.now() })
+        .where(
+          and(
+            eq(runs.id, runId),
+            isNotNull(runs.submitted),
+            isNull(runs.actual),
+            inArray(runs.status, ["ok", "failed", "unknown"]),
+          ),
+        )
+        .returning()
+        .get();
+      if (!row) throw new RequestError("Only unresolved charges on finished requests can be recorded.", 409);
+      if (row.gateway === "monid" && row.actual! > row.reserved) pauseSpending(tx);
+      return info(row);
+    },
+    { behavior: "immediate" },
+  );
+}
+function pauseSpending(db: DrizzleDb) {
+  const next = { ...policy(db), paused: true };
+  db.insert(settings)
+    .values({ id: 1, policy: next })
+    .onConflictDoUpdate({ target: settings.id, set: { policy: next } })
+    .run();
 }
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
   const final = outcome.status === "ok" || outcome.status === "failed";

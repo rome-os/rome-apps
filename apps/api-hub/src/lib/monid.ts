@@ -205,7 +205,8 @@ export function monid(value: unknown, live = false): Endpoint {
   const nativeId = provider + ":" + path,
     p = record(r.price),
     policy = reads.get(nativeId);
-  const priceUsd = typeof p.amount === "number" && p.currency === "USD" ? money(p.amount) : usd(p.amount);
+  const priceUsd =
+    !live && typeof p.amount === "number" && p.currency === "USD" ? money(p.amount) : usd(p.amount);
   const fixed =
     p.type === "PER_CALL" &&
     priceUsd !== null &&
@@ -256,7 +257,7 @@ export function monid(value: unknown, live = false): Endpoint {
         required.every((k) => fields.some((f) => f.name === k)) &&
         Object.keys(input).every((k) => k === slot || (k === "bodyType" && input.bodyType === "json"))));
   const inspection = live ? inspectBilling.safeParse(r).data : undefined;
-  const platformBillingConfirmed = !!inspection && !inspection.byok;
+  const platformBillingConfirmed = !!inspection && fixed && !inspection.byok;
   const workspace = inspection?.byok;
   const limitations: string[] = [];
   if (workspace && supported) {

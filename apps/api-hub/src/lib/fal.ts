@@ -221,6 +221,13 @@ export async function inspectFal(e: Endpoint, key?: string) {
   );
   const props = record(schema.properties);
   if (entry.supported) {
+    // A component can outlive the operation that used it. Verify the actual POST contract.
+    const operation = record(record(record(open.paths)["/" + image]).post);
+    const body = record(operation.requestBody);
+    const media = record(record(body.content)["application/json"]);
+    const reviewedBody =
+      z.strictObject({ $ref: z.literal("#/components/schemas/FluxSchnellInput") }).safeParse(media.schema)
+        .success && body.$ref === undefined;
     const prompt = promptConstraint.safeParse(props.prompt).data;
     const reviewed = entry.fields[0]!;
     const field =
@@ -230,7 +237,7 @@ export async function inspectFal(e: Endpoint, key?: string) {
         reviewed,
       );
     entry.fields = field ? [field] : [];
-    entry.supported = !!field && permitsPayload(schema, schemas);
+    entry.supported = reviewedBody && !!field && permitsPayload(schema, schemas);
   } else
     entry.fields = Object.entries(props)
       .slice(0, 24)
@@ -267,8 +274,8 @@ export async function runFal(e: Endpoint, key: string, input: Input, remote?: st
   const { row } = await request("queue", path + "/status", key);
   if (row.request_id !== remote) throw new RequestError("Unexpected request identity.");
   if (row.status !== "COMPLETED") return { status: "pending", remoteId: remote, actual: null };
-  // A completed queue error identifies a failed generation. Transport failures alone cannot settle it.
-  if (text(row.error)) return { status: "failed", remoteId: remote, actual: 0 };
+  // A runner may already have billed GPU time even when generation fails.
+  if (text(row.error)) return { status: "failed", remoteId: remote, actual: null };
   if (row.error != null || row.error_type != null)
     return { status: "unknown", remoteId: remote, actual: null };
   const { data } = await request("queue", path, key);

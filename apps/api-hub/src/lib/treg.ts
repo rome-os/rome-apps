@@ -204,6 +204,8 @@ const unchargedRefusals = new Map<number, string[]>([
   [400, ["catalog_parameter_invalid"]],
   [402, ["route_max_cost", "insufficient_balance"]],
   [403, ["capability_pinned", "funds_required", "own_key_required"]],
+  [422, ["invalid_identity"]],
+  [502, ["suppression_answer_unreadable"]],
   [451, ["opted_out", "opted_out_answer"]],
   [
     429,
@@ -213,6 +215,7 @@ const unchargedRefusals = new Map<number, string[]>([
       "share_busy",
       "org_concurrency_limit",
       "org_rate_limit",
+      "suppression_refusal_limit",
       "team_backpressure",
     ],
   ],
@@ -220,6 +223,7 @@ const unchargedRefusals = new Map<number, string[]>([
     503,
     [
       "upstream_busy",
+      "suppression_answer_timeout",
       "platform_cap_unavailable",
       "member_spend_cap_unavailable",
       "tag_budget_unavailable",

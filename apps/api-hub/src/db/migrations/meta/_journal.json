@@ -8,6 +8,13 @@
       "when": 1797852420310,
       "tag": "0000_initial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797862133786,
+      "tag": "0001_guardian_settlement",
+      "breakpoints": true
     }
   ]
 }

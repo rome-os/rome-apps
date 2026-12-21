@@ -139,12 +139,25 @@ async function refresh(db: DrizzleDb, gateway: Gateway, force: boolean) {
     const weekly = !state.checkpoint || now - state.checkpoint >= 7 * day;
     let cursor = state.cursor ?? undefined;
     // Head first for recent additions. Resume the rotating scan independently.
-    if (cursor) await load(db, gateway);
+    let head = cursor ? await load(db, gateway) : null;
     const start = Date.now();
     for (let i = 0; i < (gateway === "monid" ? 16 : gateway === "fal" ? 3 : 1); i++) {
       if (account(db, gateway)?.enabled === false) return;
-      const next = await load(db, gateway, "", cursor);
-      db.update(sync).set({ cursor: next }).where(key).run();
+      let next: string | null;
+      try {
+        next = await load(db, gateway, "", cursor);
+      } catch (error) {
+        // The same listing without the cursor just succeeded. Reset only on a
+        // rejected page token, never on rate limits, outages or malformed JSON.
+        if (!cursor || !(error instanceof UpstreamError) || ![400, 410, 422].includes(error.upstreamStatus))
+          throw error;
+        next = head;
+        head = null;
+      }
+      db.update(sync)
+        .set({ cursor: next === cursor ? null : next })
+        .where(key)
+        .run();
       if (!next || next === cursor || Date.now() - start > 22000) break;
       cursor = next;
     }
@@ -250,7 +263,22 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
       row.version,
       row.method,
       row.unit,
-      row.fields.map((f) => [f.name, f.type, f.required]),
+      row.fields.some((f) => f.required && row.identity?.includes(f.name))
+        ? []
+        : [...(row.identity ?? [])].sort(),
+      [...row.fields]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((f) => [
+          f.name,
+          f.type,
+          f.required,
+          f.minimum ?? 0,
+          f.maximum ?? 100,
+          f.minLength ?? 1,
+          f.maxLength ?? 2048,
+          f.pattern,
+          f.enum?.map((value) => JSON.stringify(value)).sort(),
+        ]),
     ]);
     const indices = slots.get(contract) ?? [];
     indices.push(index);

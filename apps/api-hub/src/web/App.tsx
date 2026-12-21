@@ -276,6 +276,24 @@ function Approvals({
           t={t}
           resolve={(approve) =>
             void task.run(async () => {
+              if (r.managedByRome) {
+                if (!r.romeApprovalId) return;
+                const response = await fetch(
+                  "/api/approvals/" +
+                    encodeURIComponent(r.romeApprovalId) +
+                    (approve ? "/approve" : "/reject"),
+                  { method: "POST", credentials: "same-origin" },
+                );
+                await reload();
+                if (!response.ok)
+                  throw new Error(
+                    t(
+                      "审批状态已变化，请刷新。",
+                      "Could not resolve this approval. Refresh to check its status.",
+                    ),
+                  );
+                return approve ? t("已交给 Rome 执行", "Approved in Rome") : t("已拒绝", "Rejected");
+              }
               const result = await api<{ status: string }>("resolve", { runId: r.runId, approve });
               await reload();
               return result.status === "rejected" ? t("已拒绝", "Rejected") : result.status;
@@ -389,6 +407,60 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
     </>
   );
 }
+function ConfirmCharge({ runId, reload }: { runId: string; reload: Reload }) {
+  const t = useLanguage(),
+    task = useTask(),
+    [amount, setAmount] = useState("");
+  const valid = /^\d+(?:\.\d{1,6})?$/.test(amount) && Number(amount) <= 1000000;
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer font-medium">
+        {t("核对并记录费用", "Record verified charge")}
+      </summary>
+      <form
+        className="mt-2 grid gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!valid) return;
+          const actualUsd = Number(amount);
+          if (
+            !window.confirm(
+              t("将这笔请求的最终费用记为 ", "Record a final cost of ") +
+                money(actualUsd) +
+                t("？此操作无法撤销。", "? You cannot undo this."),
+            )
+          )
+            return;
+          void task.run(async () => {
+            await api("settle", { runId, actualUsd });
+            await reload();
+          });
+        }}
+      >
+        <p className="text-xs text-muted-foreground">
+          {t(
+            "核对平台和上游账单后，填写本次总费用。只会更新本地账本。",
+            "Check the gateway and upstream bills first. The total updates the local ledger only.",
+          )}
+        </p>
+        <label className="grid max-w-64 gap-1">
+          {t("最终费用（美元）", "Total in USD")}
+          <Input
+            inputMode="decimal"
+            required
+            value={amount}
+            onChange={(e) => setAmount(e.target.value.trim())}
+            placeholder="0.000000"
+          />
+        </label>
+        <Button size="sm" type="submit" className="justify-self-start" disabled={task.busy || !valid}>
+          {t("确认记录", "Record total")}
+        </Button>
+        <Notice task={task} />
+      </form>
+    </details>
+  );
+}
 function History({
   state,
   offset,
@@ -436,6 +508,20 @@ function History({
           >
             {r.status === "pending" ? t("更新进度", "Check status") : t("查看详情", "View details")}
           </Button>
+          {r.confirmedAt && (
+            <p className="text-xs text-muted-foreground">
+              {t("本人核对", "Verified by guardian")} · {new Date(r.confirmedAt).toLocaleString()}
+            </p>
+          )}
+          {r.canSettle && (
+            <ConfirmCharge
+              runId={r.runId}
+              reload={async () => {
+                setDetail(null);
+                await reload();
+              }}
+            />
+          )}
           {detail?.runId === r.runId && <Json data={detail} />}
         </section>
       ))}

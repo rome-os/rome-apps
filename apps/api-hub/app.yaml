@@ -24,6 +24,8 @@ actions:
   - actions/search
   - actions/inspect
   - actions/call
+  - actions/approve-call
+  - actions/sync-approvals
   - actions/get-run
   - actions/budget
   - actions/sync

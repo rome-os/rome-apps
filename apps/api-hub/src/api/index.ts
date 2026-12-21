@@ -3,8 +3,9 @@ import { settings } from "../db/schema.js";
 import { setAccount, testKey } from "../lib/accounts.js";
 import { budget, decisions, policySchema } from "../lib/budget.js";
 import { search, searchSchema, connections, inspect, synchronize } from "../lib/catalog.js";
-import { RequestError, id, message } from "../lib/common.js";
-import { call, callSchema, routeSchema, getRun, history, resolveApproval } from "../lib/runs.js";
+import { RequestError, id, message, dollars } from "../lib/common.js";
+import { call, callSchema, routeSchema, getRun, history, resolveApproval, settle } from "../lib/runs.js";
+import { waitingForRome } from "../lib/approvals.js";
 import { gateways } from "../lib/types.js";
 
 const gateway = z.enum(gateways);
@@ -21,6 +22,8 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
       const route = req.path.join("/");
       try {
         if (req.method === "GET" && route === "state") {
+          if (waitingForRome(db).get())
+            await ctx.runAction("api-hub:sync_approvals", {}).catch(() => undefined);
           const offset = z.coerce.number().int().min(0).max(100000);
           const recent = offset.parse(req.query.get("offset") ?? 0);
           const pending = offset.parse(req.query.get("pendingOffset") ?? 0);
@@ -71,6 +74,10 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
               .onConflictDoUpdate({ target: settings.id, set: { policy } })
               .run();
             break;
+          }
+          case "settle": {
+            const v = z.strictObject({ runId: id, actualUsd: dollars }).parse(args);
+            return Response.json(settle(db, v.runId, v.actualUsd));
           }
           case "resolve": {
             const v = z.strictObject({ runId: id, approve: z.boolean() }).parse(args);

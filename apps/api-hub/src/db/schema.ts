@@ -49,6 +49,7 @@ export const runs = sqliteTable(
     source: text("source").notNull(),
     reserved: integer("reserved").notNull(),
     actual: integer("actual"),
+    confirmedAt: integer("confirmed_at"),
     remoteId: text("remote_id"),
     approval: text("approval"),
     output: text("output"),

@@ -1,3 +1,4 @@
+import { approveCallAction, syncApprovalsAction } from "../src/lib/actions";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   setCurrentActionContextResolver,
@@ -74,6 +75,15 @@ const model = {
   endpoint_id: "fal-ai/flux/schnell",
   metadata: { display_name: "FLUX.1 Schnell", category: "text-to-image", status: "active" },
   openapi: {
+    paths: {
+      "/fal-ai/flux/schnell": {
+        post: {
+          requestBody: {
+            content: { "application/json": { schema: { $ref: "#/components/schemas/FluxSchnellInput" } } },
+          },
+        },
+      },
+    },
     components: {
       schemas: {
         FluxSchnellInput: {
@@ -455,6 +465,22 @@ test("price mode overrides frequency only for equivalent routes, never for a dif
     { ...m, ...meta, uses: 5 },
     { ...direct, ...meta, uses: 1 },
   ];
+  const field = rows[0]!.fields[0]!;
+  const constrained = (index: number, changes: object) => ({
+    ...rows[index]!,
+    fields: [{ ...field, ...changes }],
+  });
+  for (const [left, right] of [
+    [{ minLength: 15 }, { maxLength: 10 }],
+    [{ pattern: "digits" }, { pattern: "url" }],
+    [{ enum: ["a", "b"] }, { enum: ["c"] }],
+    [{ minimum: 1 }, { maximum: 0 }],
+  ])
+    expect(rank([constrained(0, left), constrained(1, right)], "cheapest")[0]?.routeId).toBe(m.routeId);
+  expect(
+    rank([constrained(0, { enum: ["a", "b"] }), constrained(1, { enum: ["b", "a"] })], "cheapest")[0]
+      ?.routeId,
+  ).toBe(direct.routeId);
   const weaker = {
     ...rows[0]!,
     routeId: "related",
@@ -1506,7 +1532,12 @@ function falInspection(
   const original = model.openapi.components.schemas.FluxSchnellInput;
   const input = { ...original, properties: { ...original.properties, ...fields }, ...restrictions };
   reply({
-    models: [{ ...model, openapi: { components: { schemas: { FluxSchnellInput: input, ...schemas } } } }],
+    models: [
+      {
+        ...model,
+        openapi: { ...model.openapi, components: { schemas: { FluxSchnellInput: input, ...schemas } } },
+      },
+    ],
   });
   reply({
     prices: [{ endpoint_id: model.endpoint_id, unit_price: 0.003, unit: "megapixels", currency: "USD" }],
@@ -1517,7 +1548,7 @@ test.each([
   {},
   " ",
   null,
-])("fal requires a confirmed queue error to release the reservation (%j)", async (error) => {
+])("fal keeps the reservation when the queue does not confirm the charge (%j)", async (error) => {
   setup("fal");
   falInspection();
   falInspection();
@@ -1533,8 +1564,8 @@ test.each([
   const run = await getRun(db(), runId);
   configure({ weeklyUsd: 2 });
   if (error === "Server error") {
-    expect(run).toMatchObject({ status: "failed", actualUsd: 0 });
-    expect(budget(db()).weekly).toMatchObject({ unconfirmed: 0, heldUsd: 0, remainingUsd: 2 });
+    expect(run).toMatchObject({ status: "failed", actualUsd: null });
+    expect(budget(db()).weekly).toMatchObject({ unconfirmed: 1, heldUsd: 0.003, remainingUsd: 0 });
     expect(fetcher).toHaveBeenCalledTimes(7);
   } else {
     expect(run.actualUsd).toBeNull();
@@ -2213,4 +2244,325 @@ test.each([
   );
   expect(result).toMatchObject({ status: "unknown", actualUsd: null });
   expect(budget(db()).daily.heldUsd).toBe(0.002);
+});
+
+// Simulate the two host passes, with the same root id and an engine-owned
+// approval id. No input supplied to the public action can stand in for replay.
+function conversation() {
+  const appContext = ctx();
+  let rootExecutionId = "first-turn";
+  let initiator = "agent:main";
+  let parent = false;
+  let decision = "pending";
+  let saved: Record<string, unknown>;
+  const deps = { appContext, approvalsRepo: { findById: vi.fn(async () => ({ status: decision })) } };
+  const request = createAction({ name: "api-hub:call" } as never, deps);
+  const approve = approveCallAction({ name: "api-hub:approve_call", requiresApproval: true } as never, deps);
+  const status = createGetRun({ name: "api-hub:get_run" } as never, deps);
+  const sync = syncApprovalsAction({ name: "api-hub:sync_approvals" } as never, deps);
+  setCurrentActionContextResolver(
+    () =>
+      ({
+        rootExecutionId,
+        initiator,
+        actorKind: "guardian",
+        channelContext: { channel: "webchat", threadId: "original", threadType: "private" },
+        ...(parent ? { callerAppId: "api-hub", parentActionName: "api-hub:call" } : {}),
+      }) as never,
+  );
+  const nested = vi.fn(async (name: string, args: Record<string, unknown>) => {
+    expect(name).toBe("api-hub:approve_call");
+    parent = true;
+    try {
+      if (initiator.startsWith("approval:")) {
+        expect(args).toEqual(saved);
+        return await approve.execute(args);
+      }
+      saved = args;
+      return {
+        status: "pending_approval",
+        approval: { actionName: name, approvalId: "rome-1", description: "Review" },
+      };
+    } finally {
+      parent = false;
+    }
+  });
+  Object.assign(appContext, { runAction: nested });
+  return {
+    request,
+    status,
+    approve,
+    sync,
+    nested,
+    reader: deps.approvalsRepo.findById,
+    retry() {
+      rootExecutionId = "another-turn";
+      return request.execute(args);
+    },
+    reject() {
+      decision = "rejected";
+    },
+    preview() {
+      parent = true;
+      try {
+        return approve.preview!(saved);
+      } finally {
+        parent = false;
+      }
+    },
+    replay(id = "rome-1") {
+      rootExecutionId = "first-turn";
+      initiator = "approval:" + id;
+      return request.execute(args);
+    },
+  };
+}
+test("Rome alone approves the stored request, keeps native card fields minimal and dispatches once", async () => {
+  setup();
+  const c = conversation();
+  reply(contract);
+  expect(await c.request.execute(args)).toMatchObject({
+    status: "pending_approval",
+    approval: { approvalId: "rome-1" },
+  });
+  const p = history(db()).pending[0]!;
+  expect(p).toMatchObject({ managedByRome: true, romeApprovalId: "rome-1", call: { input } });
+  expect(c.nested).toHaveBeenCalledWith("api-hub:approve_call", { runId: p.runId });
+  const preview = await c.preview();
+  expect(preview).toEqual({
+    kind: "generic",
+    title: p.operation + " · Monid",
+    summary: "Max $0.004\nAutomatic public reads are disabled",
+  });
+  expect(JSON.stringify(preview)).not.toContain(input.url);
+  expect(await c.approve.execute({ runId: p.runId })).toMatchObject({ status: "error" });
+  expect(await c.approve.execute({ runId: p.runId, approve: true })).toMatchObject({ status: "error" });
+  for (const approve of [true, false])
+    expect((await api("resolve", { runId: p.runId, approve })).status).toBe(409);
+  expect(await c.retry()).toMatchObject({
+    status: "ok",
+    data: { status: "approval", approvalReason: p.warning },
+  });
+  expect(await c.status.execute({ runId: p.runId })).toMatchObject({ data: { approvalReason: p.warning } });
+  expect(c.nested).toHaveBeenCalledTimes(1);
+  expect(await c.replay("different")).toMatchObject({ status: "error" });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+  reply(contract);
+  reply(done);
+  expect(await c.replay()).toMatchObject({
+    status: "ok",
+    data: { status: "ok", data: done.output, actualUsd: 0.003 },
+  });
+  expect(await c.replay()).toMatchObject({ status: "ok", data: { status: "ok" } });
+  expect(history(db()).pendingCount).toBe(0);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.003, heldUsd: 0 });
+});
+test.each([
+  "dashboard",
+  "lookup",
+  "retry",
+])("Rome rejection synchronizes on %s without charging", async (via) => {
+  setup();
+  const c = conversation();
+  reply(contract);
+  await c.request.execute(args);
+  const { runId } = history(db()).pending[0]!;
+  c.reject();
+  if (via === "dashboard") await c.sync.execute({});
+  else if (via === "lookup") await c.status.execute({ runId });
+  else await c.retry();
+  expect(c.reader).toHaveBeenCalledWith("rome-1");
+  expect(history(db()).recent[0]!.status).toBe("rejected");
+  expect(db().select().from(runs).get()?.approval).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0 });
+});
+test.each([
+  "quote",
+  "policy",
+  "key",
+  "expiry",
+  "lost",
+])("Rome approval replay rechecks %s and cannot turn into a new submission", async (change) => {
+  setup();
+  const c = conversation();
+  reply(contract);
+  await c.request.execute(args);
+  if (change === "policy") configure({ paused: true });
+  if (change === "key") setAccount(db(), "monid", "replacement-test-key", true);
+  if (change === "expiry")
+    db()
+      .update(runs)
+      .set({ created: Date.now() - 16 * 60000 })
+      .run();
+  if (change === "lost") {
+    db().delete(runs).run();
+    configure();
+  }
+  reply(change === "quote" ? { ...contract, price: price(0.008) } : contract);
+  const result = await c.replay();
+  if (change === "expiry") expect(result).toMatchObject({ data: { status: "expired" } });
+  else expect(result.status).toBe("error");
+  expect(fetcher.mock.calls.every(([url]) => url.endsWith("/v1/inspect"))).toBe(true);
+  expect(history(db()).pendingCount).toBe(0);
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0 });
+});
+test("a preview, a blocked submission and an auto-approved call do not generate Rome cards", async () => {
+  setup();
+  const c = conversation();
+  reply(contract);
+  await c.request.execute({ ...args, dryRun: true });
+  configure({ paused: true });
+  reply(contract);
+  expect((await c.request.execute(args)).status).toBe("error");
+  configure({ paused: false });
+  reply(contract);
+  reply(done);
+  expect(await c.request.execute(args)).toMatchObject({ status: "ok", data: { status: "ok" } });
+  expect(c.nested).not.toHaveBeenCalled();
+});
+test("an unreachable Rome approval gate fails closed and cannot be resolved locally", async () => {
+  setup();
+  const c = conversation();
+  reply(contract);
+  c.nested.mockRejectedValueOnce(new Error("Unavailable"));
+  expect((await c.request.execute(args)).status).toBe("error");
+  expect(history(db()).recent[0]?.status).toBe("failed");
+  expect(history(db()).pendingCount).toBe(0);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
+
+test("compatibility prices stay discovery-only and cannot authorize a capped Monid read", async () => {
+  setup();
+  configure({ dailyUsd: 1 });
+  const scalar = { ...contract, price: { type: "PER_CALL", amount: 0.004, currency: "USD" } };
+  expect(monid(scalar).priceUsd).toBe(0.004);
+  expect(monid(scalar, true)).toMatchObject({ supported: false, platformBillingConfirmed: false });
+  reply(scalar);
+  await expect(call(db(), { ...args, maxCostUsd: 0.005 }, "agent")).rejects.toThrow();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(history(db()).recent).toHaveLength(0);
+});
+test.each([
+  [422, "invalid_identity"],
+  [502, "suppression_answer_unreadable"],
+  [503, "suppression_answer_timeout"],
+  [429, "suppression_refusal_limit"],
+] as const)("confirmed initial treg refusal %i %s clears the estimate", async (status, error) => {
+  const r = await approvedTreg(Response.json({ error }, { status, headers: { "X-Treg-Error": "1" } }));
+  expect(r).toMatchObject({ status: "failed", actualUsd: 0 });
+  configure({ weeklyUsd: 2 });
+  expect(budget(db()).weekly.remainingUsd).toBe(2);
+});
+test.each([
+  { "X-Treg-Cost-Micro": "2" },
+  { "X-Treg-Idempotent-Replay": "true" },
+  { "X-Treg-Served-By": "upstream" },
+])("preserve uncertain suppression charges when a response shows activity (%j)", async (headers) => {
+  const r = await approvedTreg(
+    Response.json(
+      { error: "suppression_answer_timeout" },
+      { status: 503, headers: { "X-Treg-Error": "1", ...headers } },
+    ),
+  );
+  expect(r.actualUsd).toBeNull();
+  expect(budget(db()).daily.heldUsd).toBe(0.002);
+});
+test.each([
+  400, 410, 422, 429, 503,
+])("catalog resumes after a rejected cursor but preserves it across a transient HTTP %i", async (status) => {
+  db().insert(sync).values({ gateway: "monid", cursor: "obsolete" }).run();
+  reply({ items: [contract], cursor: "replacement" });
+  fetcher.mockResolvedValueOnce(Response.json({ error: "invalid_cursor" }, { status }));
+  fetcher.mockImplementation(async () => Response.json({ items: [] }));
+  await synchronize(db(), "monid", true);
+  expect(fetcher.mock.calls[1]![0]).toContain("cursor=obsolete");
+  const state = db().select().from(sync).get()!;
+  if (status === 429 || status >= 500) {
+    expect(state.cursor).toBe("obsolete");
+    expect(state.error).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } else {
+    expect(fetcher.mock.calls[2]![0]).toContain("cursor=replacement");
+    expect(fetcher.mock.calls[3]![0]).toContain("q=douyin");
+    expect(state).toMatchObject({ cursor: null, error: null });
+  }
+});
+test.each([
+  undefined,
+  "#/components/schemas/ChangedInput",
+  "https://example.org/schema",
+])("fal rechecks the POST operation's schema reference before dispatch (%s)", async (ref) => {
+  setup("fal");
+  falInspection();
+  await call(db(), falCall, "agent");
+  const openapi = {
+    ...model.openapi,
+    paths: ref
+      ? {
+          "/fal-ai/flux/schnell": {
+            post: { requestBody: { content: { "application/json": { schema: { $ref: ref } } } } },
+          },
+        }
+      : {},
+  };
+  reply({ models: [{ ...model, openapi }] });
+  reply({ prices: [] });
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow();
+  expect(fetcher.mock.calls.some(([url]) => url.includes("queue.fal.run"))).toBe(false);
+});
+test("a completed fal input error can be billed and only a guardian can record the verified total once", async () => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "fal-job" });
+  await call(db(), falCall, "agent");
+  const { runId } = history(db()).pending[0]!;
+  const total = { runId, actualUsd: 0.0023 };
+  expect((await api("settle", total)).status).toBe(409);
+  await resolveApproval(db(), runId, true);
+  expect((await api("settle", total)).status).toBe(409);
+  reply({
+    request_id: "fal-job",
+    status: "COMPLETED",
+    error: "Invalid input",
+    error_type: "validation_error",
+    metrics: { inference_time: 0.5 },
+  });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd: null, canSettle: true });
+  configure({ weeklyUsd: 2 });
+  expect(budget(db()).weekly.remainingUsd).toBe(0);
+  expect((await api("settle", total, "loopback")).status).toBe(403);
+  for (const actualUsd of [null, -1, 0.0000001, "0", 1000001]) {
+    expect((await api("settle", { runId, actualUsd })).status).toBe(400);
+  }
+  expect(await (await api("settle", total)).json()).toMatchObject({
+    status: "failed",
+    actualUsd: 0.0023,
+    canSettle: false,
+    confirmedAt: expect.any(Number),
+  });
+  expect((await api("settle", { runId, actualUsd: 0 })).status).toBe(409);
+  expect(budget(db()).weekly).toMatchObject({
+    unconfirmed: 0,
+    remainingUsd: 1.9977,
+    spentUsd: 0.0023,
+    heldUsd: 0,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(6);
+});
+test("manual settlement cannot replace a provider charge and an unconfirmed Monid overage pauses spending", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply(done);
+  const paid = await call(db(), args, "agent");
+  expect((await api("settle", { runId: paid.runId, actualUsd: 0 })).status).toBe(409);
+  reply(contract);
+  const uncertain = await call(db(), { ...args, requestId: "uncertain" }, "agent");
+  expect((await api("settle", { runId: uncertain.runId, actualUsd: 0.006 })).status).toBe(200);
+  expect(budget(db()).policy.paused).toBe(true);
+  expect(budget(db()).weekly.spentUsd).toBe(0.009);
 });

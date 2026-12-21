@@ -6,25 +6,9 @@ import { ChevronDown, Clock3, Info } from "lucide-react";
 import type { budget } from "../lib/budget";
 import type { history } from "../lib/runs";
 import type { Translate } from "./helpers";
-import { decisionText, money } from "./shared";
+import { money, price, reason } from "../lib/approval-text";
 
 type Pending = ReturnType<typeof history>["pending"][number];
-
-function reason(r: Pending, t: Translate) {
-  if (r.warning !== "Confirm uncertain final cost") return decisionText(r.warning, t);
-  if (r.gateway === "treg" && r.unit === "routed")
-    return t("费用不固定，未查到结果也可能收费。", "Cost may vary. Empty results may be billed.");
-  if (r.gateway === "fal") return t("按实际用量计费，最终费用不确定。", "The final price depends on usage.");
-  return t("上游可能另行收费，最终费用不确定。", "The upstream provider may bill you separately.");
-}
-
-function price(r: Pending, t: Translate) {
-  if (r.estimateUsd === null) return t("价格待确认", "Price unknown");
-  const amount = money(r.estimateUsd);
-  if (r.bounded) return t("最高 ", "Max ") + amount;
-  const unit = r.gateway === "fal" ? (/^mega/i.test(r.unit) ? "MP" : t("张", "image")) : t("次", "call");
-  return t("参考 ", "Est. ") + amount + " / " + unit;
-}
 
 export function ApprovalCard({
   request: r,
@@ -62,16 +46,6 @@ export function ApprovalCard({
         <Badge variant="muted">{r.gateway === "monid" ? "Monid" : r.gateway}</Badge>
         <span className="ml-auto text-sm font-medium tabular-nums">{price(r, t)}</span>
       </div>
-      <dl className="grid max-h-36 gap-1 overflow-auto rounded-md bg-muted px-3 py-2 text-xs">
-        {Object.entries(r.call.input).map(([name, value]) => (
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1" key={name}>
-            <dt className="break-all font-mono text-muted-foreground">{name}</dt>
-            <dd className="min-w-0 flex-1 basis-32 whitespace-pre-wrap break-all font-mono">
-              <bdi>{String(value)}</bdi>
-            </dd>
-          </div>
-        ))}
-      </dl>
       <div className="flex items-start gap-2 text-sm">
         <Info className="mt-0.5 shrink-0 text-muted-foreground" size={15} aria-hidden="true" />
         <div>
@@ -88,6 +62,17 @@ export function ApprovalCard({
           id={detailsId}
           className="grid min-w-0 gap-2 border-t pt-3 text-xs text-muted-foreground [overflow-wrap:anywhere]"
         >
+          <dl className="grid max-h-36 gap-1 overflow-auto rounded-md bg-muted px-3 py-2 text-xs">
+            {Object.entries(r.call.input).map(([name, value]) => (
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1" key={name}>
+                <dt className="break-all font-mono text-muted-foreground">{name}</dt>
+                <dd className="min-w-0 flex-1 basis-32 whitespace-pre-wrap break-all font-mono">
+                  <bdi>{String(value)}</bdi>
+                </dd>
+              </div>
+            ))}
+          </dl>
+
           <p className="font-mono text-foreground">{r.routeId}</p>
           <p>
             {t("提供方", "Provider")} ·{" "}
@@ -121,7 +106,7 @@ export function ApprovalCard({
           aria-controls={expanded ? detailsId : undefined}
           onClick={() => setExpanded(!expanded)}
         >
-          {t("路由详情", "Route details")}
+          {t("参数与路由", "Parameters & route")}
           <ChevronDown size={14} className={expanded ? "rotate-180" : ""} aria-hidden="true" />
         </button>
         <time
@@ -134,10 +119,19 @@ export function ApprovalCard({
           {expiry.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
         </time>
         <div className="ml-auto flex gap-2">
-          <Button size="sm" variant="outline" disabled={disabled} onClick={() => resolve(false)}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled || (r.managedByRome && !r.romeApprovalId)}
+            onClick={() => resolve(false)}
+          >
             {t("拒绝", "Reject")}
           </Button>
-          <Button size="sm" disabled={disabled} onClick={() => resolve(true)}>
+          <Button
+            size="sm"
+            disabled={disabled || (r.managedByRome && !r.romeApprovalId)}
+            onClick={() => resolve(true)}
+          >
             {t("批准一次", "Approve once")}
           </Button>
         </div>
