@@ -495,16 +495,34 @@ function History({
             {r.gateway} · {r.provider} · {r.biller} ·{" "}
             <time className="whitespace-nowrap">{new Date(r.created).toLocaleString()}</time>
           </p>
-          {r.canRetire ? (
-            <>
-              <p className="text-sm text-muted-foreground">
-                {t("原密钥已更换或移除，无法查询任务 ", "The original key is unavailable for job ")}
-                <code className="break-all">{r.remoteId}</code>
-              </p>
+          {r.canRetire && (
+            <p className="text-sm text-muted-foreground">
+              {r.retireReason === "key_changed"
+                ? t("原密钥已更换或移除，无法查询任务 ", "The original key is unavailable for job ")
+                : t("已等待至少 24 小时，任务 ", "Pending for at least 24 hours · Job ")}
+              <code className="break-all">{r.remoteId}</code>
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {r.retireReason !== "key_changed" && (
               <Button
                 size="sm"
                 variant="outline"
-                className="justify-self-start"
+                disabled={task.busy}
+                onClick={() =>
+                  task.run(async () => {
+                    setDetail(await api("get_run", { runId: r.runId }));
+                    await reload();
+                  })
+                }
+              >
+                {r.status === "pending" ? t("更新进度", "Check status") : t("查看详情", "View details")}
+              </Button>
+            )}
+            {r.canRetire && (
+              <Button
+                size="sm"
+                variant="outline"
                 disabled={task.busy}
                 onClick={() => {
                   if (
@@ -525,23 +543,8 @@ function History({
               >
                 {t("停止本地查单", "Stop tracking")}
               </Button>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              className="justify-self-start"
-              disabled={task.busy}
-              onClick={() =>
-                task.run(async () => {
-                  setDetail(await api("get_run", { runId: r.runId }));
-                  await reload();
-                })
-              }
-            >
-              {r.status === "pending" ? t("更新进度", "Check status") : t("查看详情", "View details")}
-            </Button>
-          )}
+            )}
+          </div>
           {r.confirmedAt && (
             <p className="text-xs text-muted-foreground">
               {t("本人核对", "Verified by guardian")} · {new Date(r.confirmedAt).toLocaleString()}

@@ -74,14 +74,12 @@ function info(r: Run) {
     actualUsd: r.actual === null ? null : r.actual / 1e6,
   };
 }
-function canRetire(r: Run, revision: string | undefined) {
-  return (
-    r.status === "pending" &&
-    r.submitted !== null &&
-    r.actual === null &&
-    !!r.remoteId &&
-    r.revision !== revision
-  );
+// Age only enables a guardian decision. Never infer a result or release funds on a timer.
+const trackingGracePeriod = 24 * 60 * 60 * 1000;
+function retirementReason(r: Run, revision: string | undefined, now: number) {
+  if (r.status !== "pending" || r.submitted === null || r.actual !== null || !r.remoteId) return null;
+  if (r.revision !== revision) return "key_changed";
+  return now - r.submitted >= trackingGracePeriod ? "stale" : null;
 }
 export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
   const now = Date.now();
@@ -116,9 +114,10 @@ export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
       .map((a) => [a.gateway, a.revision]),
   );
   return {
-    recent: recent
-      .slice(0, size)
-      .map((r) => ({ ...info(r), canRetire: canRetire(r, revisions.get(r.gateway)) })),
+    recent: recent.slice(0, size).map((r) => {
+      const retireReason = retirementReason(r, revisions.get(r.gateway), now);
+      return { ...info(r), canRetire: retireReason !== null, retireReason };
+    }),
     more: recent.length > size,
     pendingCount,
     pendingOffset,
@@ -242,6 +241,7 @@ export async function call(
         e.method,
         e.priceUsd,
         e.unit,
+        ...(e.priceBasis ? [e.priceBasis] : []),
         // Property and choice order are not part of the approved contract.
         e.fields
           .map((f) => ({ ...f, enum: canonicalEnum(f.enum) }))
@@ -334,15 +334,15 @@ function execute(e: Endpoint, key: string, input: Call["input"], runId: string, 
   if (e.gateway === "treg") return runTreg(e, key, input, runId, remote);
   return runFal(e, key, input, remote);
 }
-// A rotated key can never poll the original request. Stop local tracking only.
+// Stop local tracking only after rechecking eligibility inside the transaction.
 // The budget still counts the reservation until the guardian verifies the bill.
 export function retire(db: DrizzleDb, runId: string) {
   return db.transaction(
     (tx) => {
       const row = find(tx, runId);
-      if (!canRetire(row, account(tx, row.gateway)?.revision))
+      if (!retirementReason(row, account(tx, row.gateway)?.revision, Date.now()))
         throw new RequestError(
-          "Only pending jobs whose original key was replaced or removed can be retired.",
+          "A pending job can be retired after 24 hours or if its original key was replaced or removed.",
           409,
         );
       const retired = tx

@@ -65,7 +65,7 @@ const routed = {
   method: "POST",
   kind: "routed",
   path: "/douyin.video.detail",
-  cost: { currency: "USD", usd: 0.002, varies: true },
+  cost: { type: "per_success", unit: "call", per: 1, currency: "USD", usd: 0.002, varies: true },
   input: {
     bodyType: "json",
     body: { video_id: { type: "string", required: false }, url: { type: "string", required: false } },
@@ -2637,7 +2637,7 @@ test.each([
   "remove",
   "replace",
   "restore",
-])("guardian can retire a pending job only after key rotation (%s)", async (change) => {
+])("guardian can retire a recent pending job only after key rotation (%s)", async (change) => {
   setup("fal");
   falInspection();
   falInspection();
@@ -2657,6 +2657,7 @@ test.each([
   if (change === "restore") setAccount(db(), "fal", key, true);
   expect(history(db()).recent[0]).toMatchObject({
     canRetire: true,
+    retireReason: "key_changed",
     canSettle: false,
     status: "pending",
     remoteId: "fal-job",
@@ -2743,7 +2744,11 @@ test("Monid pricing notes are allowed but a new selector blocks approval replay"
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
-test("fal result expiry keeps the accepted ID and hold until the guardian records the charge", async () => {
+test.each([
+  [404, "unknown"],
+  [422, "failed"],
+  [499, "failed"],
+] as const)("fal result %i preserves the accepted ID and hold until guardian settlement", async (status, outcome) => {
   setup("fal");
   falInspection();
   falInspection();
@@ -2752,11 +2757,11 @@ test("fal result expiry keeps the accepted ID and hold until the guardian record
   await resolveApproval(db(), runId, true);
   configure({ weeklyUsd: 2 });
   reply({ request_id: "job", status: "COMPLETED" });
-  fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
-  const expired = await getRun(db(), runId);
-  expect(expired).toMatchObject({ remoteId: "job", status: "unknown", actualUsd: null, canSettle: true });
+  fetcher.mockResolvedValueOnce(new Response(null, { status }));
+  const terminal = await getRun(db(), runId);
+  expect(terminal).toMatchObject({ remoteId: "job", status: outcome, actualUsd: null, canSettle: true });
   expect(budget(db()).weekly).toMatchObject({ remainingUsd: 0, unconfirmed: 1, heldUsd: 0.003 });
-  expect(await getRun(db(), runId)).toEqual(expired);
+  expect(await getRun(db(), runId)).toEqual(terminal);
   expect((await api("settle", { runId, actualUsd: 0.0023 })).status).toBe(200);
   expect(budget(db()).weekly).toMatchObject({ remainingUsd: 1.9977, spentUsd: 0.0023, heldUsd: 0 });
   expect(fetcher).toHaveBeenCalledTimes(7);
@@ -2768,8 +2773,10 @@ test("fal status and result lookups remain retryable on unconfirmed or transient
   reply({ request_id: "job" });
   const { runId } = await call(db(), falCall, "agent");
   await resolveApproval(db(), runId, true);
-  fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
-  await expect(getRun(db(), runId)).rejects.toThrow(/404/);
+  for (const status of [404, 422, 499]) {
+    fetcher.mockResolvedValueOnce(new Response(null, { status }));
+    await expect(getRun(db(), runId)).rejects.toThrow(String(status));
+  }
   reply({ request_id: "other", status: "COMPLETED" });
   await expect(getRun(db(), runId)).rejects.toThrow(/identity/);
   reply({ request_id: "job", status: "COMPLETED" });
@@ -2830,4 +2837,121 @@ test("treg converted quotes cannot widen reviewed direct or routed contracts", a
   reply({ endpoint: live });
   await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  "retire",
+  "retry",
+])("a stuck job can be retired or polled again 24 hours after submission (%s)", async (choice) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.UTC(2026, 11, 21, 12);
+  vi.setSystemTime(start);
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "stuck-job" });
+  const { runId } = await call(db(), falCall, "agent");
+  const submitted = start + 60000;
+  vi.setSystemTime(submitted);
+  await resolveApproval(db(), runId, true);
+  configure({ weeklyUsd: 2, timeZone: "UTC" });
+  const cutoff = submitted + 24 * 60 * 60 * 1000;
+  vi.setSystemTime(cutoff - 1);
+  reply({ status: "NOT_FOUND" });
+  await expect(getRun(db(), runId)).rejects.toThrow(/identity/);
+  expect(history(db()).recent[0]).toMatchObject({ status: "pending", canRetire: false, canSettle: false });
+  expect((await api("retire", { runId })).status).toBe(409);
+  vi.setSystemTime(cutoff);
+  expect(history(db()).recent[0]).toMatchObject({
+    status: "pending",
+    canRetire: true,
+    retireReason: "stale",
+    canSettle: false,
+  });
+  expect(budget(db()).weekly).toMatchObject({ heldUsd: 0.003, unconfirmed: 1, remainingUsd: 0 });
+  if (choice === "retry") {
+    reply({ request_id: "stuck-job", status: "COMPLETED" });
+    reply({ images: ["result"] });
+    expect(await getRun(db(), runId)).toMatchObject({ status: "ok", data: { images: ["result"] } });
+    expect((await api("retire", { runId })).status).toBe(409);
+    return;
+  }
+  const total = { runId, actualUsd: 0.0023 };
+  expect((await api("retire", { runId }, "loopback")).status).toBe(403);
+  expect((await api("settle", total)).status).toBe(409);
+  expect(await (await api("retire", { runId })).json()).toMatchObject({
+    status: "unknown",
+    remoteId: "stuck-job",
+    canSettle: true,
+    actualUsd: null,
+  });
+  expect((await api("retire", { runId })).status).toBe(409);
+  expect(budget(db()).weekly).toMatchObject({ heldUsd: 0.003, unconfirmed: 1, remainingUsd: 0 });
+  expect((await api("settle", total)).status).toBe(200);
+  expect(budget(db()).weekly).toMatchObject({ heldUsd: 0, unconfirmed: 0, remainingUsd: 1.9977 });
+  expect(fetcher).toHaveBeenCalledTimes(6);
+});
+
+test.each([
+  { type: "per_result", unit: "row" },
+  { type: "per_call" },
+  { unit: "target" },
+  { per: 10 },
+  { per: undefined },
+  { varies: false },
+  { value: 0.009 },
+])("treg rechecks the approved pricing basis at the same USD rate (%j)", async (change) => {
+  setup("treg");
+  const endpoint = tregVideoSearch({});
+  const route = treg(endpoint);
+  upsert(db(), [route]);
+  reply({ endpoint });
+  const { runId } = await call(
+    db(),
+    { ...args, routeId: route.routeId, input: { q: "cats", limit: 10 } },
+    "agent",
+  );
+  reply({ endpoint: { ...endpoint, cost: { ...endpoint.cost, ...change } } });
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable|quote changed/);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(budget(db()).weekly.heldUsd).toBe(0);
+});
+test("treg routed discovery distinguishes call rates from per-row pricing", () => {
+  expect(treg(routed)).toMatchObject({
+    unit: "call",
+    supported: true,
+    priceBasis: { type: "per_success", unit: "call", per: 1 },
+  });
+  const price = { ...routed.cost, type: "per_result", unit: "row" };
+  expect(treg({ ...routed, cost: price })).toMatchObject({ priceUsd: 0.002, unit: "row", supported: false });
+});
+test("Monid per-result USD rates survive local search without authorizing execution", async () => {
+  const listing = {
+    ...contract,
+    endpoint: "/douyin/comments",
+    price: { type: "PER_RESULT", amount: price(0.000556).amount },
+  };
+  const entry = monid(listing);
+  upsert(db(), [entry]);
+  const page = await search(
+    db(),
+    searchSchema.parse({ query: "douyin comments", filters: { gateway: "monid" } }),
+    decisions(db()),
+  );
+  expect(page.results[0]).toMatchObject({
+    priceUsd: 0.000556,
+    unit: "result",
+    fixed: false,
+    availability: "catalog_only",
+    supported: false,
+  });
+  expect(monid({ ...listing, price: { ...listing.price, flatFee: price(1).amount } }).priceUsd).toBeNull();
+  expect(
+    monid({ ...listing, price: { ...listing.price, amount: { value: 1, currency: "EUR" } } }).priceUsd,
+  ).toBeNull();
+  setup();
+  configure();
+  reply({ ...contract, price: listing.price });
+  await expect(call(db(), args, "agent")).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

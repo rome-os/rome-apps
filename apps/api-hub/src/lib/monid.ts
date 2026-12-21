@@ -205,10 +205,10 @@ function gatewayCharges(row: Record<string, unknown>) {
   if (billing.actualCost !== undefined) charges.push(usd(billing.actualCost));
   return charges;
 }
-// Only a plain per-call amount is a ceiling. Selectors, defaults and any new
-// pricing rules must be reviewed before they can authorize spending.
-const perCallPrice = z.strictObject({
-  type: z.literal("PER_CALL"),
+// Display simple per-result rates, but only per-call amounts can cap spending.
+// Mixed or unknown pricing rules have no comparable single rate.
+const simplePrice = z.strictObject({
+  type: z.enum(["PER_CALL", "PER_RESULT"]),
   amount: z.strictObject({
     currency: z.literal("USD"),
     value: dollars,
@@ -237,8 +237,9 @@ export function monid(value: unknown, live = false): Endpoint {
   // Some public listings use a scalar. Authenticated inspection must supply the full amount.
   const quote =
     !live && typeof p.amount === "number" ? { ...p, amount: { currency: p.currency, value: p.amount } } : p;
-  const priceUsd = perCallPrice.safeParse(quote).data?.amount.value ?? null;
-  const fixed = priceUsd !== null;
+  const rate = simplePrice.safeParse(quote).data;
+  const priceUsd = rate?.amount.value ?? null;
+  const fixed = rate?.type === "PER_CALL";
   const method = text(r.method) || policy?.method;
   const input = record(r.input),
     slot = method === "GET" ? "queryParams" : "body",
@@ -327,7 +328,7 @@ export function monid(value: unknown, live = false): Endpoint {
         : uncertainBiller,
     method,
     priceUsd,
-    unit: fixed ? "call" : text(p.type) || "unknown",
+    unit: fixed ? "call" : rate?.type === "PER_RESULT" ? "result" : text(p.type) || "unknown",
     fixed,
     fields,
     supported,

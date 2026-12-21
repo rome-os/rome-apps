@@ -86,6 +86,15 @@ const tregParam = liveField.extend({
     .optional(),
 });
 
+// The reviewed request ceiling covers one call. Per-row or block prices
+// require a different calculation and stay available for discovery only.
+const callRate = z.object({
+  type: z.enum(["per_call", "per_success"]),
+  unit: z.literal("call"),
+  per: z.literal(1),
+  varies: z.boolean().optional(),
+});
+
 export function treg(value: unknown): Endpoint {
   const r = record(value),
     nativeId = text(r.id),
@@ -99,7 +108,10 @@ export function treg(value: unknown): Endpoint {
   // qualify for the reviewed execution contracts.
   const cost = record(r.cost),
     priceUsd = money(cost.usd),
-    nativeUsd = cost.currency === "USD" && priceUsd !== null;
+    nativeUsd =
+      cost.currency === "USD" && priceUsd !== null && (cost.value === undefined || cost.value === priceUsd);
+  // Direct per_call listings may omit the implicit single-call unit.
+  const priceBasis = callRate.safeParse(tool ? { unit: "call", per: 1, ...cost } : cost).data;
   const routed = !!route && r.kind === "routed" && r.method === "POST" && r.path === "/" + local;
   const fixed =
     nativeUsd &&
@@ -107,8 +119,8 @@ export function treg(value: unknown): Endpoint {
     r.kind === "data" &&
     r.method === "GET" &&
     r.path === "/api/v1/" + tool[0] &&
-    cost.type === "per_call" &&
-    !cost.varies;
+    priceBasis?.type === "per_call" &&
+    !priceBasis.varies;
   const input = record(r.input),
     props = record(r.method === "GET" ? input.queryParams : input.body);
   const identities = route?.[0] ?? tool?.[1] ?? [],
@@ -143,7 +155,7 @@ export function treg(value: unknown): Endpoint {
   const identity = identities.filter((k) => fields.some((f) => f.name === k));
   if (identity.length === 1) fields.find((f) => f.name === identity[0])!.required = true;
   const supported = !!(
-    (fixed || (routed && input.bodyType === "json")) &&
+    (fixed || (routed && priceBasis && input.bodyType === "json")) &&
     !incompatible &&
     !r.async &&
     !r.status &&
@@ -174,7 +186,8 @@ export function treg(value: unknown): Endpoint {
     provider: r.kind === "routed" ? "dynamic" : provider,
     biller: "treg / upstream key",
     priceUsd,
-    unit: routed ? "routed" : text(cost.unit) || text(cost.type) || "unknown",
+    priceBasis,
+    unit: priceBasis?.unit ?? (text(cost.unit) || text(cost.type) || "unknown"),
     method: text(r.method),
     fixed,
     supported,

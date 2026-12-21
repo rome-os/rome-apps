@@ -31,6 +31,7 @@ export type Endpoint = {
   identity?: string[];
   supported: boolean;
   priceUsd: number | null;
+  priceBasis?: { type: "per_call" | "per_success"; unit: "call"; per: 1; varies?: boolean };
   unit: string;
   fixed: boolean;
   // Only a live, authenticated Monid inspection may set this flag.

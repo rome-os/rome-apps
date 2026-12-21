@@ -25,7 +25,7 @@ export function money(value: number | null) {
 }
 export function reason(r: Pending, t: Translate) {
   if (r.warning !== "Confirm uncertain final cost") return decisionText(r.warning, t);
-  if (r.gateway === "treg" && r.unit === "routed")
+  if (r.gateway === "treg" && r.provider === "dynamic")
     return t("费用不固定，未查到结果也可能收费。", "Cost may vary. Empty results may be billed.");
   if (r.gateway === "fal") return t("按实际用量计费，最终费用不确定。", "The final price depends on usage.");
   return t("上游可能另行收费，最终费用不确定。", "The upstream provider may bill you separately.");
