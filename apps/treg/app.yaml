@@ -1,7 +1,7 @@
 formatVersion: 2
 id: treg
 name: treg
-version: 0.1.0
+version: 0.1.1
 description: >-
   Search public data tools and cap each routed treg request. Inspect contracts, preview supported public reads, check the balance
   and review charges. Only available to the guardian in a private context.

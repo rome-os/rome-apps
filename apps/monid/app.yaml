@@ -1,7 +1,7 @@
 formatVersion: 2
 id: monid
 name: Monid
-version: 0.1.0
+version: 0.1.1
 description: >-
   Find public data APIs, check prices and track Monid runs. Inspect contracts, preview supported public reads, check the balance
   and review charges. Only available to the guardian in a private context.

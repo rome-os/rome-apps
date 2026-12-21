@@ -82,6 +82,19 @@ App icons incorporate vector glyphs from the open-source icon sets listed below.
 - **License:** upstream GNU General Public License v3.0, preserved at apps/tikhub/src/assets/TIKHUB-ARTWORK-LICENSE.txt; provenance at src/assets/NOTICE.txt.
 - This brand asset is not relicensed under the app source's MIT License. The integration does not claim endorsement or grant trademark rights.
 
+### Monid Astrid
+
+- **Used by:** `apps/monid/src/assets/icon.svg` (unmodified).
+- **Source:** [Monid's official icon](https://monid.ai/favicon.svg).
+- **Usage:** [Monid's brand guidelines](https://monid.ai/brand/) allow integrations to use the supplied mark for app icons. See `apps/monid/src/assets/NOTICE.txt`.
+
+### treg brand mark
+
+- **Used by:** `apps/treg/src/assets/icon.svg` (unmodified).
+- **Source:** [treg's official icon](https://treg.to/favicon.svg), identical to [the upstream SVG](https://github.com/superdesigndev/treg/blob/f102e45e71d1fd27c19218798372d1a475b6e526/src/treg/web/favicon.svg).
+- **Copyright:** Copyright (c) 2026 Superdesign Dev Pty Ltd (superdesign.dev).
+- **License:** tools-registry License (Apache 2.0 with additional terms). See `apps/treg/src/assets/TREG-ARTWORK-LICENSE.txt` and `apps/treg/src/assets/NOTICE.txt`.
+
 ## License Texts
 
 ### MIT License
