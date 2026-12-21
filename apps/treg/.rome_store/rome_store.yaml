@@ -1,0 +1,14 @@
+title: treg
+description: Search public data tools and cap each routed treg request.
+long_description: |
+  Explore the public catalog before connecting a team. Compare routed tools with direct providers, set a spending ceiling and see which provider answered.
+  Review recent requests and reported charges from the dashboard or ask your private Rome agent.
+categories:
+  - Developer Tools
+  - Productivity
+keywords:
+  - treg
+  - search
+  - social data
+  - API
+noindex: false

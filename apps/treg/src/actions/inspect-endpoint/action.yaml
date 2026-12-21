@@ -1,0 +1,9 @@
+name: treg_inspect_endpoint
+type: custom
+description: >-
+  Read a treg catalog entry, pricing, input fields and local execution eligibility. New or unsupported tools are discovery-only.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: medium
+sideEffects: read-only

@@ -1,0 +1,9 @@
+name: treg_search_endpoints
+type: custom
+description: >-
+  Search treg for data tools and prices by natural language. The catalog is public. Inspect a result before calling it.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: medium
+sideEffects: read-only
