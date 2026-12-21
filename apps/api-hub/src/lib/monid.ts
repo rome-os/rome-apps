@@ -175,18 +175,34 @@ const inspectBilling = z.object({
   fallbackEstimate: z.never().optional(),
 });
 
+// Cost, Price.amount, vendor charges and wallet balances are already in dollars.
+// Only the deprecated RunBilling.reportedCost accepts scaled integer units.
 function usd(val: unknown) {
   const a = record(val);
-  if (a.currency !== "USD" || typeof a.value !== "number") return null;
-  return money(
-    a.unit === "MICRO_DOLLAR"
-      ? a.value / 1e6
-      : a.unit === "CENT"
-        ? a.value / 100
-        : a.unit == null || a.unit === "DOLLAR"
-          ? a.value
-          : null,
-  );
+  if (a.currency !== "USD" || (a.unit !== undefined && a.unit !== "DOLLAR")) return null;
+  return money(a.value);
+}
+function reportedUsd(val: unknown) {
+  const a = record(val);
+  if (a.currency !== "USD" || typeof a.value !== "number" || !Number.isSafeInteger(a.value)) return null;
+  switch (a.unit) {
+    case "MICRO_DOLLAR":
+      return money(a.value / 1e6);
+    case "CENT":
+      return money(a.value / 100);
+    case "DOLLAR":
+      return money(a.value);
+    default:
+      return null;
+  }
+}
+function gatewayCharges(row: Record<string, unknown>) {
+  const billing = record(row.billing);
+  const charges = [];
+  if (row.cost !== undefined) charges.push(usd(row.cost));
+  if (billing.reportedCost !== undefined) charges.push(reportedUsd(billing.reportedCost));
+  if (billing.actualCost !== undefined) charges.push(usd(billing.actualCost));
+  return charges;
 }
 const liveObject = z.strictObject({
   ...annotations,
@@ -333,11 +349,7 @@ function settlement(
   provider402 = false,
 ): Pick<Outcome, "actual" | "biller"> {
   const { provider } = entry;
-  const billing = record(row.billing);
-  // Current and legacy fields describe one gateway charge, possibly in different units.
-  const charges = [row.cost, billing.reportedCost, billing.actualCost]
-    .filter((v) => v !== undefined)
-    .map(usd);
+  const charges = gatewayCharges(row);
   const gatewayCost = charges[0] ?? null;
   const calls = Array.isArray(row.vendorCalls) ? row.vendorCalls.map(record) : [];
   const last = calls.at(-1)?.credentialSource;
@@ -449,8 +461,7 @@ export async function runMonid(
   const status = text(row.status);
   // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.
   if (row.status === "BLOCKED" || (row.status === "TIMED_OUT" && (res.status === 408 || res.ok))) {
-    const billing = record(row.billing);
-    if ([row.cost, billing.reportedCost, billing.actualCost].some((v) => v != null && usd(v) !== 0)) {
+    if (gatewayCharges(row).some((v) => v !== 0)) {
       throw new RequestError("Unverified Monid no-charge receipt.", 502);
     }
     if (row.status === "BLOCKED") {

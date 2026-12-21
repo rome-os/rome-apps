@@ -1,6 +1,10 @@
 import type { approvalView } from "./runs.js";
 type Pending = ReturnType<typeof approvalView>;
 type Translate = (zh: string, en: string) => string;
+// Display only. Both surfaces authorize with the full host approval ID.
+export function requestRef(runId: string) {
+  return "#" + runId.slice(0, 8);
+}
 export function decisionText(reason: string, t: Translate) {
   const messages: Record<string, string> = {
     "Confirmation requested": "本次调用明确要求人工确认",

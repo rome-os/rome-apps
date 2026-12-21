@@ -1,11 +1,11 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray } from "drizzle-orm";
-import { runs, settings, type Run } from "../db/schema.js";
+import { accounts, runs, settings, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, policy } from "./budget.js";
 import { current, inspect } from "./catalog.js";
-import { dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
+import { canonicalEnum, dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
 import { monidPlatformBiller, runMonid } from "./monid.js";
@@ -74,6 +74,15 @@ function info(r: Run) {
     actualUsd: r.actual === null ? null : r.actual / 1e6,
   };
 }
+function canRetire(r: Run, revision: string | undefined) {
+  return (
+    r.status === "pending" &&
+    r.submitted !== null &&
+    r.actual === null &&
+    !!r.remoteId &&
+    r.revision !== revision
+  );
+}
 export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
   const now = Date.now();
   clean(db, now);
@@ -99,8 +108,17 @@ export function history(db: DrizzleDb, offset = 0, requestedPendingOffset = 0) {
     .limit(size)
     .offset(pendingOffset)
     .all();
+  const revisions = new Map(
+    db
+      .select({ gateway: accounts.gateway, revision: accounts.revision })
+      .from(accounts)
+      .all()
+      .map((a) => [a.gateway, a.revision]),
+  );
   return {
-    recent: recent.slice(0, size).map(info),
+    recent: recent
+      .slice(0, size)
+      .map((r) => ({ ...info(r), canRetire: canRetire(r, revisions.get(r.gateway)) })),
     more: recent.length > size,
     pendingCount,
     pendingOffset,
@@ -224,8 +242,10 @@ export async function call(
         e.method,
         e.priceUsd,
         e.unit,
-        // Property enumeration order is not part of the approved contract.
-        [...e.fields].sort((a, b) => a.name.localeCompare(b.name)),
+        // Property and choice order are not part of the approved contract.
+        e.fields
+          .map((f) => ({ ...f, enum: canonicalEnum(f.enum) }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
         e.identity,
         e.fixed,
         e.platformBillingConfirmed,
@@ -313,6 +333,29 @@ function execute(e: Endpoint, key: string, input: Call["input"], runId: string, 
   if (e.gateway === "monid") return runMonid(e, key, input, runId, remote);
   if (e.gateway === "treg") return runTreg(e, key, input, runId, remote);
   return runFal(e, key, input, remote);
+}
+// A rotated key can never poll the original request. Stop local tracking only.
+// The budget still counts the reservation until the guardian verifies the bill.
+export function retire(db: DrizzleDb, runId: string) {
+  return db.transaction(
+    (tx) => {
+      const row = find(tx, runId);
+      if (!canRetire(row, account(tx, row.gateway)?.revision))
+        throw new RequestError(
+          "Only pending jobs whose original key was replaced or removed can be retired.",
+          409,
+        );
+      const retired = tx
+        .update(runs)
+        .set({ status: "unknown" })
+        .where(and(eq(runs.id, runId), eq(runs.status, "pending"), isNull(runs.actual)))
+        .returning()
+        .get();
+      if (!retired) throw new RequestError("Request already updated.", 409);
+      return info(retired);
+    },
+    { behavior: "immediate" },
+  );
 }
 // Only the signed-in guardian can record a verified total. Preserve the
 // original outcome and estimate, and never replace a gateway receipt.

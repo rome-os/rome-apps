@@ -16,6 +16,11 @@ export function message(error: unknown) {
     : "Unexpected error. Check call history before retrying.";
 }
 
+// Compare the set of choices without changing the display order or conflating 1 with "1".
+export function canonicalEnum(values: Field["enum"]) {
+  return values?.map((value) => JSON.stringify(value)).sort();
+}
+
 export function publicInput(raw: string) {
   if (
     /bearer\s+|(?:^|[?&;\s])(?:cookie|password|authorization|(?:api[_-]?key)|(?:access[_-]?)?token|session(?:id)?|signature|secret)\s*[:=]|monid_(live|test)_|treg_[a-z0-9]{12,}/i.test(

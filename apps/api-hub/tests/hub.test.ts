@@ -1155,6 +1155,7 @@ test.each([
   [200, { ...blocked, provider: undefined }],
   [200, { ...blocked, endpoint: "/different" }],
   [200, { ...blocked, cost: price(0.001).amount }],
+  [200, { ...blocked, cost: { ...price(0).amount, unit: "CENT" } }],
   [200, { ...blocked, vendorCalls: [{ credentialSource: "platform" }] }],
   [200, { ...blocked, credentialSource: "workspace", cost: price(0).amount }],
   [200, { ...blocked, vendorReportedCost: price(0.001).amount }],
@@ -1775,7 +1776,9 @@ const provider402 = { ...done, billing: undefined, output: undefined, providerRe
 test.each([
   [{}, 0],
   [{ cost: price(0.002).amount }, 0.002],
-  [{ billing: { reportedCost: price(0.001).amount } }, 0.001],
+  [{ billing: { reportedCost: { currency: "USD", unit: "MICRO_DOLLAR", value: 1000 } } }, 0.001],
+  [{ billing: { reportedCost: { currency: "USD", unit: "CENT", value: 1 } } }, 0.01],
+  [{ billing: { reportedCost: { currency: "USD", unit: "DOLLAR", value: 1 } } }, 1],
   [{ credentialSource: "workspace" }, null],
   [{ fallbackSkippedReason: "max_cost" }, null],
   [{ cost: { currency: "EUR", value: 1 } }, null],
@@ -2170,6 +2173,30 @@ test.each([
   }
 });
 
+test.each([
+  false,
+  true,
+])("approval compares enum values independently of order (changed %s)", async (changed) => {
+  setup("treg");
+  const endpoint = tregVideoSearch({ enum: [5, 10] });
+  const route = treg(endpoint);
+  upsert(db(), [route]);
+  reply({ endpoint });
+  const { runId } = await call(
+    db(),
+    { ...args, routeId: route.routeId, input: { q: "cats", limit: 5 } },
+    "agent",
+  );
+  reply({ endpoint: tregVideoSearch({ enum: [changed ? 20 : 10, 5] }) });
+  if (changed) {
+    await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/quote changed/);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } else {
+    reply({ videos: [] }, { "X-Treg-Cost-Micro": "1300" });
+    expect(await resolveApproval(db(), runId, true)).toMatchObject({ status: "ok", actualUsd: 0.0013 });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  }
+});
 test("Unicode code points determine input and enum lengths before automatic submission", async () => {
   setup();
   configure();
@@ -2195,6 +2222,11 @@ test("the action input cap also counts code points", () => {
 });
 
 test.each([
+  [{ ...price(0.004).amount, unit: "CENT" }, undefined],
+  [{ ...price(4000).amount, unit: "MICRO_DOLLAR" }, undefined],
+  [undefined, { actualCost: { ...price(0.004).amount, unit: "CENT" } }],
+  [undefined, { reportedCost: { currency: "USD", unit: "CENT", value: 0.4 } }],
+  [undefined, { reportedCost: price(0.001).amount }],
   [price(0).amount, { reportedCost: { currency: "USD", unit: "MICRO_DOLLAR", value: 4000 } }],
   [price(0.004).amount, { reportedCost: price(0).amount }],
   [undefined, { reportedCost: price(0.001).amount, actualCost: price(0.003).amount }],
@@ -2208,6 +2240,20 @@ test.each([
   const run = await call(db(), args, "agent");
   expect(run).toMatchObject({ status: "ok", actualUsd: null });
   expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0.004, remainingUsd: 0 });
+});
+test("legacy units cannot reduce a live dollar quote or settle a workspace bill", async () => {
+  setup();
+  configure();
+  const amount = { ...price(0.004).amount, unit: "CENT" };
+  const invalid = { ...contract, price: { type: "PER_CALL", amount } };
+  reply(invalid);
+  await expect(call(db(), args, "agent")).rejects.toThrow();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(history(db()).recent).toHaveLength(0);
+  reply(contract);
+  reply({ ...done, billing: undefined, credentialSource: "workspace", vendorReportedCost: amount });
+  expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: null });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
 });
 test("matching Monid amounts in different units settle once on poll", async () => {
   setup();
@@ -2317,6 +2363,25 @@ function conversation() {
     },
   };
 }
+test("identical-looking fal calls have distinct references without exposing prompts in Rome", async () => {
+  setup("fal");
+  const previews = [];
+  for (const requestId of ["fal-one", "fal-two"]) {
+    const c = conversation();
+    falInspection();
+    const prompt = "confidential " + requestId;
+    await c.request.execute({ ...falCall, requestId, input: { prompt } });
+    const pending = history(db()).pending.find((p) => p.call.requestId === requestId)!;
+    const preview = await c.preview();
+    expect(preview).toMatchObject({
+      summary: expect.stringContaining("Approvals #" + pending.runId.slice(0, 8)),
+    });
+    expect(JSON.stringify(preview)).not.toContain(prompt);
+    expect(pending.call.input.prompt).toBe(prompt);
+    previews.push(preview);
+  }
+  expect(previews[0]).not.toEqual(previews[1]);
+});
 test("Rome alone approves the stored request, keeps native card fields minimal and dispatches once", async () => {
   setup();
   const c = conversation();
@@ -2332,7 +2397,8 @@ test("Rome alone approves the stored request, keeps native card fields minimal a
   expect(preview).toEqual({
     kind: "generic",
     title: p.operation + " · Monid",
-    summary: "Max $0.004\nAutomatic public reads are disabled",
+    summary:
+      "Max $0.004\nAutomatic public reads are disabled\nInputs → API Hub / Approvals #" + p.runId.slice(0, 8),
   });
   expect(JSON.stringify(preview)).not.toContain(input.url);
   expect(await c.approve.execute({ runId: p.runId })).toMatchObject({ status: "error" });
@@ -2565,4 +2631,75 @@ test("manual settlement cannot replace a provider charge and an unconfirmed Moni
   expect((await api("settle", { runId: uncertain.runId, actualUsd: 0.006 })).status).toBe(200);
   expect(budget(db()).policy.paused).toBe(true);
   expect(budget(db()).weekly.spentUsd).toBe(0.009);
+});
+
+test.each([
+  "remove",
+  "replace",
+  "restore",
+])("guardian can retire a pending job only after key rotation (%s)", async (change) => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "fal-job" });
+  const { runId } = await call(db(), falCall, "agent");
+  const retire = () => api("retire", { runId });
+  expect((await retire()).status).toBe(409);
+  await resolveApproval(db(), runId, true);
+  configure({ weeklyUsd: 2 });
+  const before = budget(db()).weekly;
+  expect(before).toMatchObject({ unconfirmed: 1, remainingUsd: 0 });
+  expect((await retire()).status).toBe(409);
+  setAccount(db(), "fal", undefined, false);
+  expect(history(db()).recent[0]?.canRetire).toBe(false);
+  expect((await retire()).status).toBe(409);
+  setAccount(db(), "fal", change === "replace" ? "new-test-key" : null, change === "replace");
+  if (change === "restore") setAccount(db(), "fal", key, true);
+  expect(history(db()).recent[0]).toMatchObject({
+    canRetire: true,
+    canSettle: false,
+    status: "pending",
+    remoteId: "fal-job",
+  });
+  await expect(getRun(db(), runId)).rejects.toThrow(/Original connection/);
+  expect((await api("retire", { runId }, "loopback")).status).toBe(403);
+  const total = { runId, actualUsd: 0.0023 };
+  expect((await api("settle", total)).status).toBe(409);
+  expect(await (await retire()).json()).toMatchObject({
+    status: "unknown",
+    canSettle: true,
+    actualUsd: null,
+    remoteId: "fal-job",
+  });
+  expect(budget(db()).weekly).toEqual(before);
+  expect((await retire()).status).toBe(409);
+  expect((await api("settle", total)).status).toBe(200);
+  expect((await api("settle", total)).status).toBe(409);
+  expect(budget(db()).weekly).toMatchObject({
+    spentUsd: 0.0023,
+    heldUsd: 0,
+    remainingUsd: 1.9977,
+    unconfirmed: 0,
+  });
+  expect(await call(db(), falCall, "agent")).toMatchObject({ runId, status: "unknown", actualUsd: 0.0023 });
+  expect(fetcher).toHaveBeenCalledTimes(5);
+});
+
+test("a late poll cannot overwrite the verified charge on a retired job", async () => {
+  setup("fal");
+  falInspection();
+  falInspection();
+  reply({ request_id: "fal-job" });
+  const { runId } = await call(db(), falCall, "agent");
+  await resolveApproval(db(), runId, true);
+  const delayed = Promise.withResolvers<Response>();
+  fetcher.mockImplementationOnce(() => delayed.promise);
+  const poll = getRun(db(), runId);
+  expect(fetcher).toHaveBeenCalledTimes(6);
+  setAccount(db(), "fal", null, false);
+  expect((await api("retire", { runId })).status).toBe(200);
+  expect((await api("settle", { runId, actualUsd: 0.0023 })).status).toBe(200);
+  delayed.resolve(Response.json({ request_id: "fal-job", status: "COMPLETED", error: "late failure" }));
+  expect(await poll).toMatchObject({ status: "unknown", actualUsd: 0.0023, canSettle: false });
+  expect(budget(db()).weekly.spentUsd).toBe(0.0023);
 });

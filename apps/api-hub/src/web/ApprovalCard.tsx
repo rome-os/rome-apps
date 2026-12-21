@@ -6,7 +6,7 @@ import { ChevronDown, Clock3, Info } from "lucide-react";
 import type { budget } from "../lib/budget";
 import type { history } from "../lib/runs";
 import type { Translate } from "./helpers";
-import { money, price, reason } from "../lib/approval-text";
+import { money, price, reason, requestRef } from "../lib/approval-text";
 
 type Pending = ReturnType<typeof history>["pending"][number];
 
@@ -107,6 +107,7 @@ export function ApprovalCard({
           onClick={() => setExpanded(!expanded)}
         >
           {t("参数与路由", "Parameters & route")}
+          {r.managedByRome && <span className="font-mono text-muted-foreground">{requestRef(r.runId)}</span>}
           <ChevronDown size={14} className={expanded ? "rotate-180" : ""} aria-hidden="true" />
         </button>
         <time

@@ -4,7 +4,16 @@ import { setAccount, testKey } from "../lib/accounts.js";
 import { budget, decisions, policySchema } from "../lib/budget.js";
 import { search, searchSchema, connections, inspect, synchronize } from "../lib/catalog.js";
 import { RequestError, id, message, dollars } from "../lib/common.js";
-import { call, callSchema, routeSchema, getRun, history, resolveApproval, settle } from "../lib/runs.js";
+import {
+  call,
+  callSchema,
+  routeSchema,
+  getRun,
+  history,
+  resolveApproval,
+  retire,
+  settle,
+} from "../lib/runs.js";
 import { waitingForRome } from "../lib/approvals.js";
 import { gateways } from "../lib/types.js";
 
@@ -75,6 +84,8 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
               .run();
             break;
           }
+          case "retire":
+            return Response.json(retire(db, z.strictObject({ runId: id }).parse(args).runId));
           case "settle": {
             const v = z.strictObject({ runId: id, actualUsd: dollars }).parse(args);
             return Response.json(settle(db, v.runId, v.actualUsd));

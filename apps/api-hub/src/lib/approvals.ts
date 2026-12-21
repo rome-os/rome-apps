@@ -9,7 +9,7 @@ import {
 } from "@rome-os/app-runtime";
 import { and, eq } from "drizzle-orm";
 import { runs, type Run } from "../db/schema.js";
-import { price, reason } from "./approval-text.js";
+import { price, reason, requestRef } from "./approval-text.js";
 import { RequestError } from "./common.js";
 import {
   approvalTtl,
@@ -58,7 +58,9 @@ export function approvalPreview(db: DrizzleDb, runId: string): PreviewPayload {
     return {
       kind: "generic",
       title: r.operation + " · " + (r.gateway === "monid" ? "Monid" : r.gateway),
-      summary: price(r, en) + "\n" + reason(r, en),
+      // Rome renders generic previews as plain text. Point to the matching
+      // expandable inputs without copying prompts or URLs into the summary.
+      summary: [price(r, en), reason(r, en), "Inputs → API Hub / Approvals " + requestRef(runId)].join("\n"),
     };
   } catch {
     return {
@@ -93,15 +95,17 @@ export function waitingForRome(db: DrizzleDb) {
 }
 
 // Rome replays an approval but does not invoke the action on rejection.
-// Hosts exposing the read port can retire rejected rows immediately on read.
+// approvalsRepo is a deprecated host port. Replace it when the public
+// app SDK exposes a per-approval status lookup. Never use it to authorize.
 // Absence of that port can never authorize a call. The local expiry still applies.
 type Reader = { findById(id: string): Promise<{ status: string; executionState?: string | null } | null> };
 export async function reconcile(db: DrizzleDb, deps: AppActionRuntimeDeps, row: Run) {
-  const reader = deps.approvalsRepo as Reader | undefined;
-  if (row.status !== "approval" || row.source !== "agent" || !reader?.findById) return;
+  if (row.status !== "approval" || row.source !== "agent") return;
   if (Date.now() - row.created >= approvalTtl) return;
   const id = unpack(row).rome?.id;
   if (!id) return;
+  const reader = deps.approvalsRepo as Reader | undefined;
+  if (!reader?.findById) return;
   const record = await reader.findById(id).catch(() => null);
   if (record?.status === "rejected" || record?.executionState === "failed") {
     if (find(db, row.id).status === "approval")

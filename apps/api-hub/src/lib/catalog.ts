@@ -2,7 +2,7 @@ import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { endpoints, sync } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { RequestError, message, publicInput } from "./common.js";
+import { RequestError, message, publicInput, canonicalEnum } from "./common.js";
 import { fal, falPage, inspectFal } from "./fal.js";
 import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix } from "./monid.js";
 import { treg, tregPage, inspectTreg } from "./treg.js";
@@ -277,7 +277,7 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
           f.minLength ?? 1,
           f.maxLength ?? 2048,
           f.pattern,
-          f.enum?.map((value) => JSON.stringify(value)).sort(),
+          canonicalEnum(f.enum),
         ]),
     ]);
     const indices = slots.get(contract) ?? [];

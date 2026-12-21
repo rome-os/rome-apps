@@ -491,23 +491,57 @@ function History({
             <Badge variant="muted">{r.status}</Badge>
             <span className="ml-auto tabular-nums">{money(r.actualUsd)}</span>
           </div>
-          <p className="break-all text-muted-foreground">
-            {r.gateway} · {r.provider} · {r.biller} · {new Date(r.created).toLocaleString()}
+          <p className="wrap-anywhere text-muted-foreground">
+            {r.gateway} · {r.provider} · {r.biller} ·{" "}
+            <time className="whitespace-nowrap">{new Date(r.created).toLocaleString()}</time>
           </p>
-          <Button
-            size="sm"
-            variant="outline"
-            className="justify-self-start"
-            disabled={task.busy}
-            onClick={() =>
-              task.run(async () => {
-                setDetail(await api("get_run", { runId: r.runId }));
-                await reload();
-              })
-            }
-          >
-            {r.status === "pending" ? t("更新进度", "Check status") : t("查看详情", "View details")}
-          </Button>
+          {r.canRetire ? (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {t("原密钥已更换或移除，无法查询任务 ", "The original key is unavailable for job ")}
+                <code className="break-all">{r.remoteId}</code>
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                className="justify-self-start"
+                disabled={task.busy}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      t(
+                        "停止本地查单？远端任务不会取消，预算仍会预占。请等平台出账后再记录最终费用。",
+                        "Stop tracking this job locally? This keeps the budget hold and leaves the remote job untouched. Check the final bill before recording the charge.",
+                      ),
+                    )
+                  )
+                    return;
+                  void task.run(async () => {
+                    await api("retire", { runId: r.runId });
+                    setDetail(null);
+                    await reload();
+                  });
+                }}
+              >
+                {t("停止本地查单", "Stop tracking")}
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              className="justify-self-start"
+              disabled={task.busy}
+              onClick={() =>
+                task.run(async () => {
+                  setDetail(await api("get_run", { runId: r.runId }));
+                  await reload();
+                })
+              }
+            >
+              {r.status === "pending" ? t("更新进度", "Check status") : t("查看详情", "View details")}
+            </Button>
+          )}
           {r.confirmedAt && (
             <p className="text-xs text-muted-foreground">
               {t("本人核对", "Verified by guardian")} · {new Date(r.confirmedAt).toLocaleString()}
