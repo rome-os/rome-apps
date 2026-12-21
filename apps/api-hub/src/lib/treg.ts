@@ -205,16 +205,20 @@ export async function runTreg(
     +cost > 0
       ? +cost
       : null;
+  if (!res.ok && (pending || !remoteId || header("Error") === "1" || (!failed && charge === null))) {
+    return { status: "unknown", remoteId, actual: null };
+  }
   return {
-    status: failed
-      ? "failed"
-      : pending
-        ? remoteId
-          ? "pending"
-          : "unknown"
-        : data === null
-          ? "unknown"
-          : "ok",
+    status:
+      failed || !res.ok
+        ? "failed"
+        : pending
+          ? remoteId
+            ? "pending"
+            : "unknown"
+          : data === null
+            ? "unknown"
+            : "ok",
     actual: charge,
     biller: fallback ? "treg (fallback)" : charge !== null ? "treg" : undefined,
     remoteId,

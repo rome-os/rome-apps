@@ -254,6 +254,7 @@ function Detail({ item: e, reload }: { item: Candidate; reload: () => Promise<vo
         requestId,
         input,
         dryRun: false,
+        approvalOnly: !preview?.decision.auto,
         ...(preview?.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
       });
       setResult(answer);

@@ -78,12 +78,16 @@ export async function request(
     });
     // A synchronous Monid run mirrors the provider status. Its adapter verifies the
     // returned run envelope before accepting a non-success response as a receipt.
-    const monidRun = host === "monid" && path === "/v1/run" && body !== undefined;
+    const pathname = path.split("?", 1)[0]!;
+    const monidRun = host === "monid" && pathname === "/v1/run" && body !== undefined;
+    const tregCall = host === "treg" && pathname.startsWith("/call/");
     if (!res.ok && !monidRun) {
       await res.body?.cancel();
+      if (tregCall) return { res, data: null, row: record(null) };
       throw new UpstreamError(host, res.status);
     }
-    const data = await readJson(res, key);
+    // treg bills some misses via response headers, even with a non-JSON provider body.
+    const data = tregCall ? await readJson(res, key).catch(() => null) : await readJson(res, key);
     return { res, data, row: record(data) };
   } catch (e) {
     if (e instanceof RequestError) throw e;

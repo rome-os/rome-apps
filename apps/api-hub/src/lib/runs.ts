@@ -20,6 +20,10 @@ export const callSchema = routeSchema.extend({
   ),
   requestId: id.optional(),
   dryRun: z.boolean().default(true),
+  approvalOnly: z
+    .boolean()
+    .optional()
+    .describe("Require approval even if the current price qualifies for automatic execution."),
   maxCostUsd: dollars.optional(),
 });
 type Call = z.infer<typeof callSchema>;
@@ -117,6 +121,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
     routeId,
     Object.entries(input).sort(([a], [b]) => a.localeCompare(b)),
     maxCostUsd,
+    ...(args.approvalOnly ? ["approvalOnly"] : []),
   ]);
   if (!dryRun) {
     if (!requestId) throw new RequestError("A unique requestId is required to submit.");
@@ -192,7 +197,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
         return { row, send: true };
       }
       const runId = randomUUID(),
-        send = decision.auto;
+        send = decision.auto && !args.approvalOnly;
       const row = tx
         .insert(runs)
         .values({
@@ -218,7 +223,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
                 JSON.stringify({
                   call: args,
                   quote,
-                  warning: decision.reason,
+                  warning: decision.auto ? "Confirmation requested" : decision.reason,
                   unit: e.unit,
                   limitations: e.limitations,
                   bounded: decision.bounded,

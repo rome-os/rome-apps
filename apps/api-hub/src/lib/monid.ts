@@ -144,6 +144,19 @@ allow(
 export const monidPlatformBiller = "Monid";
 const uncertainBiller = "Monid / workspace key";
 
+// https://monid.ai/openapi.json — InspectResponse and EndpointByok. Only authenticated
+// inspections omit byok to indicate Monid's key. Reject partial responses or run receipts.
+const inspectBilling = z.object({
+  description: z.string(),
+  tags: z.array(z.string()),
+  categories: z.array(z.string()),
+  byok: z.object({ enabled: z.literal(true), fallback: z.boolean() }).optional(),
+  credentialSource: z.never().optional(),
+  vendorCalls: z.never().optional(),
+  vendorReportedCost: z.never().optional(),
+  fallbackReason: z.never().optional(),
+});
+
 function usd(val: unknown) {
   const a = record(val);
   if (a.currency !== "USD" || typeof a.value !== "number") return null;
@@ -251,17 +264,18 @@ export function monid(value: unknown, live = false): Endpoint {
         fields.some((f) => f.name === policy.fields[0]?.name) &&
         required.every((k) => fields.some((f) => f.name === k)) &&
         Object.keys(input).every((k) => k === slot || (k === "bodyType" && input.bodyType === "json"))));
-  // Public offers have no account context. Inspect does not guarantee a billing source.
-  // A platform price or a wallet balance alone says nothing about workspace credentials.
-  const platformBillingConfirmed =
-    live &&
-    r.credentialSource === "platform" &&
-    r.byok == null &&
-    r.vendorCalls == null &&
-    r.vendorReportedCost == null &&
-    r.fallbackReason == null;
+  const inspection = live ? inspectBilling.safeParse(r).data : undefined;
+  const platformBillingConfirmed = !!inspection && !inspection.byok;
+  const workspace = inspection?.byok;
   const limitations: string[] = [];
-  if (!platformBillingConfirmed && supported) {
+  if (workspace && supported) {
+    limitations.push(
+      "This workspace uses its own vendor key. The Monid price does not cap the vendor charge.",
+      workspace.fallback
+        ? "Monid may bill a fallback if the vendor rejects the workspace key."
+        : "Paid fallback to Monid is disabled.",
+    );
+  } else if (!platformBillingConfirmed && supported) {
     limitations.push(
       "The listed rate covers Monid only. A workspace key may bill the upstream account separately.",
     );
@@ -291,7 +305,7 @@ export function monid(value: unknown, live = false): Endpoint {
     platformBillingConfirmed,
     biller: platformBillingConfirmed
       ? monidPlatformBiller
-      : live && r.credentialSource === "workspace"
+      : workspace
         ? provider + " (workspace key)"
         : uncertainBiller,
     method,
@@ -355,11 +369,13 @@ export async function runMonid(
   remote?: string,
 ): Promise<Outcome> {
   const path = e.nativeId.slice(e.provider.length + 1);
+  // Keep the receipt and first output slice inside the HTTP and agent response limits.
+  const output = query({ output: "slice", outputMaxBytes: "24576" });
   const { row, res } = remote
-    ? await request("monid", "/v1/runs/" + id.parse(remote), key)
+    ? await request("monid", "/v1/runs/" + id.parse(remote) + output, key)
     : await request(
         "monid",
-        "/v1/run",
+        "/v1/run" + output,
         key,
         {
           provider: e.provider,
@@ -370,6 +386,17 @@ export async function runMonid(
         },
         { "Idempotency-Key": runId },
       );
+  // A gateway price refusal happens before Monid creates a run. A provider 400 still has a run ID.
+  if (
+    !remote &&
+    res.status === 400 &&
+    row.errorCode === "MAX_COST_EXCEEDED" &&
+    row.code === 400 &&
+    typeof row.message === "string" &&
+    Object.keys(row).every((k) => ["code", "message", "errorCode", "hints"].includes(k))
+  ) {
+    return { status: "failed", actual: 0 };
+  }
   const remoteId = id.parse(row.runId);
   if (
     (remote && remote !== remoteId) ||
@@ -379,6 +406,18 @@ export async function runMonid(
     throw new RequestError("Run identity changed.");
   const code = record(row.providerResponse).httpStatus;
   const status = text(row.status);
+  // Monid charges nothing for a terminal timeout. A workspace vendor can still bill separately.
+  if (row.status === "TIMED_OUT" && (res.status === 408 || res.ok)) {
+    const billing = record(row.billing);
+    if (
+      row.provider !== e.provider ||
+      row.endpoint !== path ||
+      [row.cost, billing.reportedCost, billing.actualCost].some((v) => v != null && usd(v) !== 0)
+    ) {
+      throw new RequestError("Unverified Monid timeout receipt.", 502);
+    }
+    return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e) };
+  }
   // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.
   if (
     !res.ok &&

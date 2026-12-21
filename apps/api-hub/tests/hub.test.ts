@@ -31,9 +31,10 @@ const ctx = () =>
 const fetcher = vi.fn();
 const key = "mock-provider-test-only";
 const price = (value: number) => ({ type: "PER_CALL", amount: { value, currency: "USD" } });
-// A positive platform indication is an explicit test fixture. Public listings never authorize spending.
+// Authenticated InspectResponse omits byok for Monid's own key. credentialSource is a run field.
 const contract = {
-  credentialSource: "platform",
+  tags: ["no-markup"],
+  categories: ["douyin", "everyinfra"],
   provider: "everyinfra",
   endpoint: "/douyin/video",
   description: "Single public video",
@@ -44,6 +45,7 @@ const contract = {
     body: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
   },
 };
+const workspace = { ...contract, byok: { enabled: true, fallback: false } };
 const item = monid(contract);
 const input = { url: "https://www.douyin.com/video/7448118827402972455" };
 const args = { routeId: item.routeId, requestId: "test-1", input, dryRun: false };
@@ -252,7 +254,7 @@ test.each([
   ]);
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   expect(budget(db()).daily.heldUsd).toBe(0.004);
-  expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/run"))).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(1);
   reply(done);
   const runId = history(db()).recent[0]!.runId;
   expect(await getRun(db(), runId)).toMatchObject({
@@ -672,14 +674,41 @@ test.each([
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+test("only an authenticated platform inspection permits auto-approval under all three limits", async () => {
+  setup();
+  configure({ dailyUsd: 0.004, weeklyUsd: 0.004 });
+  expect(decisions(db())(item).availability).toBe("blocked");
+  const capped = { ...args, maxCostUsd: 0.004 };
+  reply(contract);
+  expect(await call(db(), { ...capped, dryRun: true }, "agent")).toMatchObject({
+    decision: { auto: true, bounded: true, allowed: true },
+    entry: { biller: "Monid" },
+  });
+  reply(contract);
+  reply({ ...done, cost: price(0.004).amount, billing: undefined });
+  expect(await call(db(), capped, "agent")).toMatchObject({ status: "ok", actualUsd: 0.004 });
+  const submissions = fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run");
+  expect(submissions).toHaveLength(1);
+  expect(JSON.parse(submissions[0]![1].body)).toMatchObject({ maxCost: 0.004 });
+  expect(budget(db()).daily.remainingUsd).toBe(0);
+  expect(budget(db()).weekly.remainingUsd).toBe(0);
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "over-budget" }, "agent")).rejects.toThrow(
+    /remaining budget/,
+  );
+});
+
 test.each([
-  undefined,
-  "workspace",
-  "unrecognized",
-])("Monid billing source %s cannot authorize automatic or capped calls", async (credentialSource) => {
+  { byok: { enabled: true, fallback: false } },
+  { byok: { enabled: true, fallback: true } },
+  { byok: null },
+  { byok: { enabled: false } },
+  { credentialSource: "workspace" },
+  { tags: undefined },
+])("Monid workspace or ambiguous inspection %j cannot authorize automatic or capped calls", async (inspection) => {
   setup();
   configure();
-  const unverified = { ...contract, credentialSource };
+  const unverified = { ...contract, ...inspection };
   expect(decisions(db())(item).decisionHint).toBe("approval");
   reply(unverified);
   expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({
@@ -702,7 +731,6 @@ test.each([
 test("unconfirmed workspace charges survive a zero Monid receipt and later budget changes", async () => {
   setup();
   configure();
-  const workspace = { ...contract, credentialSource: "workspace" };
   reply(workspace);
   await call(db(), args, "agent");
   const [{ runId }] = history(db()).pending;
@@ -758,6 +786,7 @@ test("an explicitly billed platform fallback retains the gateway charge", async 
 test.each([
   [404, 404],
   [402, 502],
+  [408, 408],
 ])("Monid provider HTTP %i retains the verified run and settles the charge", async (code, status) => {
   setup();
   configure();
@@ -795,11 +824,15 @@ test.each([
   expect(budget(db()).daily.heldUsd).toBe(0.004);
 });
 
-test("a source change invalidates approval even when the Monid price stays the same", async () => {
+test.each([
+  [contract, workspace],
+  [workspace, contract],
+  [workspace, { ...workspace, byok: { enabled: true, fallback: true } }],
+])("a source or fallback change invalidates a same-price approval (case %#)", async (before, after) => {
   setup();
-  reply({ ...contract, credentialSource: undefined });
+  reply(before);
   await call(db(), args, "agent");
-  reply({ ...contract, credentialSource: "workspace" });
+  reply(after);
   await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/quote changed/);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
@@ -836,7 +869,6 @@ test("a verified zero-charge provider failure releases the reservation", async (
 
 test("polling an upstream job with a zero gateway cost cannot turn it into a free run", async () => {
   setup();
-  const workspace = { ...contract, credentialSource: "workspace" };
   reply(workspace);
   await call(db(), args, "agent");
   const [{ runId }] = history(db()).pending;
@@ -948,4 +980,127 @@ test.each([429, 503])("treg HTTP %i preserves the stale route for a later sync",
     error: expect.stringContaining(String(status)),
   });
   expect(db().select().from(endpoints).get()).toMatchObject({ updated: old, entry: { supported: true } });
+});
+
+test("requesting approval stays pending when the fresh quote becomes automatic", async () => {
+  setup();
+  configure({ autoBelowUsd: 0.004 });
+  reply(contract);
+  const preview = await api("call", { ...args, dryRun: true });
+  expect(await preview.json()).toMatchObject({ decision: { allowed: true, auto: false } });
+  const cheaper = { ...contract, price: price(0.003) };
+  reply(cheaper);
+  const request = { ...args, approvalOnly: true, maxCostUsd: 0.004 };
+  const pending = await (await api("call", request)).json();
+  expect(pending).toMatchObject({ status: "approval", estimateUsd: 0.003 });
+  expect((await api("call", { ...request, approvalOnly: false })).status).toBe(409);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+  reply(cheaper);
+  reply(done);
+  const approved = await api("resolve", { runId: pending.runId, approve: true });
+  expect(await approved.json()).toMatchObject({ status: "ok", actualUsd: 0.003 });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});
+
+async function approvedTreg(response: Response) {
+  setup("treg");
+  reply({ endpoint: routed });
+  await call(db(), { ...args, routeId: treg(routed).routeId, input: { video_id: "1234" } }, "agent");
+  reply({ endpoint: routed });
+  fetcher.mockResolvedValueOnce(response);
+  return resolveApproval(db(), history(db()).pending[0]!.runId, true);
+}
+test.each([404, 200])("treg settles a billable HTTP %i miss even without a JSON body", async (status) => {
+  const run = await approvedTreg(
+    new Response("No match", {
+      status,
+      headers: {
+        "X-Treg-Result-State": "empty",
+        "X-Treg-Call-Id": "miss-123",
+        "X-Treg-Cost-Micro": "1300",
+      },
+    }),
+  );
+  expect(run).toMatchObject({ status: "failed", remoteId: "miss-123", actualUsd: 0.0013 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.0013, heldUsd: 0, unconfirmed: 0 });
+});
+test("a bare treg HTTP error cannot settle a reservation", async () => {
+  const run = await approvedTreg(Response.json({ message: "unavailable" }, { status: 502 }));
+  expect(run).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+});
+
+const timeoutReceipt = {
+  runId: "timeout-1",
+  provider: contract.provider,
+  endpoint: contract.endpoint,
+  status: "TIMED_OUT",
+};
+const priceRefusal = { errorCode: "MAX_COST_EXCEEDED", code: 400, message: "Estimate exceeds maxCost." };
+test.each([
+  [400, priceRefusal, null],
+  [408, timeoutReceipt, timeoutReceipt.runId],
+] as const)("verified Monid HTTP %i releases the hold without charging", async (status, receipt, remoteId) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json(receipt, { status }));
+  const failed = await call(db(), args, "agent");
+  expect(failed).toMatchObject({ status: "failed", actualUsd: 0, remoteId });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0, remainingUsd: 0.004 });
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "failed" });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+test.each([
+  [400, { ...priceRefusal, runId: "contradiction" }],
+  [400, { ...priceRefusal, cost: price(0.002).amount }],
+  [408, { ...timeoutReceipt, endpoint: "/other" }],
+  [408, { ...timeoutReceipt, cost: price(0.001).amount }],
+  [408, { ...timeoutReceipt, runId: undefined }],
+] as const)("contradictory Monid error receipt stays unconfirmed (case %#)", async (status, receipt) => {
+  setup();
+  configure();
+  reply(contract);
+  fetcher.mockResolvedValueOnce(Response.json(receipt, { status }));
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+});
+test.each([false, true])("large Monid output preserves the receipt (poll=%s)", async (poll) => {
+  setup();
+  configure();
+  reply(contract);
+  if (poll) reply({ ...done, status: "RUNNING", output: undefined, billing: undefined });
+  fetcher.mockImplementationOnce(async (url: string) => {
+    const { searchParams } = new URL(url);
+    const max = Number(searchParams.get("outputMaxBytes"));
+    const sizeBytes = 5 * 1024 * 1024;
+    const slice = searchParams.get("output") === "slice" && max > 0 && max <= 65536;
+    const output = slice
+      ? { truncated: true, sizeBytes, text: "x".repeat(max), offset: 0, nextOutputOffset: max }
+      : "x".repeat(sizeBytes);
+    return Response.json({ ...done, output });
+  });
+  const submitted = await call(db(), args, "agent");
+  const settled = poll ? await getRun(db(), history(db()).recent[0]!.runId) : submitted;
+  expect(settled).toMatchObject({
+    status: "ok",
+    actualUsd: 0.003,
+    remoteId: done.runId,
+    data: { truncated: true },
+  });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.003, heldUsd: 0 });
+});
+
+test("a verified timeout does not erase potential workspace charges", async () => {
+  setup();
+  reply(workspace);
+  await call(db(), args, "agent");
+  reply(workspace);
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...timeoutReceipt, credentialSource: "workspace" }, { status: 408 }),
+  );
+  const failed = await resolveApproval(db(), history(db()).pending[0]!.runId, true);
+  expect(failed).toMatchObject({ status: "failed", actualUsd: null, remoteId: timeoutReceipt.runId });
+  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004 });
 });
