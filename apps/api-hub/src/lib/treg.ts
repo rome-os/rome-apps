@@ -1,6 +1,17 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { id, modelInfo, money, makeRoute, operation, record, RequestError, text } from "./common.js";
+import {
+  fieldSchema,
+  intersectParam,
+  id,
+  modelInfo,
+  money,
+  makeRoute,
+  operation,
+  record,
+  RequestError,
+  text,
+} from "./common.js";
 import { request, query } from "./http.js";
 
 // Reviewed public read contracts from the standalone treg app. Catalog entries cannot widen them.
@@ -59,6 +70,11 @@ const direct = new Map<string, [string, string[], string[]?]>([
   ["youtube.video.comments", ["youtube/web_v2/get_video_comments", ["video_id"], ["continuation_token"]]],
 ]);
 
+const tregParam = fieldSchema.extend({
+  type: z.enum(["string", "integer"]),
+  required: z.boolean(),
+});
+
 export function treg(value: unknown): Endpoint {
   const r = record(value),
     nativeId = text(r.id),
@@ -82,29 +98,33 @@ export function treg(value: unknown): Endpoint {
     props = record(r.method === "GET" ? input.queryParams : input.body);
   const identities = route?.[0] ?? tool?.[1] ?? [],
     allowed = [...identities, ...(route?.[1] ?? tool?.[2] ?? [])];
+  let incompatible = false;
   const fields: Field[] = Object.entries(props).flatMap(([name, val]) => {
-    const p = record(val),
-      type = text(p.type);
-    if (
-      (allowed.length && !allowed.includes(name)) ||
-      !["string", "integer"].includes(type) ||
-      typeof p.required !== "boolean"
-    )
+    if (allowed.length && !allowed.includes(name)) return [];
+    const param = tregParam.safeParse(val);
+    if (!param.success) {
+      if (allowed.length) incompatible = true;
       return [];
-    return [
-      {
-        name,
-        type,
-        required: p.required,
-        description: text(p.note),
-        ...(type === "integer" ? { minimum: 1, maximum: 100 } : {}),
-      },
-    ];
+    }
+    const field = {
+      ...param.data,
+      name,
+      description: text(record(val).note) || text(param.data.description),
+    };
+    if (!allowed.length) return [field];
+    const reviewed =
+      name === "limit" || field.type === "integer"
+        ? { name, type: "integer", minimum: 1, maximum: 100 }
+        : { name, type: field.type, minLength: 1, maxLength: 2048 };
+    const effective = intersectParam(field, reviewed);
+    if (!effective) incompatible = true;
+    return effective ? [effective] : [];
   });
   const identity = identities.filter((k) => fields.some((f) => f.name === k));
   if (identity.length === 1) fields.find((f) => f.name === identity[0])!.required = true;
   const supported = !!(
     (fixed || (routed && input.bodyType === "json")) &&
+    !incompatible &&
     !r.async &&
     !r.status &&
     !r.superseded_by &&
@@ -161,6 +181,37 @@ export async function inspectTreg(e: Endpoint) {
   if (entry.routeId !== e.routeId) throw new RequestError("treg contract changed.");
   return { entry, schema: record(row.endpoint).input, pricing: record(row.endpoint).cost };
 }
+
+// Documented pre-dispatch refusals at https://treg.to/calling.md. A provider error
+// or an idempotency conflict can still involve a paid call.
+const refusedBeforeDispatch = new Map<number, string[]>([
+  [400, ["catalog_parameter_invalid"]],
+  [402, ["route_max_cost", "insufficient_balance"]],
+  [403, ["capability_pinned", "funds_required", "own_key_required"]],
+  [
+    429,
+    [
+      "member_spend_cap_reached",
+      "trial_allowance_reached",
+      "share_busy",
+      "org_concurrency_limit",
+      "org_rate_limit",
+      "team_backpressure",
+    ],
+  ],
+  [
+    503,
+    [
+      "upstream_busy",
+      "platform_cap_unavailable",
+      "member_spend_cap_unavailable",
+      "tag_budget_unavailable",
+      "trial_allowance_unavailable",
+      "provider_capacity_unavailable",
+    ],
+  ],
+]);
+
 export async function runTreg(
   e: Endpoint,
   key: string,
@@ -205,12 +256,12 @@ export async function runTreg(
     +cost > 0
       ? +cost
       : null;
-  // Only a gateway refusal before dispatch rules out a separate vendor charge.
+  const refusal = row.error ?? row.code ?? row.detail;
   if (
     !remote &&
-    res.status === 402 &&
     header("Error") === "1" &&
-    (row.error ?? row.code) === "route_max_cost" &&
+    typeof refusal === "string" &&
+    refusedBeforeDispatch.get(res.status)?.includes(refusal) &&
     !pending &&
     !failed &&
     !served &&

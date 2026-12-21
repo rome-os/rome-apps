@@ -275,6 +275,7 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
   const terms = [...tokens, ...(alternate ? [alternate] : [])];
   const needle = terms.map((t) => '"' + t + '"*').join(" OR ");
   const filter = Object.entries(f ?? {}).map(([k, v]) => {
+    if (v === undefined) return sql.raw("");
     const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
     // A public Monid listing cannot identify the connected account's billing source.
     if (k === "biller" && account(db, "monid")?.encrypted) {
@@ -407,23 +408,29 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   }
   // Keep the catalog order. For an explicit biller filter, resolve Monid identities
   // in small batches only until the requested page and one more match are known.
+  const batchSize = 5;
   const next = args.offset + args.limit;
   const biller = args.filters?.biller?.toLowerCase();
   let matches = ranked;
   if (biller !== undefined) {
     matches = [];
-    for (let i = 0; i < ranked.length && matches.length <= next; i += 5) {
+    for (let i = 0; i < ranked.length && matches.length <= next; i += batchSize) {
       const batch = await Promise.all(
-        ranked.slice(i, i + 5).map((e) => (e.gateway === "monid" ? enrich(e) : e)),
+        ranked.slice(i, i + batchSize).map((e) => (e.gateway === "monid" ? enrich(e) : e)),
       );
       matches.push(...batch.filter((e) => e.biller.toLowerCase() === biller));
     }
   }
-  const results = await Promise.all(
-    matches
-      .slice(args.offset, next)
-      .map((e, i) => (i >= 5 || (biller !== undefined && e.gateway === "monid") ? e : enrich(e))),
-  );
+  const page = matches.slice(args.offset, next);
+  const results: Candidate[] = [];
+  for (let i = 0; i < page.length; i += batchSize) {
+    const batch = await Promise.all(
+      page
+        .slice(i, i + batchSize)
+        .map((e) => (biller !== undefined && e.gateway === "monid" ? e : enrich(e))),
+    );
+    results.push(...batch);
+  }
   return {
     results,
     nextOffset: matches.length > next ? next : null,

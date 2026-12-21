@@ -81,7 +81,7 @@ export async function request(
     const pathname = path.split("?", 1)[0]!;
     const monidRun = host === "monid" && pathname === "/v1/run" && body !== undefined;
     const tregCall = host === "treg" && pathname.startsWith("/call/");
-    const tregRefusal = tregCall && res.status === 402 && res.headers.get("X-Treg-Error") === "1";
+    const tregRefusal = tregCall && res.headers.get("X-Treg-Error") === "1";
     if (!res.ok && !monidRun && !tregRefusal) {
       await res.body?.cancel();
       if (tregCall) return { res, data: null, row: record(null) };

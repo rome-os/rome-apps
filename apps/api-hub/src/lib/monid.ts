@@ -1,6 +1,18 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { id, modelInfo, money, makeRoute, micro, operation, record, RequestError, text } from "./common.js";
+import {
+  fieldSchema,
+  intersectParam,
+  id,
+  modelInfo,
+  money,
+  makeRoute,
+  micro,
+  operation,
+  record,
+  RequestError,
+  text,
+} from "./common.js";
 import { request, query } from "./http.js";
 
 // Reviewed public read contracts from the standalone monid app. Catalog entries cannot widen them.
@@ -171,43 +183,6 @@ function usd(val: unknown) {
           : null,
   );
 }
-const param = z.object({
-  type: z.enum(["integer", "number", "string", "boolean"]),
-  description: z.string().max(10000).optional(),
-  enum: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
-  minimum: z.number().optional(),
-  maximum: z.number().optional(),
-  minLength: z.number().optional(),
-  maxLength: z.number().optional(),
-});
-// Intersect both contracts before exposing fields to search, approval and submission.
-function intersectParam(live: Field, reviewed: Param): Field | null {
-  if (live.type !== reviewed.type) return null;
-  const field = { ...live };
-  if (field.type === "integer") {
-    field.minimum = Math.ceil(Math.max(reviewed.minimum ?? 0, field.minimum ?? -Infinity));
-    field.maximum = Math.floor(Math.min(reviewed.maximum ?? 100, field.maximum ?? Infinity));
-    if (field.minimum > field.maximum) return null;
-  } else if (field.type === "string") {
-    field.minLength = Math.ceil(Math.max(reviewed.minLength ?? 1, field.minLength ?? 1));
-    field.maxLength = Math.floor(Math.min(reviewed.maxLength ?? 2048, field.maxLength ?? 2048));
-    if (field.minLength > field.maxLength) return null;
-  }
-  const choices = live.enum ?? reviewed.enum;
-  if (choices) {
-    field.enum = choices.filter((v) => {
-      if (reviewed.enum && !reviewed.enum.includes(v)) return false;
-      if (field.type === "integer")
-        return typeof v === "number" && Number.isSafeInteger(v) && v >= field.minimum! && v <= field.maximum!;
-      if (field.type === "string")
-        return typeof v === "string" && v.length >= field.minLength! && v.length <= field.maxLength!;
-      return typeof v === field.type;
-    });
-    if (!field.enum.length) return null;
-  }
-  return field;
-}
-
 export function monid(value: unknown, live = false): Endpoint {
   const r = record(value),
     provider = text(r.provider),
@@ -236,7 +211,7 @@ export function monid(value: unknown, live = false): Endpoint {
     ? Object.entries(props).flatMap(([name, obj]) => {
         const reviewed = policy?.fields.find((v) => v.name === name);
         if (policy && !reviewed) return [];
-        const f = param.safeParse(obj);
+        const f = fieldSchema.safeParse(obj);
         if (!f.success) {
           if (reviewed) incompatible = true;
           return [];
@@ -356,8 +331,7 @@ function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome
   if (row.vendorReportedCost != null || (source !== "platform" && (source != null || workspace)))
     return uncertain;
   // A zero gateway receipt cannot clear an unverified upstream charge, including on a later poll.
-  if (source == null && gatewayCost === 0 && entry.biller !== monidPlatformBiller && row.status !== "BLOCKED")
-    return uncertain;
+  if (source == null && gatewayCost === 0 && entry.biller !== monidPlatformBiller) return uncertain;
   // Ordinary platform receipts omit the optional BYOK fields. Keep in-flight quotes intact.
   if (gatewayCost === null) return { actual: null };
   return { actual: micro(gatewayCost), biller: workspace ? "Monid (fallback)" : monidPlatformBiller };
@@ -370,14 +344,20 @@ const gatewayError = z.strictObject({
   hints: z.record(z.string(), z.unknown()).optional(),
 });
 const refusedBeforeRun = z.discriminatedUnion("code", [
-  gatewayError.extend({ code: z.literal(400), errorCode: z.literal("MAX_COST_EXCEEDED") }),
+  gatewayError.extend({
+    code: z.literal(400),
+    errorCode: z.enum(["MAX_COST_EXCEEDED", "VALIDATION_FAILED", "INVALID_JSON"]),
+  }),
+  gatewayError.extend({ code: z.literal(401), errorCode: z.literal("UNAUTHENTICATED") }),
   gatewayError.extend({ code: z.literal(402), errorCode: z.literal("WALLET_INSUFFICIENT_FUNDS") }),
+  gatewayError.extend({ code: z.literal(403), errorCode: z.enum(["INSUFFICIENT_SCOPE", "FORBIDDEN"]) }),
+  gatewayError.extend({ code: z.literal(404), errorCode: z.literal("NOT_FOUND") }),
   gatewayError.extend({
     code: z.literal(410),
     errorCode: z.literal("ENDPOINT_RETIRED"),
     deprecation: z.object({ target: z.string(), message: z.string() }).optional(),
   }),
-  gatewayError.extend({ code: z.literal(429), errorCode: z.literal("RATE_LIMITED") }),
+  gatewayError.extend({ code: z.literal(429), errorCode: z.enum(["RATE_LIMITED", "SANDBOX_LIMIT_REACHED"]) }),
 ]);
 
 export async function runMonid(
@@ -417,15 +397,30 @@ export async function runMonid(
     throw new RequestError("Run identity changed.");
   const code = record(row.providerResponse).httpStatus;
   const status = text(row.status);
-  // Monid charges nothing for a terminal timeout. A workspace vendor can still bill separately.
-  if (row.status === "TIMED_OUT" && (res.status === 408 || res.ok)) {
+  // A workspace block happens before dispatch. A timeout can still involve a paid vendor call.
+  if (row.status === "BLOCKED" || (row.status === "TIMED_OUT" && (res.status === 408 || res.ok))) {
     const billing = record(row.billing);
     if (
       row.provider !== e.provider ||
       row.endpoint !== path ||
       [row.cost, billing.reportedCost, billing.actualCost].some((v) => v != null && usd(v) !== 0)
     ) {
-      throw new RequestError("Unverified Monid timeout receipt.", 502);
+      throw new RequestError("Unverified Monid no-charge receipt.", 502);
+    }
+    if (row.status === "BLOCKED") {
+      if (
+        res.status !== 200 ||
+        (row.vendorCalls != null && (!Array.isArray(row.vendorCalls) || row.vendorCalls.length > 0)) ||
+        row.credentialSource != null ||
+        row.byok != null ||
+        row.vendorReportedCost != null ||
+        row.fallbackReason != null ||
+        row.fallbackSkippedReason != null ||
+        row.output != null ||
+        row.providerResponse != null
+      )
+        throw new RequestError("Conflicting Monid block receipt.", 502);
+      return { remoteId, status: "failed", actual: 0 };
     }
     return { remoteId, status: "failed", ...settlement({ ...row, cost: { currency: "USD", value: 0 } }, e) };
   }
@@ -443,7 +438,7 @@ export async function runMonid(
   return {
     remoteId,
     status:
-      failed || ["FAILED", "BLOCKED", "TIMED_OUT", "STOPPED", "CANCELLED", "CANCELED"].includes(status)
+      failed || ["FAILED", "TIMED_OUT", "STOPPED", "CANCELLED", "CANCELED"].includes(status)
         ? "failed"
         : status === "COMPLETED"
           ? "ok"

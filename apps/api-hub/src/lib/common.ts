@@ -1,5 +1,5 @@
 import { z } from "@rome-os/app-runtime";
-import type { Endpoint, Gateway, Input } from "./types.js";
+import type { Endpoint, Field, Gateway, Input } from "./types.js";
 
 export class RequestError extends Error {
   constructor(
@@ -78,6 +78,43 @@ export function operation(path: string) {
   if (parts.length === 1 || !/^\p{L}/u.test(parts[0]!)) parts.unshift("api");
   return parts.join(".");
 }
+export const fieldSchema = z.object({
+  type: z.enum(["integer", "number", "string", "boolean"]),
+  description: z.string().max(10000).optional(),
+  enum: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  minimum: z.number().optional(),
+  maximum: z.number().optional(),
+  minLength: z.number().optional(),
+  maxLength: z.number().optional(),
+});
+// Intersect both contracts before exposing fields to search, approval and submission.
+export function intersectParam(live: Field, reviewed: Omit<Field, "required">): Field | null {
+  if (live.type !== reviewed.type) return null;
+  const field = { ...live };
+  if (field.type === "integer") {
+    field.minimum = Math.ceil(Math.max(reviewed.minimum ?? 0, field.minimum ?? -Infinity));
+    field.maximum = Math.floor(Math.min(reviewed.maximum ?? 100, field.maximum ?? Infinity));
+    if (field.minimum > field.maximum) return null;
+  } else if (field.type === "string") {
+    field.minLength = Math.ceil(Math.max(reviewed.minLength ?? 1, field.minLength ?? 1));
+    field.maxLength = Math.floor(Math.min(reviewed.maxLength ?? 2048, field.maxLength ?? 2048));
+    if (field.minLength > field.maxLength) return null;
+  }
+  const choices = live.enum ?? reviewed.enum;
+  if (choices) {
+    field.enum = choices.filter((v) => {
+      if (reviewed.enum && !reviewed.enum.includes(v)) return false;
+      if (field.type === "integer")
+        return typeof v === "number" && Number.isSafeInteger(v) && v >= field.minimum! && v <= field.maximum!;
+      if (field.type === "string")
+        return typeof v === "string" && v.length >= field.minLength! && v.length <= field.maxLength!;
+      return typeof v === field.type;
+    });
+    if (!field.enum.length) return null;
+  }
+  return field;
+}
+
 export function validate(route: Endpoint, input: Input) {
   if (!route.supported || Object.keys(input).some((k) => !route.fields.some((f) => f.name === k)))
     throw new RequestError("Use an executable route and only its listed parameters.");

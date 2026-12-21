@@ -784,6 +784,9 @@ test("an explicitly billed platform fallback retains the gateway charge", async 
 });
 
 test.each([
+  [400, 400],
+  [401, 401],
+  [403, 403],
   [404, 404],
   [402, 502],
   [408, 408],
@@ -1039,6 +1042,16 @@ const timeoutReceipt = {
   endpoint: contract.endpoint,
   status: "TIMED_OUT",
 };
+const blocked = {
+  runId: "blocked-1",
+  provider: contract.provider,
+  endpoint: contract.endpoint,
+  status: "BLOCKED",
+  reason: "Workspace cap reached",
+  price: contract.price,
+};
+const validationRefusal = { code: 400, errorCode: "VALIDATION_FAILED", message: "Bad input." };
+const scopeRefusal = { code: 403, errorCode: "INSUFFICIENT_SCOPE", message: "Missing scope." };
 const priceRefusal = { errorCode: "MAX_COST_EXCEEDED", code: 400, message: "Estimate exceeds maxCost." };
 const rateRefusal = { code: 429, errorCode: "RATE_LIMITED", message: "Try later.", hints: {} };
 const walletRefusal = { code: 402, errorCode: "WALLET_INSUFFICIENT_FUNDS", message: "Insufficient funds." };
@@ -1049,6 +1062,13 @@ const retiredRefusal = {
   deprecation: { target: "everyinfra#/douyin/video", message: "Replaced.", query: "douyin video" },
 };
 test.each([
+  [200, blocked, blocked.runId],
+  [200, { ...blocked, cost: price(0).amount, vendorCalls: [] }, blocked.runId],
+  [400, validationRefusal, null],
+  [401, { code: 401, errorCode: "UNAUTHENTICATED", message: "Expired key." }, null],
+  [403, scopeRefusal, null],
+  [404, { code: 404, errorCode: "NOT_FOUND", message: "No endpoint." }, null],
+  [429, { ...rateRefusal, errorCode: "SANDBOX_LIMIT_REACHED" }, null],
   [400, priceRefusal, null],
   [402, walletRefusal, null],
   [410, retiredRefusal, null],
@@ -1081,6 +1101,19 @@ test("Monid rate and wallet refusals leave both budgets available for the next r
   expect(await call(db(), args, "agent")).toMatchObject({ status: "ok", actualUsd: 0.003 });
 });
 test.each([
+  [200, { ...blocked, provider: undefined }],
+  [200, { ...blocked, endpoint: "/different" }],
+  [200, { ...blocked, cost: price(0.001).amount }],
+  [200, { ...blocked, vendorCalls: [{ credentialSource: "platform" }] }],
+  [200, { ...blocked, credentialSource: "workspace", cost: price(0).amount }],
+  [200, { ...blocked, vendorReportedCost: price(0.001).amount }],
+  [200, { ...blocked, providerResponse: { httpStatus: 200 } }],
+  [200, { ...blocked, output: { title: "Delivered" } }],
+  [200, { ...blocked, billing: { reportedCost: price(0.001).amount } }],
+  [202, blocked],
+  [400, { ...validationRefusal, runId: "started" }],
+  [403, { ...scopeRefusal, cost: price(0.003).amount }],
+  [403, { ...validationRefusal, code: 403 }],
   [409, { code: 409, errorCode: "IDEMPOTENCY_KEY_IN_USE", message: "Starting." }],
   [429, { ...rateRefusal, code: 402 }],
   [429, { ...rateRefusal, errorCode: "WALLET_INSUFFICIENT_FUNDS" }],
@@ -1158,19 +1191,43 @@ test("a synchronous treg charge survives unreadable output without boosting rout
   expect(page.results[0]?.uses).toBe(0);
 });
 
-test("only treg's authenticated route ceiling refusal releases the reservation", async () => {
+test.each([
+  [400, "catalog_parameter_invalid"],
+  [402, "route_max_cost"],
+  [402, "insufficient_balance"],
+  [403, "own_key_required"],
+  [429, "member_spend_cap_reached"],
+  [429, "org_rate_limit"],
+  [503, "member_spend_cap_unavailable"],
+] as const)("a verified treg %i %s refusal leaves Monid's budget available", async (status, error) => {
   const run = await approvedTreg(
-    Response.json(
-      { error: "route_max_cost", message: "Above limit" },
-      { status: 402, headers: { "X-Treg-Error": "1" } },
-    ),
+    Response.json({ error, message: "Declined" }, { status, headers: { "X-Treg-Error": "1" } }),
   );
   expect(run).toMatchObject({ status: "failed", actualUsd: 0 });
   configure({ dailyUsd: 1, weeklyUsd: 1 });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, unconfirmed: 0, remainingUsd: 1 });
+  for (const period of [budget(db()).daily, budget(db()).weekly])
+    expect(period).toMatchObject({ heldUsd: 0, unconfirmed: 0, remainingUsd: 1 });
+  setAccount(db(), "monid", key, true);
+  reply(contract);
+  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({
+    decision: { allowed: true, auto: true },
+  });
+});
+test.each([
+  { code: "insufficient_balance" },
+  { detail: "insufficient_balance" },
+])("treg recognizes an exact refusal code in %j", async (body) => {
+  const result = await approvedTreg(Response.json(body, { status: 402, headers: { "X-Treg-Error": "1" } }));
+  expect(result).toMatchObject({ status: "failed", actualUsd: 0 });
 });
 test.each([
   [402, {}, "route_max_cost"],
+  [400, {}, "catalog_parameter_invalid"],
+  [429, { "X-Treg-Error": "1", "X-Treg-Cost-Micro": "1300" }, "member_spend_cap_reached"],
+  [402, { "X-Treg-Error": "1", "X-Treg-Served-By": "tikhub" }, "insufficient_balance"],
+  [429, { "X-Treg-Error": "1", "X-Treg-Idempotent-Replay": "1" }, "member_spend_cap_reached"],
+  [409, { "X-Treg-Error": "1" }, "idempotency_in_use"],
+  [429, { "X-Treg-Error": "1", "X-Treg-Async": "1" }, "member_spend_cap_reached"],
   [402, { "X-Treg-Error": "1", "X-Treg-Cost-Micro": "1300" }, "route_max_cost"],
   [402, { "X-Treg-Error": "1" }, "unknown"],
   [429, { "X-Treg-Error": "1" }, "route_max_cost"],
@@ -1180,13 +1237,12 @@ test.each([
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
 });
 
-test("a contradictory treg ceiling refusal cannot erase a reported charge", async () => {
-  const run = await approvedTreg(
-    Response.json(
-      { error: "route_max_cost", charged_micro: 1300 },
-      { status: 402, headers: { "X-Treg-Error": "1" } },
-    ),
-  );
+test.each([
+  { error: "route_max_cost", charged_micro: 1300 },
+  { error: "insufficient_balance", charged: true },
+  { code: "insufficient_balance", _treg: { charged_micro: 1300 } },
+])("a contradictory treg refusal cannot erase a reported charge (%j)", async (body) => {
+  const run = await approvedTreg(Response.json(body, { status: 402, headers: { "X-Treg-Error": "1" } }));
   expect(run).toMatchObject({ status: "unknown", actualUsd: null });
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
 });
@@ -1252,4 +1308,108 @@ test("Monid biller filters use the inspected identity before paging", async () =
   );
   expect((await page("everyinfra (workspace key)")).results[0]?.routeId).toBe(item.routeId);
   expect((await page(item.biller)).results).toEqual([]);
+});
+
+function tregVideoSearch(limit: Record<string, unknown>) {
+  return {
+    ...routed,
+    id: "treg.douyin.search.videos",
+    path: "/douyin.search.videos",
+    input: {
+      bodyType: "json",
+      body: {
+        q: { type: "string", required: true, minLength: 2, maxLength: 5, enum: ["a", "cats", "flowers"] },
+        limit: { type: "integer", required: false, ...limit },
+      },
+    },
+  };
+}
+test("treg exposes the valid intersection of local and published constraints", async () => {
+  const endpoint = tregVideoSearch({ minimum: 0, maximum: 5, enum: [0, 2, 5, 10] });
+  const route = treg(endpoint);
+  expect(route.supported).toBe(true);
+  expect(route.fields).toMatchObject([
+    { name: "q", minLength: 2, maxLength: 5, enum: ["cats"] },
+    { name: "limit", minimum: 1, maximum: 5, enum: [2, 5] },
+  ]);
+  setup("treg");
+  upsert(db(), [route]);
+  for (const input of [
+    { q: "dogs", limit: 2 },
+    { q: "cats", limit: 3 },
+    { q: "cats", limit: 10 },
+  ]) {
+    reply({ endpoint });
+    await expect(call(db(), { ...args, routeId: route.routeId, input }, "agent")).rejects.toThrow(
+      /invalid parameter/,
+    );
+  }
+  expect(history(db()).pending).toHaveLength(0);
+});
+test.each([
+  { minimum: 101 },
+  { maximum: 0 },
+  { enum: [0, 101] },
+  { maximum: "5" },
+  { type: "string" },
+  { type: "array" },
+])("incompatible treg filters disable submission (%j)", (filter) => {
+  expect(treg(tregVideoSearch(filter)).supported).toBe(false);
+});
+test("approval rechecks a narrower treg limit before sending", async () => {
+  setup("treg");
+  const endpoint = tregVideoSearch({ maximum: 20 });
+  const route = treg(endpoint);
+  upsert(db(), [route]);
+  reply({ endpoint });
+  await call(db(), { ...args, routeId: route.routeId, input: { q: "cats", limit: 10 } }, "agent");
+  reply({ endpoint: tregVideoSearch({ maximum: 5 }) });
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(
+    /invalid parameter limit/,
+  );
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(budget(db()).daily.heldUsd).toBe(0);
+});
+
+test("every connected Monid result gets the same decision across page boundaries with bounded concurrency", async () => {
+  setup();
+  configure({ dailyUsd: 1 });
+  const paths = [
+    "/douyin/video",
+    "/douyin/transcript",
+    "/bilibili/video",
+    "/kuaishou/video",
+    "/tiktok/video",
+    "/xiaohongshu/video",
+    "/xiaohongshu/transcript",
+    "/youtube/video",
+  ];
+  upsert(
+    db(),
+    paths.map((endpoint) => monid({ ...contract, endpoint })),
+  );
+  let pending = 0,
+    peak = 0;
+  fetcher.mockImplementation(async (url: string, request) => {
+    expect(url.endsWith("/inspect")).toBe(true);
+    peak = Math.max(peak, ++pending);
+    await Promise.resolve();
+    pending--;
+    return Response.json({ ...contract, endpoint: JSON.parse(request.body).endpoint });
+  });
+  const page = (limit: number, offset: number, biller?: string) =>
+    search(
+      db(),
+      searchSchema.parse({ query: "everyinfra", limit, offset, filters: { gateway: "monid", biller } }),
+      decisions(db()),
+    );
+  const first = await page(8, 0);
+  expect(first.results).toHaveLength(8);
+  expect(first.results.every((r) => r.availability === "callable" && r.decisionHint === "auto")).toBe(true);
+  expect(peak).toBeLessThanOrEqual(5);
+  expect(fetcher).toHaveBeenCalledTimes(8);
+  expect((await page(1, 5)).results[0]).toEqual(first.results[5]);
+  fetcher.mockClear();
+  expect((await page(8, 0, "Monid")).results).toEqual(first.results);
+  expect(fetcher).toHaveBeenCalledTimes(8);
 });
