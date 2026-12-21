@@ -2162,3 +2162,55 @@ test("the action input cap also counts code points", () => {
   expect(parse("🚀".repeat(2048))).toBe(true);
   expect(parse("🚀".repeat(2049))).toBe(false);
 });
+
+test.each([
+  [price(0).amount, { reportedCost: { currency: "USD", unit: "MICRO_DOLLAR", value: 4000 } }],
+  [price(0.004).amount, { reportedCost: price(0).amount }],
+  [undefined, { reportedCost: price(0.001).amount, actualCost: price(0.003).amount }],
+  [price(0).amount, { actualCost: { currency: "EUR", value: 0.01 } }],
+  [{ currency: "USD", value: -1 }, { reportedCost: price(0).amount }],
+] as const)("conflicting or invalid Monid amounts cannot release the hold (case %#)", async (cost, billing) => {
+  setup();
+  configure({ dailyUsd: 0.004 });
+  reply(contract);
+  reply({ ...done, cost, billing });
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({ status: "ok", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0.004, remainingUsd: 0 });
+});
+test("matching Monid amounts in different units settle once on poll", async () => {
+  setup();
+  configure({ dailyUsd: 1 });
+  reply(contract);
+  fetcher.mockResolvedValueOnce(
+    Response.json({ ...done, status: "RUNNING", billing: undefined, output: undefined }, { status: 202 }),
+  );
+  await call(db(), args, "agent");
+  reply({
+    ...done,
+    cost: price(0.003).amount,
+    billing: {
+      reportedCost: { currency: "USD", unit: "MICRO_DOLLAR", value: 3000 },
+      actualCost: price(0.003).amount,
+    },
+  });
+  expect(await getRun(db(), history(db()).recent[0]!.runId)).toMatchObject({
+    status: "ok",
+    actualUsd: 0.003,
+  });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.003, heldUsd: 0, remainingUsd: 0.997 });
+});
+test.each([
+  [{ _treg: { tried: ["vendor"] } }, {}],
+  [{ _treg: { served_by: "vendor" } }, {}],
+  [{}, { "X-Treg-Own-Key-Status": "200" }],
+] as const)("dispatch evidence overrides a marked treg insufficient_balance (case %#)", async (body, headers) => {
+  const result = await approvedTreg(
+    Response.json(
+      { error: "insufficient_balance", ...body },
+      { status: 402, headers: { "X-Treg-Error": "1", ...headers } },
+    ),
+  );
+  expect(result).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily.heldUsd).toBe(0.002);
+});

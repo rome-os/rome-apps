@@ -333,7 +333,11 @@ function settlement(
 ): Pick<Outcome, "actual" | "biller"> {
   const { provider } = entry;
   const billing = record(row.billing);
-  const gatewayCost = usd(row.cost) ?? usd(billing.reportedCost) ?? usd(billing.actualCost);
+  // Current and legacy fields describe one gateway charge, possibly in different units.
+  const charges = [row.cost, billing.reportedCost, billing.actualCost]
+    .filter((v) => v !== undefined)
+    .map(usd);
+  const gatewayCost = charges[0] ?? null;
   const calls = Array.isArray(row.vendorCalls) ? row.vendorCalls.map(record) : [];
   const last = calls.at(-1)?.credentialSource;
   const source = row.credentialSource ?? last;
@@ -344,6 +348,7 @@ function settlement(
     row.fallbackSkippedReason != null ||
     row.fallbackEstimate != null;
   const uncertain = { actual: null, biller: uncertainBiller };
+  if (charges.some((amount) => amount === null || amount !== gatewayCost)) return uncertain;
   if (source === "platform" && row.fallbackSkippedReason != null) return uncertain;
   if (last != null && last !== source) return uncertain;
   if (source === "workspace") {
