@@ -1,7 +1,10 @@
 name: monid_search_endpoints
 type: custom
 description: >-
-  Search Monid for data tools and prices by natural language. Requires the configured API key. Inspect a result before calling it.
+  Find Monid tools for posts, videos (视频), profiles and transcripts (字幕) across
+  Reddit, X/Twitter, Instagram, YouTube, Google, Bilibili/B站, Kuaishou/快手, Douyin/抖音, TikTok, Xiaohongshu/小红书 (XHS, RedNote, RedBook, RedNode).
+  Requires a configured key. Use a supported result's id, fields and priceUsd
+  to call monid:monid_call directly. Related platforms are alternatives only.
 entry: ./index.ts
 complexity: simple
 speed: fast
