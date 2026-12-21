@@ -602,8 +602,6 @@ export async function runMonid(
   // A 202 is only an acknowledgement, even if the job already reports a terminal state.
   // Keep the reservation and retrieve the full receipt using the verified remote ID.
   if (res.status === 202) return pendingRun(row, e, remoteId, run, evidence);
-  const provider = record(row.providerResponse);
-  const code = provider.httpStatus;
   const status = typeof row.status === "string" ? row.status : "";
   if (status === "BLOCKED") {
     if (res.status !== 200 || run.monidDispatchPossible || hasDispatchEvidence(row))
@@ -617,8 +615,15 @@ export async function runMonid(
     const timedOut = { ...row, cost: { currency: "USD", value: 0 } };
     return { remoteId, status: "failed", ...settlement(timedOut, e, run, evidence) };
   }
+  // Use the same status for receipt validation and outcome classification.
+  // Only the last attempt can speak for a retried call.
+  const provider = record(row.providerResponse);
+  const last = evidence.conflict ? undefined : evidence.calls.at(-1);
+  const answered = last?.outcome == null || last.outcome === "answered";
+  const resultCode = provider.httpStatus ?? (answered ? last?.httpStatus : undefined);
   // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.
-  if (!res.ok && (status !== "COMPLETED" || (code === 402 ? 502 : code) !== res.status)) {
+  const relayCode = resultCode === 402 ? 502 : resultCode;
+  if (!res.ok && (status !== "COMPLETED" || relayCode !== res.status)) {
     throw new RequestError("Unverified Monid run receipt.", 502);
   }
   // A provider attempt can fail while the run is still in progress. Only
@@ -627,16 +632,10 @@ export async function runMonid(
     return pendingRun(row, e, remoteId, run, evidence);
   }
   // Submission relays provider 402 as 502. Lookup returns a stored receipt under HTTP 200.
-  const provider402 = status === "COMPLETED" && code === 402 && res.status === (remote ? 200 : 502);
-  // A refused workspace attempt may precede a successful platform retry.
-  // The fallback status classifies the result only. It cannot prove a free call.
-  const last = evidence.conflict ? undefined : evidence.calls.at(-1);
-  const resultCode = code ?? last?.httpStatus;
+  const provider402 = status === "COMPLETED" && resultCode === 402 && res.status === (remote ? 200 : 502);
   const failed =
     status !== "COMPLETED" ||
-    (resultCode != null
-      ? !succeeded(resultCode)
-      : provider.error != null || (last?.outcome != null && last.outcome !== "answered"));
+    (resultCode != null ? !succeeded(resultCode) : provider.error != null || !answered);
   const bill = settlement(row, e, run, evidence, provider402);
   return {
     remoteId,

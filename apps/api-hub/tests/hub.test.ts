@@ -1010,6 +1010,59 @@ const usageQuote = { ...contract.price, type: "PER_RESULT" };
 const refusedAttempt = { credentialSource: "workspace", outcome: "answered", httpStatus: 401 };
 const failedAttempt = { credentialSource: "workspace", outcome: "answered", httpStatus: 503 };
 test.each([
+  [503, [failedAttempt]],
+  [502, [{ ...failedAttempt, httpStatus: 402 }]],
+  [429, [refusedAttempt, { ...platformAttempt, httpStatus: 429 }]],
+] as const)("Monid verifies synchronous HTTP %i against the final vendor attempt", async (status, calls) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  const workspace = calls.length === 1;
+  const receipt = {
+    ...done,
+    output: undefined,
+    billing: undefined,
+    providerResponse: { error: "Unavailable" },
+    vendorCalls: calls,
+    cost: price(workspace ? 0 : 0.002).amount,
+    vendorReportedCost: workspace ? price(0.002).amount : undefined,
+  };
+  fetcher.mockResolvedValueOnce(Response.json(receipt, { status }));
+  const result = await call(db(), args, "agent");
+  const expected = { status: "failed", remoteId: done.runId, actualUsd: 0.002, canSettle: false };
+  expect(result).toMatchObject(expected);
+  expect(await getRun(db(), result.runId)).toMatchObject(expected);
+  expect(await call(db(), args, "agent")).toMatchObject(expected);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.002, remainingUsd: 0.006 });
+});
+
+test.each([
+  { providerResponse: { httpStatus: 500 } },
+  { vendorCalls: [{ ...failedAttempt, httpStatus: 500 }] },
+  { vendorCalls: [{ ...failedAttempt, httpStatus: "503" }] },
+  { vendorCalls: [{ ...failedAttempt, outcome: "timed_out" }] },
+  { vendorCalls: [failedAttempt, platformAttempt], vendorReportedCost: undefined },
+  { credentialSource: "platform" },
+  { status: "RUNNING" },
+  { provider: "other" },
+])("Monid rejects conflicting synchronous vendor evidence (case %#)", async (change) => {
+  setup();
+  configure({ dailyUsd: 0.008 });
+  reply(contract);
+  const receipt = {
+    ...done,
+    billing: undefined,
+    vendorCalls: [failedAttempt],
+    vendorReportedCost: price(0.002).amount,
+    ...change,
+  };
+  fetcher.mockResolvedValueOnce(Response.json(receipt, { status: 503 }));
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, spentUsd: 0, remainingUsd: 0 });
+});
+
+test.each([
   [[failedAttempt], { error: "Unavailable" }, "failed"],
   [[failedAttempt], {}, "failed"],
   [[failedAttempt], { httpStatus: 200 }, "ok"],
