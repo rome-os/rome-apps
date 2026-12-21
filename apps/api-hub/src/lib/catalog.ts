@@ -109,7 +109,12 @@ async function revisitTreg(db: DrizzleDb, now: number) {
     try {
       upsert(db, [(await inspectTreg(entry)).entry]);
     } catch (e) {
-      if (!(e instanceof UpstreamError) || ![404, 410].includes(e.upstreamStatus)) throw e;
+      // Skip invalid or renamed entries, but preserve the previous snapshot on outages.
+      const unavailable =
+        e instanceof UpstreamError
+          ? [400, 404, 410, 422].includes(e.upstreamStatus)
+          : e instanceof RequestError && e.status === 400;
+      if (!unavailable) throw e;
       const warning = "Listing unavailable at last check.";
       upsert(db, [
         { ...entry, supported: false, limitations: [...new Set([...entry.limitations, warning])] },
@@ -216,54 +221,52 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
   const tie = (a: Candidate, b: Candidate) => auto(b) - auto(a) || b.uses - a.uses;
   const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.priceUsd ?? Infinity);
   const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
-  // Compare prices only within a single verified contract. Never equate different APIs by label.
-  const groups = new Map<string, Candidate[]>();
-  for (const row of rows) {
-    const group =
-      row.supported && row.fixed && row.provider === "tikhub" && row.upstreamPath
-        ? JSON.stringify([
-            row.provider,
-            row.upstreamPath,
-            row.version,
-            row.method,
-            row.unit,
-            row.fields.map((f) => [f.name, f.type, f.required]),
-          ])
-        : row.routeId;
-    const items = groups.get(group) ?? [];
-    items.push(row);
-    groups.set(group, items);
-  }
-  const first: Candidate[] = [],
-    rest: Candidate[] = [];
-  for (const items of groups.values()) {
-    items.sort(
-      (a, b) =>
-        compare(a, b) ||
-        (sort === "cheapest" ? cost(a, b) || tie(a, b) : tie(a, b) || cost(a, b)) ||
-        stable(a, b),
-    );
-    first.push(items[0]!);
-    rest.push(...items.slice(1));
-  }
+  // Interleave model variants only when the entire ranking priority ties.
+  const priority = (a: Candidate, b: Candidate) => compare(a, b) || tie(a, b);
+  const seen = new Map<string, number>();
+  const sorted = [...rows].sort((a, b) => priority(a, b) || stable(a, b));
+  const ranked = sorted
+    .map((entry, i) => {
+      if (i && priority(sorted[i - 1]!, entry)) seen.clear();
+      const key = entry.model ? JSON.stringify([entry.model, entry.version, entry.gateway]) : entry.routeId;
+      const position = seen.get(key) ?? 0;
+      seen.set(key, position + 1);
+      return { entry, position };
+    })
+    .sort((a, b) => priority(a.entry, b.entry) || a.position - b.position)
+    .map((item) => item.entry);
 
-  // For equally ranked model variants, show each gateway once before its next variant.
-  function ordered(list: Candidate[]) {
-    const priority = (a: Candidate, b: Candidate) => compare(a, b) || tie(a, b);
-    const seen = new Map<string, number>();
-    const sorted = list.sort((a, b) => priority(a, b) || stable(a, b));
-    return sorted
-      .map((entry, i) => {
-        if (i && priority(sorted[i - 1]!, entry)) seen.clear();
-        const key = entry.model ? JSON.stringify([entry.model, entry.version, entry.gateway]) : entry.routeId;
-        const position = seen.get(key) ?? 0;
-        seen.set(key, position + 1);
-        return { entry, position };
-      })
-      .sort((a, b) => priority(a.entry, b.entry) || a.position - b.position)
-      .map((item) => item.entry);
+  // Sort equivalent offers in their own slots, preserving every other route's position.
+  // Including compare in the per-contract sort prevents a swap across relevance or availability.
+  const slots = new Map<string, number[]>();
+  ranked.forEach((row, index) => {
+    if (!row.supported || !row.fixed || row.provider !== "tikhub" || !row.upstreamPath) return;
+    const contract = JSON.stringify([
+      row.upstreamPath,
+      row.version,
+      row.method,
+      row.unit,
+      row.fields.map((f) => [f.name, f.type, f.required]),
+    ]);
+    const indices = slots.get(contract) ?? [];
+    indices.push(index);
+    slots.set(contract, indices);
+  });
+  for (const indices of slots.values()) {
+    if (indices.length < 2) continue;
+    const offers = indices
+      .map((i) => ranked[i]!)
+      .sort(
+        (a, b) =>
+          compare(a, b) ||
+          (sort === "cheapest" ? cost(a, b) || tie(a, b) : tie(a, b) || cost(a, b)) ||
+          stable(a, b),
+      );
+    indices.forEach((slot, i) => {
+      ranked[slot] = offers[i]!;
+    });
   }
-  return [...ordered(first), ...ordered(rest)];
+  return ranked;
 }
 
 function local(db: DrizzleDb, tokens: string[], args: Search) {
@@ -354,7 +357,10 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     );
     rows = local(db, tokens, args);
   }
-  function candidate(r: (typeof rows.items)[number], e: Endpoint): Candidate {
+  function candidate(
+    r: Pick<Candidate, "matches" | "primaryHits" | "uses" | "relatedPlatform">,
+    e: Endpoint,
+  ): Candidate {
     const hint = decision(e);
     return {
       ...e,
@@ -380,30 +386,26 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     rows.items.map((r) => candidate(r, r.entry)),
     args.sort,
   );
-  const details = new Map<string, Endpoint>();
-  await Promise.all(
-    ranked.slice(args.offset, args.offset + Math.min(5, args.limit)).map(async (e) => {
-      if (e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return;
+  // Live inspection changes the hints on this page, never the offsets of other pages.
+  const next = args.offset + args.limit;
+  const results = await Promise.all(
+    ranked.slice(args.offset, next).map(async (e, i) => {
+      if (i >= 5 || e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return e;
       try {
-        details.set(e.routeId, (await inspect(db, e.routeId)).entry);
+        return candidate(e, (await inspect(db, e.routeId)).entry);
       } catch {
-        details.set(e.routeId, {
+        issues.push(e.gateway + " detail");
+        return candidate(e, {
           ...e,
           supported: false,
           limitations: [...e.limitations, "Unable to verify current contract."],
         });
-        issues.push(e.gateway + " detail");
       }
     }),
   );
-  const all = rank(
-    rows.items.map((r) => candidate(r, details.get(r.entry.routeId) ?? r.entry)),
-    args.sort,
-  );
-  const next = args.offset + args.limit;
   return {
-    results: all.slice(args.offset, next),
-    nextOffset: all.length > next ? next : null,
+    results,
+    nextOffset: ranked.length > next ? next : null,
     issues: [...new Set(issues)],
     limited: rows.limited,
   };

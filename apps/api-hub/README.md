@@ -15,11 +15,11 @@ Start with `api-hub:search` and a public `query`. A shared operation name groups
 
 Search returns typed inputs for supported routes. Use `api-hub:inspect` for extra detail or pass the selected `routeId` and flat `input` directly to `api-hub:call`. It previews by default. A submission needs `dryRun=false` and a unique `requestId`. Reuse the same ID on retries. Use `api-hub:get_run` with the local `runId` to check progress and `api-hub:budget` to read the policy and remaining funds.
 
-Search prioritizes direct keyword matches, availability and approval status. Successful calls in the last 30 days break ties. Price comparisons apply only to equivalent reviewed contracts. Related platforms such as Douyin and TikTok are labeled separately.
+Search prioritizes direct keyword matches, availability and approval status. Successful calls in the last 30 days break ties. Price comparisons apply only to equivalent reviewed contracts. Live details update the selected page without changing the catalog order. Related platforms such as Douyin and TikTok are labeled separately.
 
 ## Coverage and spending
 
-- Monid supports selected fixed-price public lookups. Only these can run automatically, after you enable public reads and set a threshold strictly above the price.
+- Monid supports selected fixed-price public lookups. Automatic reads require live confirmation that Monid will bill the call, plus an enabled policy with a threshold strictly above the price. Inspections that omit the billing source require approval without hard caps. Workspace keys may incur a separate upstream charge. A zero Monid charge does not establish the vendor cost.
 - treg supports selected public lookups, including dynamic routing. Its gateway receipt may exclude charges to a team’s upstream key. fal supports one 512 × 512 image per request through FLUX Schnell. A unit price is indicative and the final charge can be unknown.
 - Uncapped requests require individual approval. A daily or weekly limit or a per-request `maxCostUsd` blocks them. Limits cover calls through this app alone. The week begins Monday in the configured time zone.
 - Other models and operations are available for discovery. New listings do not gain execution privileges automatically. The app checks the live contract before submission. If an outcome is uncertain, verify it with the provider before placing another order.

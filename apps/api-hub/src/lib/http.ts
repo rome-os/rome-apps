@@ -76,7 +76,10 @@ export async function request(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(body === undefined ? 10000 : 30000),
     });
-    if (!res.ok) {
+    // A synchronous Monid run mirrors the provider status. Its adapter verifies the
+    // returned run envelope before accepting a non-success response as a receipt.
+    const monidRun = host === "monid" && path === "/v1/run" && body !== undefined;
+    if (!res.ok && !monidRun) {
       await res.body?.cancel();
       throw new UpstreamError(host, res.status);
     }

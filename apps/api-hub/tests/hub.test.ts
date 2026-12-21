@@ -15,7 +15,7 @@ import { setAccount } from "../src/lib/accounts";
 import { upsert, search, searchSchema, connections, synchronize } from "../src/lib/catalog";
 import { budget, periods, policy, decisions } from "../src/lib/budget";
 import { call, resolveApproval, getRun, history } from "../src/lib/runs";
-import { accounts, settings, runs } from "../src/db/schema";
+import { accounts, settings, runs, sync, endpoints } from "../src/db/schema";
 import { words } from "../src/lib/terms";
 import { checkUrl, operation } from "../src/lib/common";
 import type { Gateway } from "../src/lib/types";
@@ -31,7 +31,9 @@ const ctx = () =>
 const fetcher = vi.fn();
 const key = "mock-provider-test-only";
 const price = (value: number) => ({ type: "PER_CALL", amount: { value, currency: "USD" } });
+// A positive platform indication is an explicit test fixture. Public listings never authorize spending.
 const contract = {
+  credentialSource: "platform",
   provider: "everyinfra",
   endpoint: "/douyin/video",
   description: "Single public video",
@@ -46,6 +48,8 @@ const item = monid(contract);
 const input = { url: "https://www.douyin.com/video/7448118827402972455" };
 const args = { routeId: item.routeId, requestId: "test-1", input, dryRun: false };
 const done = {
+  provider: contract.provider,
+  endpoint: contract.endpoint,
   runId: "upstream",
   status: "COMPLETED",
   billing: { actualCost: price(0.003).amount },
@@ -448,6 +452,28 @@ test("price mode overrides frequency only for equivalent routes, never for a dif
     { ...m, ...meta, uses: 5 },
     { ...direct, ...meta, uses: 1 },
   ];
+  const weaker = {
+    ...rows[0]!,
+    routeId: "related",
+    relatedPlatform: "tiktok",
+    supported: false,
+    availability: "catalog_only",
+    uses: 1000,
+  };
+  const unavailable = { ...weaker, routeId: "listing", relatedPlatform: undefined };
+  const all = [weaker, ...rows, unavailable];
+  expect(rank(all, "cheapest").map((e) => e.routeId)).toEqual([
+    direct.routeId,
+    m.routeId,
+    "listing",
+    "related",
+  ]);
+  expect(rank(all, "default").map((e) => e.routeId)).toEqual([
+    m.routeId,
+    direct.routeId,
+    "listing",
+    "related",
+  ]);
   expect(rank(rows, "default")[0]?.routeId).toBe(m.routeId);
   expect(rank(rows, "cheapest")[0]?.routeId).toBe(direct.routeId);
   expect(rank([{ ...rows[1]!, primaryHits: 1, uses: 100 }, rows[0]!], "cheapest")[0]?.routeId).toBe(
@@ -603,4 +629,323 @@ test("an interrupted submission cannot be replayed after recovery", async () => 
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown" });
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(budget(db()).daily.heldUsd).toBe(0.004);
+});
+
+test.each([
+  "offline",
+  "changed",
+])("live details on page one cannot move routes across offsets (%s)", async (issue) => {
+  setup();
+  const second = monid({
+    ...contract,
+    provider: "tikhub",
+    endpoint: "/api/v1/douyin/app/v3/fetch_one_video",
+    method: "GET",
+  });
+  expect(second.supported).toBe(true);
+  upsert(db(), [second]);
+  if (issue === "offline") fetcher.mockRejectedValueOnce(new Error("Offline"));
+  else reply({ ...contract, status: "disabled" });
+  const page = (offset: number) =>
+    search(
+      db(),
+      searchSchema.parse({ query: "douyin.video.detail", limit: 1, offset, filters: { gateway: "monid" } }),
+      decisions(db()),
+    );
+  const first = await page(0);
+  expect(first.nextOffset).toBe(1);
+  reply({
+    ...contract,
+    provider: second.provider,
+    endpoint: second.upstreamPath,
+    method: "GET",
+    input: {
+      queryParams: { type: "object", properties: { aweme_id: { type: "string" } }, required: ["aweme_id"] },
+    },
+  });
+  const next = await page(first.nextOffset!);
+  expect(next.results[0]?.availability).toBe("callable");
+  expect([first.results[0]?.routeId, next.results[0]?.routeId]).toEqual([item.routeId, second.routeId]);
+  expect(first.results[0]?.availability).toBe("catalog_only");
+  if (issue === "offline") expect(first.issues).toContain("monid detail");
+  expect(next.nextOffset).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  undefined,
+  "workspace",
+  "unrecognized",
+])("Monid billing source %s cannot authorize automatic or capped calls", async (credentialSource) => {
+  setup();
+  configure();
+  const unverified = { ...contract, credentialSource };
+  expect(decisions(db())(item).decisionHint).toBe("approval");
+  reply(unverified);
+  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({
+    decision: { auto: false, bounded: false },
+  });
+  reply(unverified);
+  await expect(call(db(), { ...args, maxCostUsd: 1 }, "agent")).rejects.toThrow(/ceiling/);
+  configure({ dailyUsd: 1 });
+  reply(unverified);
+  await expect(call(db(), args, "agent")).rejects.toThrow(/ceiling/);
+  configure({ dailyUsd: null, weeklyUsd: 1 });
+  reply(unverified);
+  await expect(call(db(), args, "agent")).rejects.toThrow(/ceiling/);
+  configure({ weeklyUsd: null });
+  reply(unverified);
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "approval" });
+  expect(fetcher.mock.calls.every(([url]) => url.endsWith("/inspect"))).toBe(true);
+});
+
+test("unconfirmed workspace charges survive a zero Monid receipt and later budget changes", async () => {
+  setup();
+  configure();
+  const workspace = { ...contract, credentialSource: "workspace" };
+  reply(workspace);
+  await call(db(), args, "agent");
+  const [{ runId }] = history(db()).pending;
+  reply(workspace);
+  reply({ ...done, credentialSource: "workspace", cost: price(0).amount, billing: undefined });
+  expect(await resolveApproval(db(), runId, true)).toMatchObject({
+    status: "ok",
+    actualUsd: null,
+    biller: expect.stringContaining("workspace"),
+  });
+  configure({ weeklyUsd: 1 });
+  expect(budget(db()).weekly).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: 0.004 });
+  reply(contract);
+  await expect(call(db(), { ...args, requestId: "second" }, "agent")).rejects.toThrow(/unconfirmed|unknown/);
+});
+
+test("an unexpected workspace receipt cannot settle a verified charge as free", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply({
+    ...done,
+    credentialSource: "workspace",
+    vendorReportedCost: price(0.009).amount,
+    cost: price(0).amount,
+    billing: undefined,
+  });
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({ status: "ok", actualUsd: 0.009, biller: expect.stringContaining("workspace") });
+  expect(budget(db()).daily.spentUsd).toBe(0.009);
+  expect(policy(db()).paused).toBe(true);
+});
+
+test("an explicitly billed platform fallback retains the gateway charge", async () => {
+  setup();
+  configure();
+  reply(contract);
+  reply({
+    ...done,
+    credentialSource: "platform",
+    byok: { credentialVersion: 1 },
+    vendorCalls: [{ credentialSource: "workspace", httpStatus: 401 }, { credentialSource: "platform" }],
+    cost: price(0.003).amount,
+    billing: undefined,
+  });
+  expect(await call(db(), args, "agent")).toMatchObject({
+    status: "ok",
+    actualUsd: 0.003,
+    biller: "Monid (fallback)",
+  });
+});
+
+test.each([
+  [404, 404],
+  [402, 502],
+])("Monid provider HTTP %i retains the verified run and settles the charge", async (code, status) => {
+  setup();
+  configure();
+  reply(contract);
+  const receipt = {
+    ...done,
+    providerResponse: { httpStatus: code },
+    cost: price(0.002).amount,
+    billing: undefined,
+  };
+  fetcher.mockResolvedValueOnce(Response.json(receipt, { status }));
+  const run = await call(db(), args, "agent");
+  expect(run).toMatchObject({ remoteId: done.runId, status: "failed", actualUsd: 0.002 });
+  expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.002, heldUsd: 0 });
+  expect(await getRun(db(), history(db()).recent[0]!.runId)).toMatchObject({
+    status: "failed",
+    actualUsd: 0.002,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+test.each([
+  {},
+  { provider: "other" },
+  { status: "RUNNING" },
+  { providerResponse: { httpStatus: 500 } },
+])("unverified non-2xx responses retain the reservation (%j)", async (change) => {
+  setup();
+  configure();
+  reply(contract);
+  const payload = Object.keys(change).length
+    ? { ...done, providerResponse: { httpStatus: 404 }, ...change }
+    : { message: "not found" };
+  fetcher.mockResolvedValueOnce(Response.json(payload, { status: 404 }));
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily.heldUsd).toBe(0.004);
+});
+
+test("a source change invalidates approval even when the Monid price stays the same", async () => {
+  setup();
+  reply({ ...contract, credentialSource: undefined });
+  await call(db(), args, "agent");
+  reply({ ...contract, credentialSource: "workspace" });
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/quote changed/);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+test.each([
+  { byok: { credentialVersion: 1 } },
+  { vendorCalls: [{ credentialSource: "workspace" }] },
+  { vendorReportedCost: price(0.001).amount },
+])("incomplete BYOK metadata is never a free platform receipt (%j)", async (evidence) => {
+  setup();
+  configure();
+  reply({ ...contract, ...evidence });
+  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({
+    decision: { auto: false, bounded: false },
+  });
+  reply(contract);
+  reply({ ...done, ...evidence, cost: price(0).amount, billing: undefined });
+  expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: null });
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+  expect(policy(db()).paused).toBe(true);
+});
+test("a verified zero-charge provider failure releases the reservation", async () => {
+  setup();
+  configure();
+  reply(contract);
+  fetcher.mockResolvedValueOnce(
+    Response.json(
+      { ...done, providerResponse: { httpStatus: 404 }, cost: price(0).amount, billing: undefined },
+      { status: 404 },
+    ),
+  );
+  expect(await call(db(), args, "ui")).toMatchObject({ status: "failed", actualUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0, unconfirmed: 0 });
+});
+
+test("polling an upstream job with a zero gateway cost cannot turn it into a free run", async () => {
+  setup();
+  const workspace = { ...contract, credentialSource: "workspace" };
+  reply(workspace);
+  await call(db(), args, "agent");
+  const [{ runId }] = history(db()).pending;
+  reply(workspace);
+  reply({ ...done, status: "RUNNING", credentialSource: "workspace", billing: undefined });
+  expect(await resolveApproval(db(), runId, true)).toMatchObject({ status: "pending" });
+  reply({ ...done, cost: price(0).amount, billing: undefined });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null });
+  expect(budget(db()).daily.unconfirmed).toBe(1);
+});
+
+function sftSearch(name: "reddit" | "x", fields: Record<string, unknown>) {
+  return {
+    ...contract,
+    provider: "sft",
+    endpoint: "/free/" + name + "/search",
+    input: {
+      bodyType: "json",
+      body: { type: "object", required: ["query"], properties: { query: { type: "string" }, ...fields } },
+    },
+  };
+}
+
+test("Monid cannot widen a reviewed search even if the live limit is open", async () => {
+  setup();
+  configure();
+  const live = sftSearch("x", { limit: { type: "integer" } });
+  const entry = monid(live);
+  upsert(db(), [entry]);
+  for (const input of [
+    { query: "Rome", limit: 90 },
+    { query: "x".repeat(301), limit: 1 },
+  ]) {
+    reply(live);
+    await expect(call(db(), { ...args, routeId: entry.routeId, input }, "agent")).rejects.toThrow(
+      /invalid parameter/,
+    );
+  }
+  expect(history(db()).recent).toHaveLength(0);
+  expect(fetcher.mock.calls.every(([url]) => url.endsWith("/inspect"))).toBe(true);
+});
+
+test("Monid combines live and reviewed field bounds and choices in both directions", () => {
+  const live = sftSearch("reddit", {
+    query: { type: "string", minLength: 3, maxLength: 500 },
+    limit: { type: "integer", minimum: 2, maximum: 40 },
+    sort: { type: "string", enum: ["hot", "new", "top"] },
+    postedWithin: { type: "string" },
+  });
+  expect(monid(live, true)).toMatchObject({
+    supported: true,
+    fields: [
+      { name: "query", minLength: 3, maxLength: 300 },
+      { name: "limit", minimum: 2, maximum: 25 },
+      { name: "sort", enum: ["new", "top"] },
+      { name: "postedWithin", enum: ["yesterday", "this-week", "this-month", "this-year", "all-time"] },
+    ],
+  });
+});
+test.each([
+  { limit: { type: "integer", minimum: 26 } },
+  { query: { type: "string", minLength: 301 } },
+  { sort: { type: "string", enum: ["unknown"] } },
+  { limit: { type: "integer", enum: [0, 99] } },
+  { limit: { type: "string" } },
+])("disjoint reviewed and live constraints disable the route (%j)", (fields) => {
+  expect(monid(sftSearch("reddit", fields), true).supported).toBe(false);
+});
+
+test.each([
+  {},
+  { ...routed, id: "treg.douyin.renamed" },
+])("a bad stale treg entry does not block the next listing or weekly refresh (%j)", async (endpoint) => {
+  const old = Date.now() - 8 * 86400000;
+  const second = { ...routed, id: "treg.douyin.second" };
+  upsert(db(), [treg(routed)], old);
+  upsert(db(), [treg(second)], old + 1);
+  fetcher.mockImplementation(async (url: string) => {
+    if (url.endsWith(routed.id)) return Response.json({ endpoint });
+    if (url.endsWith(second.id)) return Response.json({ endpoint: { ...second, name: "Refreshed" } });
+    return Response.json({ results: [] });
+  });
+  await synchronize(db(), "treg");
+  expect(db().select().from(sync).get()).toMatchObject({
+    error: null,
+    updated: expect.any(Number),
+    checkpoint: expect.any(Number),
+  });
+  expect(db().select().from(endpoints).orderBy(endpoints.rowid).all()).toMatchObject([
+    {
+      entry: {
+        supported: false,
+        limitations: expect.arrayContaining(["Listing unavailable at last check."]),
+      },
+    },
+    { entry: { name: "Refreshed" } },
+  ]);
+  expect(fetcher.mock.calls.some(([url]) => url.includes("q=xiaohongshu"))).toBe(true);
+});
+test.each([429, 503])("treg HTTP %i preserves the stale route for a later sync", async (status) => {
+  const old = Date.now() - 8 * 86400000;
+  upsert(db(), [treg(routed)], old);
+  reply({ results: [] });
+  fetcher.mockResolvedValueOnce(new Response(null, { status }));
+  await synchronize(db(), "treg");
+  expect(db().select().from(sync).get()).toMatchObject({
+    checkpoint: null,
+    updated: null,
+    error: expect.stringContaining(String(status)),
+  });
+  expect(db().select().from(endpoints).get()).toMatchObject({ updated: old, entry: { supported: true } });
 });

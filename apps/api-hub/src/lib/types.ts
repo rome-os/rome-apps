@@ -32,6 +32,8 @@ export type Endpoint = {
   priceUsd: number | null;
   unit: string;
   fixed: boolean;
+  // Only a live, authenticated Monid inspection may set this flag.
+  platformBillingConfirmed?: boolean;
   method?: string;
   upstreamPath?: string;
 };

@@ -141,11 +141,20 @@ allow(
   ],
 );
 
+export const monidPlatformBiller = "Monid";
+const uncertainBiller = "Monid / workspace key";
+
 function usd(val: unknown) {
   const a = record(val);
   if (a.currency !== "USD" || typeof a.value !== "number") return null;
   return money(
-    a.unit === "MICRO_DOLLAR" ? a.value / 1e6 : a.unit == null || a.unit === "DOLLAR" ? a.value : null,
+    a.unit === "MICRO_DOLLAR"
+      ? a.value / 1e6
+      : a.unit === "CENT"
+        ? a.value / 100
+        : a.unit == null || a.unit === "DOLLAR"
+          ? a.value
+          : null,
   );
 }
 const param = z.object({
@@ -157,6 +166,34 @@ const param = z.object({
   minLength: z.number().optional(),
   maxLength: z.number().optional(),
 });
+// Intersect both contracts before exposing fields to search, approval and submission.
+function intersectParam(live: Field, reviewed: Param): Field | null {
+  if (live.type !== reviewed.type) return null;
+  const field = { ...live };
+  if (field.type === "integer") {
+    field.minimum = Math.ceil(Math.max(reviewed.minimum ?? 0, field.minimum ?? -Infinity));
+    field.maximum = Math.floor(Math.min(reviewed.maximum ?? 100, field.maximum ?? Infinity));
+    if (field.minimum > field.maximum) return null;
+  } else if (field.type === "string") {
+    field.minLength = Math.ceil(Math.max(reviewed.minLength ?? 1, field.minLength ?? 1));
+    field.maxLength = Math.floor(Math.min(reviewed.maxLength ?? 2048, field.maxLength ?? 2048));
+    if (field.minLength > field.maxLength) return null;
+  }
+  const choices = live.enum ?? reviewed.enum;
+  if (choices) {
+    field.enum = choices.filter((v) => {
+      if (reviewed.enum && !reviewed.enum.includes(v)) return false;
+      if (field.type === "integer")
+        return typeof v === "number" && Number.isSafeInteger(v) && v >= field.minimum! && v <= field.maximum!;
+      if (field.type === "string")
+        return typeof v === "string" && v.length >= field.minLength! && v.length <= field.maxLength!;
+      return typeof v === field.type;
+    });
+    if (!field.enum.length) return null;
+  }
+  return field;
+}
+
 export function monid(value: unknown, live = false): Endpoint {
   const r = record(value),
     provider = text(r.provider),
@@ -180,23 +217,31 @@ export function monid(value: unknown, live = false): Endpoint {
     schema = record(input[slot]);
   const props = record(schema.properties),
     required = z.array(z.string()).safeParse(schema.required ?? []).data;
+  let incompatible = false;
   const fields: Field[] = live
     ? Object.entries(props).flatMap(([name, obj]) => {
+        const reviewed = policy?.fields.find((v) => v.name === name);
+        if (policy && !reviewed) return [];
         const f = param.safeParse(obj);
-        if (!f.success || (policy && !policy.fields.some((v) => v.name === name && v.type === f.data.type)))
+        if (!f.success) {
+          if (reviewed) incompatible = true;
           return [];
-        return [
-          {
-            ...f.data,
-            name,
-            description: text(f.data.description),
-            required: !!required?.includes(name) || name === policy?.fields[0]?.name,
-          },
-        ];
+        }
+        const field = {
+          ...f.data,
+          name,
+          description: text(f.data.description),
+          required: !!required?.includes(name) || name === policy?.fields[0]?.name,
+        };
+        if (!reviewed) return [field];
+        const effective = intersectParam(field, reviewed);
+        if (!effective) incompatible = true;
+        return effective ? [effective] : [];
       })
     : (policy?.fields.map((v, i) => ({ ...v, required: i === 0 })) ?? []);
   const supported =
     !!policy &&
+    !incompatible &&
     fixed &&
     (!r.status || r.status === "active") &&
     (!live ||
@@ -206,7 +251,21 @@ export function monid(value: unknown, live = false): Endpoint {
         fields.some((f) => f.name === policy.fields[0]?.name) &&
         required.every((k) => fields.some((f) => f.name === k)) &&
         Object.keys(input).every((k) => k === slot || (k === "bodyType" && input.bodyType === "json"))));
+  // Public offers have no account context. Inspect does not guarantee a billing source.
+  // A platform price or a wallet balance alone says nothing about workspace credentials.
+  const platformBillingConfirmed =
+    live &&
+    r.credentialSource === "platform" &&
+    r.byok == null &&
+    r.vendorCalls == null &&
+    r.vendorReportedCost == null &&
+    r.fallbackReason == null;
   const limitations: string[] = [];
+  if (!platformBillingConfirmed && supported) {
+    limitations.push(
+      "The listed rate covers Monid only. A workspace key may bill the upstream account separately.",
+    );
+  }
   if (nativeId === "everyinfra:/douyin/video_stats")
     limitations.push("The completion rate is a fraction between 0 and 1. Media links are not included.");
   if (nativeId === "everyinfra:/douyin/video")
@@ -229,7 +288,12 @@ export function monid(value: unknown, live = false): Endpoint {
         ? "Read " + operation(path).replaceAll(".", " ") + " using " + policy.fields[0]!.name + "."
         : "No summary supplied by Monid."),
     provider,
-    biller: "Monid",
+    platformBillingConfirmed,
+    biller: platformBillingConfirmed
+      ? monidPlatformBiller
+      : live && r.credentialSource === "workspace"
+        ? provider + " (workspace key)"
+        : uncertainBiller,
     method,
     priceUsd: fixed ? priceUsd : null,
     unit: fixed ? "call" : text(p.type) || "unknown",
@@ -257,6 +321,32 @@ export async function inspectMonid(e: Endpoint, key: string) {
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
   return { entry, schema: row.input, pricing: row.price };
 }
+function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome, "actual" | "biller"> {
+  const { provider } = entry;
+  const billing = record(row.billing);
+  const gatewayCost = usd(row.cost) ?? usd(billing.reportedCost) ?? usd(billing.actualCost);
+  const calls = Array.isArray(row.vendorCalls) ? row.vendorCalls.map(record) : [];
+  const last = calls.at(-1)?.credentialSource;
+  const source = row.credentialSource ?? last;
+  const workspace =
+    row.byok != null || calls.some((c) => c.credentialSource === "workspace") || row.fallbackReason != null;
+  const uncertain = { actual: null, biller: uncertainBiller };
+  if (last != null && last !== source) return uncertain;
+  if (source === "workspace") {
+    // The gateway can charge zero while the upstream account is charged independently.
+    const vendorCost = usd(row.vendorReportedCost);
+    if (gatewayCost !== null && gatewayCost !== 0) return uncertain;
+    return { actual: vendorCost === null ? null : micro(vendorCost), biller: provider + " (workspace key)" };
+  }
+  if (row.vendorReportedCost != null || (source !== "platform" && (source != null || workspace)))
+    return uncertain;
+  // A zero gateway receipt cannot clear an unverified upstream charge, including on a later poll.
+  if (source == null && gatewayCost === 0 && entry.biller !== monidPlatformBiller && row.status !== "BLOCKED")
+    return uncertain;
+  // Ordinary platform receipts omit the optional BYOK fields. Keep in-flight quotes intact.
+  if (gatewayCost === null) return { actual: null };
+  return { actual: micro(gatewayCost), biller: workspace ? "Monid (fallback)" : monidPlatformBiller };
+}
 export async function runMonid(
   e: Endpoint,
   key: string,
@@ -265,7 +355,7 @@ export async function runMonid(
   remote?: string,
 ): Promise<Outcome> {
   const path = e.nativeId.slice(e.provider.length + 1);
-  const { row } = remote
+  const { row, res } = remote
     ? await request("monid", "/v1/runs/" + id.parse(remote), key)
     : await request(
         "monid",
@@ -288,9 +378,18 @@ export async function runMonid(
   )
     throw new RequestError("Run identity changed.");
   const code = record(row.providerResponse).httpStatus;
-  const failed = typeof code === "number" && (code < 200 || code >= 300);
   const status = text(row.status);
-  const cost = usd(record(row.billing).actualCost) ?? usd(row.cost);
+  // Provider 402 is relayed as 502. An unrelated gateway error cannot settle a reservation.
+  if (
+    !res.ok &&
+    (row.status !== "COMPLETED" ||
+      row.provider !== e.provider ||
+      row.endpoint !== path ||
+      (code === 402 ? 502 : code) !== res.status)
+  ) {
+    throw new RequestError("Unverified Monid run receipt.", 502);
+  }
+  const failed = typeof code === "number" && (code < 200 || code >= 300);
   return {
     remoteId,
     status:
@@ -299,7 +398,7 @@ export async function runMonid(
         : status === "COMPLETED"
           ? "ok"
           : "pending",
-    actual: cost === null ? null : micro(cost),
+    ...settlement(row, e),
     data: row.output,
   };
 }

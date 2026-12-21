@@ -8,7 +8,7 @@ import { current, inspect } from "./catalog.js";
 import { dollars, id, micro, RequestError, validate } from "./common.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
-import { runMonid } from "./monid.js";
+import { monidPlatformBiller, runMonid } from "./monid.js";
 import { runTreg } from "./treg.js";
 import type { Endpoint, Outcome } from "./types.js";
 
@@ -165,6 +165,7 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", ap
         e.fields,
         e.identity,
         e.fixed,
+        e.platformBillingConfirmed,
         e.limitations,
         state.policy,
       ]);
@@ -272,7 +273,11 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
         .where(eq(runs.id, r.id))
         .returning()
         .get();
-      if (result.gateway === "monid" && result.actual !== null && result.actual > result.reserved) {
+      const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+      if (
+        result.gateway === "monid" &&
+        (changedBiller || (result.actual !== null && result.actual > result.reserved))
+      ) {
         const next = { ...policy(db), paused: true };
         tx.insert(settings)
           .values({ id: 1, policy: next })
@@ -294,7 +299,8 @@ export async function getRun(db: DrizzleDb, runId: string) {
   if (!row.remoteId || row.status !== "pending") return view(row);
   const a = account(db, row.gateway);
   if (row.revision !== a?.revision) throw new RequestError("Original connection no longer available.");
-  const entry = current(db, row.routeId);
+  // Check settlement against the original billing route, independent of later catalog refreshes.
+  const entry = { ...current(db, row.routeId), biller: row.biller };
   const result = await execute(entry, credential(db, row.gateway, true)!, {}, row.id, row.remoteId);
   return finish(db, row, result);
 }

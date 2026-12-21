@@ -5,6 +5,7 @@ import { dollars, micro } from "./common.js";
 import type { Endpoint, Policy } from "./types.js";
 import type { Decision } from "./catalog.js";
 import { account } from "./accounts.js";
+import { monidPlatformBiller } from "./monid.js";
 export const policySchema = z.strictObject({
   dailyUsd: dollars.nullable(),
   weeklyUsd: dollars.nullable(),
@@ -66,7 +67,8 @@ export function budget(db: DrizzleDb, now = Date.now()) {
       held: number;
       unconfirmed: number;
     }>(sql`select coalesce(sum(actual),0) spent,
- coalesce(sum(case when actual is null then reserved else 0 end),0) held, count(*) filter(where gateway!='monid' and actual is null) unconfirmed
+ coalesce(sum(case when actual is null then reserved else 0 end),0) held,
+ count(*) filter(where actual is null and (gateway!='monid' or biller!=${monidPlatformBiller})) unconfirmed
  from api_hub__runs where submitted>=${start}`)!;
     return {
       unconfirmed,
@@ -82,7 +84,7 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>) {
   const { policy: p, daily, weekly } = state;
   const cost = e.priceUsd == null ? null : micro(e.priceUsd);
   // Team BYOK charges and fal's unit rate cannot be capped by a gateway quote.
-  const bounded = e.gateway === "monid" && e.fixed && cost !== null;
+  const bounded = e.gateway === "monid" && e.platformBillingConfirmed === true && e.fixed && cost !== null;
   const deny = (reason: string) => ({ allowed: false, auto: false, reason, bounded });
   if (!e.supported) return deny("Catalog only. No reviewed execution contract.");
   if (p.paused) return deny("Spending is paused.");
