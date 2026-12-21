@@ -142,6 +142,7 @@ allow(
 );
 
 export const monidPlatformBiller = "Monid";
+export const workspaceKeySuffix = " (workspace key)";
 const uncertainBiller = "Monid / workspace key";
 
 // https://monid.ai/openapi.json — InspectResponse and EndpointByok. Only authenticated
@@ -306,7 +307,7 @@ export function monid(value: unknown, live = false): Endpoint {
     biller: platformBillingConfirmed
       ? monidPlatformBiller
       : workspace
-        ? provider + " (workspace key)"
+        ? provider + workspaceKeySuffix
         : uncertainBiller,
     method,
     priceUsd: fixed ? priceUsd : null,
@@ -350,7 +351,7 @@ function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome
     // The gateway can charge zero while the upstream account is charged independently.
     const vendorCost = usd(row.vendorReportedCost);
     if (gatewayCost !== null && gatewayCost !== 0) return uncertain;
-    return { actual: vendorCost === null ? null : micro(vendorCost), biller: provider + " (workspace key)" };
+    return { actual: vendorCost === null ? null : micro(vendorCost), biller: provider + workspaceKeySuffix };
   }
   if (row.vendorReportedCost != null || (source !== "platform" && (source != null || workspace)))
     return uncertain;
@@ -361,6 +362,24 @@ function settlement(row: Record<string, unknown>, entry: Endpoint): Pick<Outcome
   if (gatewayCost === null) return { actual: null };
   return { actual: micro(gatewayCost), biller: workspace ? "Monid (fallback)" : monidPlatformBiller };
 }
+
+// Only these gateway errors prove that no run started. Providers can return the same
+// HTTP statuses with a billable run receipt. A 409 can refer to a run in progress.
+const gatewayError = z.strictObject({
+  message: z.string(),
+  hints: z.record(z.string(), z.unknown()).optional(),
+});
+const refusedBeforeRun = z.discriminatedUnion("code", [
+  gatewayError.extend({ code: z.literal(400), errorCode: z.literal("MAX_COST_EXCEEDED") }),
+  gatewayError.extend({ code: z.literal(402), errorCode: z.literal("WALLET_INSUFFICIENT_FUNDS") }),
+  gatewayError.extend({
+    code: z.literal(410),
+    errorCode: z.literal("ENDPOINT_RETIRED"),
+    deprecation: z.object({ target: z.string(), message: z.string() }).optional(),
+  }),
+  gatewayError.extend({ code: z.literal(429), errorCode: z.literal("RATE_LIMITED") }),
+]);
+
 export async function runMonid(
   e: Endpoint,
   key: string,
@@ -386,15 +405,7 @@ export async function runMonid(
         },
         { "Idempotency-Key": runId },
       );
-  // A gateway price refusal happens before Monid creates a run. A provider 400 still has a run ID.
-  if (
-    !remote &&
-    res.status === 400 &&
-    row.errorCode === "MAX_COST_EXCEEDED" &&
-    row.code === 400 &&
-    typeof row.message === "string" &&
-    Object.keys(row).every((k) => ["code", "message", "errorCode", "hints"].includes(k))
-  ) {
+  if (!remote && !res.ok && row.code === res.status && refusedBeforeRun.safeParse(row).success) {
     return { status: "failed", actual: 0 };
   }
   const remoteId = id.parse(row.runId);

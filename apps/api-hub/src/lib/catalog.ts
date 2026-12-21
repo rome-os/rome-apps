@@ -4,7 +4,7 @@ import { endpoints, sync } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { RequestError, message, publicInput } from "./common.js";
 import { fal, falPage, inspectFal } from "./fal.js";
-import { monid, monidPage, inspectMonid } from "./monid.js";
+import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix } from "./monid.js";
 import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
@@ -274,9 +274,15 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
   const f = args.filters;
   const terms = [...tokens, ...(alternate ? [alternate] : [])];
   const needle = terms.map((t) => '"' + t + '"*').join(" OR ");
-  const filter = Object.entries(f ?? {}).map(
-    ([k, v]) => sql` and lower(json_extract(e.entry,${"$." + k}))=lower(${v})`,
-  );
+  const filter = Object.entries(f ?? {}).map(([k, v]) => {
+    const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
+    // A public Monid listing cannot identify the connected account's billing source.
+    if (k === "biller" && account(db, "monid")?.encrypted) {
+      return sql` and (${match} or (e.gateway='monid' and json_extract(e.entry,'$.supported')=1 and
+        lower(${v}) in (lower(${monidPlatformBiller}),lower(json_extract(e.entry,'$.provider') || ${workspaceKeySuffix}))))`;
+    }
+    return sql` and ${match}`;
+  });
   const rows = db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
  (select count(*) from api_hub__runs r where r.route_id=e.route_id and r.status='ok' and r.completed>=${Date.now() - 30 * day}) as uses
  from api_hub__search join api_hub__endpoints e on e.rowid=api_hub__search.rowid
@@ -386,26 +392,41 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     rows.items.map((r) => candidate(r, r.entry)),
     args.sort,
   );
-  // Live inspection changes the hints on this page, never the offsets of other pages.
+  async function enrich(e: Candidate) {
+    if (e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return e;
+    try {
+      return candidate(e, (await inspect(db, e.routeId)).entry);
+    } catch {
+      issues.push(e.gateway + " detail");
+      return candidate(e, {
+        ...e,
+        supported: false,
+        limitations: [...e.limitations, "Unable to verify current contract."],
+      });
+    }
+  }
+  // Keep the catalog order. For an explicit biller filter, resolve Monid identities
+  // in small batches only until the requested page and one more match are known.
   const next = args.offset + args.limit;
+  const biller = args.filters?.biller?.toLowerCase();
+  let matches = ranked;
+  if (biller !== undefined) {
+    matches = [];
+    for (let i = 0; i < ranked.length && matches.length <= next; i += 5) {
+      const batch = await Promise.all(
+        ranked.slice(i, i + 5).map((e) => (e.gateway === "monid" ? enrich(e) : e)),
+      );
+      matches.push(...batch.filter((e) => e.biller.toLowerCase() === biller));
+    }
+  }
   const results = await Promise.all(
-    ranked.slice(args.offset, next).map(async (e, i) => {
-      if (i >= 5 || e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return e;
-      try {
-        return candidate(e, (await inspect(db, e.routeId)).entry);
-      } catch {
-        issues.push(e.gateway + " detail");
-        return candidate(e, {
-          ...e,
-          supported: false,
-          limitations: [...e.limitations, "Unable to verify current contract."],
-        });
-      }
-    }),
+    matches
+      .slice(args.offset, next)
+      .map((e, i) => (i >= 5 || (biller !== undefined && e.gateway === "monid") ? e : enrich(e))),
   );
   return {
     results,
-    nextOffset: ranked.length > next ? next : null,
+    nextOffset: matches.length > next ? next : null,
     issues: [...new Set(issues)],
     limited: rows.limited,
   };

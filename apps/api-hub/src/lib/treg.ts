@@ -79,7 +79,7 @@ export function treg(value: unknown): Endpoint {
     cost.type === "per_call" &&
     !cost.varies;
   const input = record(r.input),
-    props = record(input[routed ? "body" : "queryParams"] ?? input.body);
+    props = record(r.method === "GET" ? input.queryParams : input.body);
   const identities = route?.[0] ?? tool?.[1] ?? [],
     allowed = [...identities, ...(route?.[1] ?? tool?.[2] ?? [])];
   const fields: Field[] = Object.entries(props).flatMap(([name, val]) => {
@@ -205,6 +205,24 @@ export async function runTreg(
     +cost > 0
       ? +cost
       : null;
+  // Only a gateway refusal before dispatch rules out a separate vendor charge.
+  if (
+    !remote &&
+    res.status === 402 &&
+    header("Error") === "1" &&
+    (row.error ?? row.code) === "route_max_cost" &&
+    !pending &&
+    !failed &&
+    !served &&
+    !via &&
+    !header("Idempotent-Replay") &&
+    (cost === null || cost === "0") &&
+    !row.charged &&
+    !row.charged_micro &&
+    !record(row._treg).charged_micro
+  ) {
+    return { status: "failed", actual: 0, remoteId, biller: "treg" };
+  }
   if (!res.ok && (pending || !remoteId || header("Error") === "1" || (!failed && charge === null))) {
     return { status: "unknown", remoteId, actual: null };
   }

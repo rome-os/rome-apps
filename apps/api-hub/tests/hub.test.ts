@@ -787,6 +787,8 @@ test.each([
   [404, 404],
   [402, 502],
   [408, 408],
+  [410, 410],
+  [429, 429],
 ])("Monid provider HTTP %i retains the verified run and settles the charge", async (code, status) => {
   setup();
   configure();
@@ -1038,8 +1040,19 @@ const timeoutReceipt = {
   status: "TIMED_OUT",
 };
 const priceRefusal = { errorCode: "MAX_COST_EXCEEDED", code: 400, message: "Estimate exceeds maxCost." };
+const rateRefusal = { code: 429, errorCode: "RATE_LIMITED", message: "Try later.", hints: {} };
+const walletRefusal = { code: 402, errorCode: "WALLET_INSUFFICIENT_FUNDS", message: "Insufficient funds." };
+const retiredRefusal = {
+  code: 410,
+  errorCode: "ENDPOINT_RETIRED",
+  message: "Retired.",
+  deprecation: { target: "everyinfra#/douyin/video", message: "Replaced.", query: "douyin video" },
+};
 test.each([
   [400, priceRefusal, null],
+  [402, walletRefusal, null],
+  [410, retiredRefusal, null],
+  [429, rateRefusal, null],
   [408, timeoutReceipt, timeoutReceipt.runId],
 ] as const)("verified Monid HTTP %i releases the hold without charging", async (status, receipt, remoteId) => {
   setup();
@@ -1052,7 +1065,28 @@ test.each([
   expect(await call(db(), args, "agent")).toMatchObject({ status: "failed" });
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
+test("Monid rate and wallet refusals leave both budgets available for the next request", async () => {
+  setup();
+  configure({ dailyUsd: 0.008, weeklyUsd: 0.008 });
+  for (const refusal of [rateRefusal, walletRefusal]) {
+    reply(contract);
+    fetcher.mockResolvedValueOnce(Response.json(refusal, { status: refusal.code }));
+    await call(db(), { ...args, requestId: refusal.errorCode }, "agent");
+  }
+  for (const usage of [budget(db()).daily, budget(db()).weekly]) {
+    expect(usage).toMatchObject({ heldUsd: 0, spentUsd: 0, remainingUsd: 0.008 });
+  }
+  reply(contract);
+  reply(done);
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "ok", actualUsd: 0.003 });
+});
 test.each([
+  [409, { code: 409, errorCode: "IDEMPOTENCY_KEY_IN_USE", message: "Starting." }],
+  [429, { ...rateRefusal, code: 402 }],
+  [429, { ...rateRefusal, errorCode: "WALLET_INSUFFICIENT_FUNDS" }],
+  [429, { ...rateRefusal, runId: "possibly-running" }],
+  [402, { ...walletRefusal, billing: { actualCost: price(0.001).amount } }],
+  [410, { ...retiredRefusal, deprecation: "unknown" }],
   [400, { ...priceRefusal, runId: "contradiction" }],
   [400, { ...priceRefusal, cost: price(0.002).amount }],
   [408, { ...timeoutReceipt, endpoint: "/other" }],
@@ -1103,4 +1137,119 @@ test("a verified timeout does not erase potential workspace charges", async () =
   const failed = await resolveApproval(db(), history(db()).pending[0]!.runId, true);
   expect(failed).toMatchObject({ status: "failed", actualUsd: null, remoteId: timeoutReceipt.runId });
   expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004 });
+});
+
+test("a synchronous treg charge survives unreadable output without boosting route frequency", async () => {
+  const run = await approvedTreg(
+    new Response("x".repeat(4 * 1024 * 1024 + 1), {
+      headers: {
+        "X-Treg-Call-Id": "large-1",
+        "X-Treg-Cost-Micro": "1300",
+      },
+    }),
+  );
+  expect(run).toMatchObject({ status: "unknown", remoteId: "large-1", actualUsd: 0.0013 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.0013, heldUsd: 0, unconfirmed: 0 });
+  const page = await search(
+    db(),
+    searchSchema.parse({ query: "douyin.video.detail", filters: { gateway: "treg" } }),
+    decisions(db()),
+  );
+  expect(page.results[0]?.uses).toBe(0);
+});
+
+test("only treg's authenticated route ceiling refusal releases the reservation", async () => {
+  const run = await approvedTreg(
+    Response.json(
+      { error: "route_max_cost", message: "Above limit" },
+      { status: 402, headers: { "X-Treg-Error": "1" } },
+    ),
+  );
+  expect(run).toMatchObject({ status: "failed", actualUsd: 0 });
+  configure({ dailyUsd: 1, weeklyUsd: 1 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, unconfirmed: 0, remainingUsd: 1 });
+});
+test.each([
+  [402, {}, "route_max_cost"],
+  [402, { "X-Treg-Error": "1", "X-Treg-Cost-Micro": "1300" }, "route_max_cost"],
+  [402, { "X-Treg-Error": "1" }, "unknown"],
+  [429, { "X-Treg-Error": "1" }, "route_max_cost"],
+] as const)("ambiguous treg error keeps the hold (case %#)", async (status, headers, error) => {
+  const run = await approvedTreg(Response.json({ error }, { status, headers }));
+  expect(run).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+});
+
+test("a contradictory treg ceiling refusal cannot erase a reported charge", async () => {
+  const run = await approvedTreg(
+    Response.json(
+      { error: "route_max_cost", charged_micro: 1300 },
+      { status: 402, headers: { "X-Treg-Error": "1" } },
+    ),
+  );
+  expect(run).toMatchObject({ status: "unknown", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+});
+
+test("a reviewed treg GET cannot move its identity field into the body", async () => {
+  const fields = { aweme_id: { type: "string", required: true } };
+  const valid = {
+    provider: "tikhub",
+    id: "tikhub.douyin-app-v3-fetch-one-video",
+    method: "GET",
+    kind: "data",
+    path: "/api/v1/douyin/app/v3/fetch_one_video",
+    cost: { type: "per_call", currency: "USD", usd: 0.001 },
+    input: { queryParams: fields },
+  };
+  const changed = { ...valid, input: { body: fields } };
+  expect(treg(changed).supported).toBe(false);
+  setup("treg");
+  upsert(db(), [treg(valid)]);
+  reply({ endpoint: valid });
+  await call(db(), { ...args, routeId: treg(valid).routeId, input: { aweme_id: "123" } }, "agent");
+  reply({ endpoint: changed });
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/executable/);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+test("Monid biller filters use the inspected identity before paging", async () => {
+  setup();
+  const second = monid({ ...contract, endpoint: "/douyin/transcript" });
+  const third = monid({ ...contract, endpoint: "/douyin/profile" });
+  upsert(db(), [second, third]);
+  fetcher.mockImplementation(async (url: string, request) => {
+    if (!url.endsWith("/inspect")) return Response.json({ items: [] });
+    const { endpoint } = JSON.parse(request.body);
+    const username = endpoint === "/douyin/profile";
+    const payload = endpoint === contract.endpoint ? workspace : contract;
+    return Response.json({
+      ...payload,
+      endpoint,
+      ...(username
+        ? { input: { body: { type: "object", properties: { user_id: { type: "string" } } } } }
+        : {}),
+    });
+  });
+  const page = (biller: string, offset = 0) =>
+    search(
+      db(),
+      searchSchema.parse({
+        query: "douyin",
+        filters: { gateway: "monid", biller },
+        limit: 1,
+        offset,
+      }),
+      decisions(db()),
+    );
+  const first = await page("monid");
+  expect(first.nextOffset).toBe(1);
+  const next = await page("Monid", 1);
+  expect(next.nextOffset).toBeNull();
+  expect([first.results[0]?.biller, next.results[0]?.biller]).toEqual(["Monid", "Monid"]);
+  expect(new Set([first.results[0]?.routeId, next.results[0]?.routeId])).toEqual(
+    new Set([second.routeId, third.routeId]),
+  );
+  expect((await page("everyinfra (workspace key)")).results[0]?.routeId).toBe(item.routeId);
+  expect((await page(item.biller)).results).toEqual([]);
 });

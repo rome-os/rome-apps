@@ -269,7 +269,8 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
         .set({
           status: outcome.status,
           completed: final ? Date.now() : null,
-          actual: final ? outcome.actual : null,
+          // A verified synchronous charge survives an unreadable provider result.
+          actual: outcome.status === "pending" ? null : outcome.actual,
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
