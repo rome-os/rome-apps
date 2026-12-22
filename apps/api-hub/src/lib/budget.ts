@@ -143,7 +143,7 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnl
   // Team BYOK charges and fal's unit rate cannot be capped by a gateway quote.
   const bounded = e.gateway === "monid" && e.platformBillingConfirmed === true && e.fixed && cost !== null;
   const deny = (reason: string) => ({ allowed: false, auto: false, reason, bounded });
-  if (!e.supported) return deny("Catalog only. No reviewed execution contract.");
+  if (!e.supported) return deny("This endpoint cannot run here.");
   if (p.paused) return deny("Spending is paused.");
   for (const period of [daily, weekly]) {
     if (period.remainingUsd === null) continue;
@@ -152,6 +152,8 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnl
     if (cost !== null && cost > micro(period.remainingUsd)) return deny("Insufficient remaining budget.");
   }
   const approval = (reason: string) => ({ allowed: true, auto: false, bounded, reason });
+  // Only calls the platform itself describes as reads can skip approval.
+  if (e.effect !== "read") return approval("Confirm a call that may change data");
   if (!bounded) return approval("Confirm uncertain final cost");
   if (!p.allowReads) return approval("Automatic public reads are disabled");
   if (cost >= micro(p.autoBelowUsd))

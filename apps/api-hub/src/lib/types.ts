@@ -1,16 +1,22 @@
 export const gateways = ["fal", "monid", "treg"] as const;
 export type Gateway = (typeof gateways)[number];
 export type Field = {
+  // Unique within the endpoint. `key` keeps the published name if two slots share one.
   name: string;
+  key?: string;
+  in: "path" | "query" | "body";
+  // string, integer, number, boolean, or json for nested and mixed values.
   type: string;
   required: boolean;
   description?: string;
+  example?: unknown;
+  default?: unknown;
+  schema?: unknown;
   enum?: (string | number | boolean)[];
   minimum?: number;
   maximum?: number;
   minLength?: number;
   maxLength?: number;
-  pattern?: string;
 };
 export type Endpoint = {
   routeId: string;
@@ -30,8 +36,14 @@ export type Endpoint = {
   limitations: string[];
   outputSummary?: string;
   fields: Field[];
+  // At least one of these inputs is needed.
   identity?: string[];
+  // False until the platform's input contract has been read.
+  detailed: boolean;
+  // What the platform says the call does. Anything it leaves open stays unknown.
+  effect: "read" | "write" | "unknown";
   supported: boolean;
+  unsupportedReason?: "retired" | "inputs" | "files";
   priceUsd: number | null;
   priceBasis?: { type: "per_call" | "per_success"; unit: "call"; per: 1; varies?: boolean };
   unit: string;
@@ -49,7 +61,8 @@ export type Policy = {
   paused: boolean;
   timeZone: string;
 };
-export type Input = Record<string, string | number | boolean>;
+export type InputValue = string | number | boolean | unknown[] | Record<string, unknown>;
+export type Input = Record<string, InputValue>;
 export type RunStatus =
   | "approval"
   | "rejected"

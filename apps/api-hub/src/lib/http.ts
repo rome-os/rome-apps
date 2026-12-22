@@ -61,7 +61,13 @@ export async function request(
   key?: string,
   body?: unknown,
   extra: Record<string, string> = {},
+  method = body === undefined ? "GET" : "POST",
 ) {
+  const pathname = path.split("?", 1)[0]!;
+  const monidRun = host === "monid" && pathname === "/v1/run" && body !== undefined;
+  const tregCall = host === "treg" && pathname.startsWith("/call/");
+  // Providers can work for a while before answering a synchronous call.
+  const runs = monidRun || tregCall;
   try {
     const headers: Record<string, string> = { Accept: "application/json", ...extra };
     if (key) {
@@ -72,15 +78,12 @@ export async function request(
     const res = await fetch(origins[host] + path, {
       headers,
       redirect: "error",
-      method: body === undefined ? "GET" : "POST",
+      method,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(body === undefined ? 10000 : 30000),
+      signal: AbortSignal.timeout(runs ? 100000 : body === undefined ? 10000 : 30000),
     });
     // A synchronous Monid run mirrors the provider status. Its adapter verifies the
     // returned run envelope before accepting a non-success response as a receipt.
-    const pathname = path.split("?", 1)[0]!;
-    const monidRun = host === "monid" && pathname === "/v1/run" && body !== undefined;
-    const tregCall = host === "treg" && pathname.startsWith("/call/");
     const tregRefusal = tregCall && res.headers.get("X-Treg-Error") === "1";
     if (!res.ok && !monidRun && !tregRefusal) {
       await res.body?.cancel();

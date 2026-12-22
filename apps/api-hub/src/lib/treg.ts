@@ -1,94 +1,11 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import {
-  dollars,
-  fieldSchema,
-  liveField,
-  readField,
-  intersectParam,
-  id,
-  modelInfo,
-  money,
-  makeRoute,
-  operation,
-  record,
-  RequestError,
-  text,
-} from "./common.js";
+import { dollars, id, modelInfo, money, makeRoute, operation, record, RequestError, text } from "./common.js";
+import { distinct, readField, split } from "./contract.js";
 import { request, query } from "./http.js";
 
-// Reviewed public read contracts from the standalone treg app. Catalog entries cannot widen them.
-const routes = new Map<string, [identities: string[], filters?: string[]]>([
-  ["bilibili.search.videos", [["q"], ["limit"]]],
-  ["bilibili.video.comments", [["aid", "bvid"]]],
-  ["douyin.search.videos", [["q"], ["limit", "cursor"]]],
-  ["douyin.search.users", [["q"], ["limit", "cursor"]]],
-  ["douyin.user.videos", [["sec_uid"], ["limit", "cursor"]]],
-  ["douyin.video.comments", [["video_id"], ["cursor", "limit"]]],
-  ["douyin.video.detail", [["video_id", "url"]]],
-  ["google.serp.organic", [["q"], ["country", "language", "limit"]]],
-  ["instagram.hashtag.posts", [["hashtag"], ["cursor"]]],
-  ["instagram.post.detail", [["shortcode", "url", "post_id"]]],
-  ["instagram.search.users", [["q"], ["cursor"]]],
-  ["instagram.user.profile", [["username", "user_id"]]],
-  ["instagram.user.posts", [["username", "user_id"], ["cursor"]]],
-  [
-    "instagram.user.reels",
-    [
-      ["username", "user_id"],
-      ["limit", "cursor"],
-    ],
-  ],
-  ["reddit.search.posts", [["q"], ["sort"]]],
-  ["tiktok.search.videos", [["q"], ["limit", "cursor"]]],
-  ["tiktok.user.videos", [["sec_uid"], ["limit", "cursor"]]],
-  ["tiktok.video.detail", [["video_id", "url"]]],
-  ["x.search.posts", [["q"], ["cursor"]]],
-  ["x.user.posts", [["username", "user_id"], ["cursor"]]],
-  ["x.user.profile", [["username", "user_id"]]],
-  ["xiaohongshu.note.comments", [["note_id"]]],
-  ["xiaohongshu.user.notes", [["user_id"]]],
-  ["youtube.channel.videos", [["channel_id"], ["cursor"]]],
-  ["youtube.search.videos", [["q"], ["cursor"]]],
-  ["youtube.video.comments", [["video_id", "url"], ["cursor"]]],
-  ["youtube.video.detail", [["video_id", "url"]]],
-]);
-const direct = new Map<string, [string, string[], string[]?]>([
-  ["bilibili-web-fetch-one-video", ["bilibili/web/fetch_one_video", ["bv_id"]]],
-  ["bilibili-web-fetch-one-video-v3", ["bilibili/web/fetch_one_video_v3", ["url"]]],
-  ["douyin-app-v3-fetch-one-video", ["douyin/app/v3/fetch_one_video", ["aweme_id"]]],
-  [
-    "douyin-app-v3-fetch-one-video-by-share-url",
-    ["douyin/app/v3/fetch_one_video_by_share_url", ["share_url"]],
-  ],
-  ["instagram-v1-fetch-post-by-id", ["instagram/v1/fetch_post_by_id", ["post_id"]]],
-  ["reddit-app-fetch-dynamic-search", ["reddit/app/fetch_dynamic_search", ["query"], ["sort", "after"]]],
-  ["tiktok.video.detail", ["tiktok/web/fetch_post_detail", ["itemId"], ["region"]]],
-  [
-    "twitter-web-fetch-search-timeline",
-    ["twitter/web/fetch_search_timeline", ["keyword"], ["cursor", "search_type"]],
-  ],
-  ["xiaohongshu-app-v2-get-image-note-detail", ["xiaohongshu/app_v2/get_image_note_detail", ["note_id"]]],
-  ["xiaohongshu-app-v2-get-video-note-detail", ["xiaohongshu/app_v2/get_video_note_detail", ["note_id"]]],
-  ["youtube.video.comments", ["youtube/web_v2/get_video_comments", ["video_id"], ["continuation_token"]]],
-]);
-
-const tregMetadata = {
-  type: z.enum(["string", "integer"]),
-  required: z.boolean(),
-  note: z.string().optional(),
-};
-const catalogParam = fieldSchema.extend(tregMetadata);
-const tregParam = liveField.extend({
-  ...tregMetadata,
-  format: z
-    .enum(["url", "uri"])
-    .transform(() => "uri" as const)
-    .optional(),
-});
-
-// Even a per_call listing can settle by usage. Accept only reviewed terms
-// and strip informational metadata only after checking the whole quote.
+// Even a per_call listing can settle by usage. Only these exact terms count as a
+// plain per-call price. Everything else is shown as an estimate.
 const callRate = z
   .strictObject({
     type: z.enum(["per_call", "per_success"]),
@@ -110,7 +27,10 @@ const callRate = z
 // treg's usd is normalized to one unit. A started block can cost more than
 // that even for one result, so keep the display amount and unit together.
 function discoveryRate(cost: Record<string, unknown>) {
-  const unit = text(cost.unit) || text(cost.type) || "unknown";
+  const unit =
+    text(cost.unit) ||
+    (/^per_(?:call|success)$/.test(text(cost.type)) ? "call" : text(cost.type)) ||
+    "unknown";
   if (
     cost.display_usd !== undefined ||
     cost.display_unit !== undefined ||
@@ -144,69 +64,44 @@ export function treg(value: unknown): Endpoint {
     provider = text(r.provider);
   if (!/^[\w-]+(?:\.[\w-]+)+$/.test(nativeId) || !nativeId.startsWith(provider + "."))
     throw new RequestError("Invalid treg tool.");
-  const local = nativeId.slice(provider.length + 1);
-  const route = provider === "treg" ? routes.get(local) : undefined;
-  const tool = provider === "tikhub" ? direct.get(local) : undefined;
-  // A converted USD estimate is useful for discovery. Only native USD quotes
-  // qualify for the reviewed execution contracts.
+  const local = nativeId.slice(provider.length + 1),
+    method = text(r.method).toUpperCase(),
+    kind = text(r.kind);
   const cost = record(r.cost);
   // Direct per_call listings may omit the implicit single-call unit.
-  const priceBasis = callRate.safeParse(tool ? { unit: "call", per: 1, ...cost } : cost).data;
+  const priceBasis = callRate.safeParse({ unit: "call", per: 1, ...cost }).data;
   const rate = priceBasis ? { priceUsd: money(cost.usd), unit: priceBasis.unit } : discoveryRate(cost);
-  const routed = !!route && r.kind === "routed" && r.method === "POST" && r.path === "/" + local;
-  const fixed =
-    !!tool &&
-    r.kind === "data" &&
-    r.method === "GET" &&
-    r.path === "/api/v1/" + tool[0] &&
-    priceBasis?.type === "per_call" &&
-    !priceBasis.varies;
-  const input = record(r.input),
-    props = record(r.method === "GET" ? input.queryParams : input.body);
-  const identities = route?.[0] ?? tool?.[1] ?? [],
-    allowed = [...identities, ...(route?.[1] ?? tool?.[2] ?? [])];
-  let incompatible = Object.keys(input).some(
-    (key) =>
-      key !== "note" && (r.method === "GET" ? key !== "queryParams" : key !== "bodyType" && key !== "body"),
-  );
-  const fields: Field[] = Object.entries(props).flatMap(([name, val]) => {
-    if (allowed.length && !allowed.includes(name)) return [];
-    const param = allowed.length ? tregParam.safeParse(val).data : catalogParam.safeParse(val).data;
-    const constraints = allowed.length ? readField(name, param) : fieldSchema.safeParse(param).data;
-    if (!param || !constraints) {
-      if (allowed.length) incompatible = true;
-      return [];
-    }
-    const field = {
-      ...constraints,
-      name,
-      required: param.required,
-      description: text(param.note) || text(param.description),
-    };
-    if (!allowed.length) return [field];
-    const reviewed =
-      name === "limit" || field.type === "integer"
-        ? { name, type: "integer", minimum: 1, maximum: 100 }
-        : { name, type: field.type, minLength: 1, maxLength: 2048 };
-    const effective = intersectParam(field, reviewed);
-    if (!effective) incompatible = true;
-    return effective ? [effective] : [];
-  });
-  const identity = identities.filter((k) => fields.some((f) => f.name === k));
-  if (identity.length === 1) fields.find((f) => f.name === identity[0])!.required = true;
-  const supported = !!(
-    (fixed || (routed && priceBasis && input.bodyType === "json")) &&
-    !incompatible &&
-    !r.async &&
-    !r.status &&
-    !r.superseded_by &&
-    !r.platform_blocked &&
-    r.platform_eligible !== false &&
-    identity.length &&
-    Object.entries(props).every(
-      ([name, p]) => fields.some((f) => f.name === name) || record(p).required === false,
-    )
-  );
+  const fixed = priceBasis?.type === "per_call" && !priceBasis.varies;
+  const input = record(r.input);
+  // Each slot maps a name to its definition, including whether it is required.
+  const slot = (raw: unknown, where: Field["in"]) =>
+    Object.entries(record(raw)).map(([name, spec]) =>
+      readField(name, spec, where, record(spec).required === true),
+    );
+  const fields = distinct([
+    ...slot(input.pathParams, "path"),
+    ...slot(input.queryParams, "query"),
+    ...slot(input.body, "body"),
+  ]);
+  // Routed tools mark interchangeable ways to name the subject.
+  const named = fields.filter((f) => !f.required && f.description === "identity").map((f) => f.name);
+  const identity = named.length ? named : undefined;
+  const bodyType = text(input.bodyType);
+  const unsupportedReason =
+    text(r.status) || r.superseded_by
+      ? ("retired" as const)
+      : bodyType && bodyType !== "json"
+        ? ("files" as const)
+        : !method || (method !== "GET" && !Object.keys(input).length)
+          ? ("inputs" as const)
+          : undefined;
+  // treg labels every tool. Data tools only read, actions and account changes write.
+  const effect =
+    (kind !== "action" && method === "GET") || (method === "POST" && (kind === "data" || kind === "routed"))
+      ? "read"
+      : kind === "action" || method !== "POST"
+        ? "write"
+        : "unknown";
   const capability = text(r.capability);
   return {
     ...modelInfo(text(r.name), nativeId),
@@ -216,25 +111,30 @@ export function treg(value: unknown): Endpoint {
     nativeId,
     operation: operation(capability || local),
     name: text(r.name) || nativeId,
-    description:
-      text(r.summary) ||
-      text(r.capability_description) ||
-      (identity.length
-        ? "Read " + operation(local).replaceAll(".", " ") + " using " + identity.join(" or ") + "."
-        : "No summary supplied by treg."),
+    description: text(r.summary) || text(r.capability_description) || "No summary supplied by treg.",
     provider: r.kind === "routed" ? "dynamic" : provider,
     providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
     biller: "treg / upstream key",
     ...rate,
     priceBasis,
-    method: text(r.method),
+    method,
     fixed,
-    supported,
+    supported: !unsupportedReason,
+    unsupportedReason,
+    detailed: true,
+    effect,
     fields,
     identity,
     limitations: [
       text(cost.note),
-      routed ? "treg may try multiple providers. Result fields depend on the selected provider." : "",
+      text(input.note),
+      // treg refuses these on its own key before anything is charged.
+      r.platform_blocked || r.platform_eligible === false
+        ? "treg needs your own key for this provider. Add it in treg first."
+        : "",
+      kind === "routed"
+        ? "treg may try multiple providers. Result fields depend on the selected provider."
+        : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
     ].filter(Boolean),
     outputSummary: text(r.capability_description) || undefined,
@@ -289,6 +189,25 @@ const unchargedRefusals = new Map<number, string[]>([
   ],
 ]);
 
+// GET /tasks/{call_id} polls once and reads the provider's answer with the task's own
+// descriptor, so every asynchronous tool reports the same states.
+async function checkTask(key: string, remote: string): Promise<Outcome> {
+  const { row } = await request("treg", "/tasks/" + id.parse(remote), key);
+  if (row.call_id !== remote) throw new RequestError("Unexpected task identity.");
+  const error = record(row.error);
+  if (row.state === "pending" || error.retryable === true)
+    return { status: "pending", remoteId: remote, actual: null };
+  if (row.state === "succeeded") {
+    const data = Object.fromEntries(
+      ["result", "result_url", "fetch", "ttl_note", "response"].flatMap((name) =>
+        row[name] == null ? [] : [[name, row[name]]],
+      ),
+    );
+    return { status: "ok", remoteId: remote, actual: null, data };
+  }
+  return { status: row.state === "failed" ? "failed" : "unknown", remoteId: remote, actual: null };
+}
+
 export async function runTreg(
   e: Endpoint,
   key: string,
@@ -296,18 +215,26 @@ export async function runTreg(
   runId: string,
   remote?: string,
 ): Promise<Outcome> {
+  if (remote) return checkTask(key, remote);
   const post = e.method === "POST";
+  const parts = split(e.fields, input);
+  // treg fills path placeholders from the query string.
   const qs = new URLSearchParams();
-  if (!post) for (const [k, v] of Object.entries(input)) qs.set(k, String(v));
-  const { res, data, row } = remote
-    ? await request("treg", "/calls/" + id.parse(remote) + "/result", key)
-    : await request(
-        "treg",
-        "/call/" + e.nativeId + (qs.size ? "?" + qs : ""),
-        key,
-        post ? input : undefined,
-        { "Idempotency-Key": runId, "X-Treg-Route-Max-Cost": String(e.priceUsd) },
-      );
+  for (const [k, v] of Object.entries({ ...parts.path, ...parts.query }))
+    qs.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+  const empty = e.method === "GET" || (e.method === "DELETE" && !e.fields.some((f) => f.in === "body"));
+  const { res, data, row } = await request(
+    "treg",
+    "/call/" + e.nativeId + (qs.size ? "?" + qs : ""),
+    key,
+    empty ? undefined : parts.body,
+    {
+      "Idempotency-Key": runId,
+      // A usage price has no meaningful ceiling. treg caps routed calls on its own.
+      ...(e.priceBasis ? { "X-Treg-Route-Max-Cost": String(e.priceUsd) } : {}),
+    },
+    e.method,
+  );
   function header(name: string) {
     const h = res.headers.get("X-Treg-" + name);
     return h && !h.includes(key) ? h : null;
@@ -319,7 +246,7 @@ export async function runTreg(
     res.headers.has("X-Treg-Upstream-Failed") ||
     header("Result-State") === "empty" ||
     record(row._treg).incomplete === true;
-  const remoteId = remote ?? id.safeParse(header("Call-Id")).data;
+  const remoteId = id.safeParse(header("Call-Id")).data;
   const via = header("Served-Via");
   const fallback = via === "own-key-fallback" || via?.startsWith("overflow:");
   // Only a confirmed archive hit rules out an upstream charge on a zero-cost response.
@@ -336,7 +263,6 @@ export async function runTreg(
   // A replay or a team key can report zero gateway cost for a paid upstream operation.
   const charge =
     !pending &&
-    !remote &&
     !res.headers.has("X-Treg-Idempotent-Replay") &&
     cost &&
     /^\d+$/.test(cost) &&
@@ -359,7 +285,6 @@ export async function runTreg(
   // A routed 429 can follow multiple vendor attempts. Only a direct tool was stopped at the gateway.
   const directRateLimit = !post && res.status === 429 && refusal === "provider_rate_limited";
   if (
-    !remote &&
     header("Error") === "1" &&
     noDispatchEvidence &&
     (authRefusal ||

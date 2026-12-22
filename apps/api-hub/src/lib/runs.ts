@@ -4,25 +4,25 @@ import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "
 import { accounts, runs, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
-import { current, inspect } from "./catalog.js";
-import { canonicalEnum, dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
+import { current, inspect, upsert } from "./catalog.js";
+import { dollars, id, micro, RequestError } from "./common.js";
+import { validate } from "./contract.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
-import { monidPlatformBiller, runMonid } from "./monid.js";
+import { monidMeteredBiller, monidPlatformBiller, runMonid } from "./monid.js";
 import { runTreg } from "./treg.js";
 import type { Endpoint, Outcome } from "./types.js";
 
 export const routeSchema = z.strictObject({ routeId: z.string().min(1).max(700) });
 export const callSchema = routeSchema.extend({
   input: z.record(
-    z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/),
+    z.string().regex(/^[^\s\p{Cc}]{1,120}$/u),
     z.union([
-      z
-        .string()
-        .trim()
-        .refine((value) => withinLength(value)),
+      z.string().max(60000),
       z.number(),
       z.boolean(),
+      z.array(z.unknown()),
+      z.record(z.string(), z.unknown()),
     ]),
   ),
   requestId: id.optional(),
@@ -74,7 +74,8 @@ function info(r: Run) {
     remoteId: r.remoteId,
     ...(r.confirmedAt !== null ? { confirmedAt: r.confirmedAt } : {}),
     canSettle: r.submitted !== null && r.actual === null && ["ok", "failed", "unknown"].includes(r.status),
-    estimateUsd: r.gateway === "fal" && !r.reserved ? null : r.reserved / 1e6,
+    // Nothing is reserved for a free call or for one without a published price.
+    estimateUsd: r.reserved ? r.reserved / 1e6 : null,
     actualUsd: r.actual === null ? null : r.actual / 1e6,
   };
 }
@@ -139,6 +140,7 @@ export function unpack(
   unit: string;
   limitations: string[];
   bounded: boolean;
+  estimateUsd?: number | null;
 } {
   if (!r.approval || r.status !== "approval" || now - r.created >= approvalTtl)
     throw new RequestError("Approval unavailable or expired.", 409);
@@ -210,8 +212,10 @@ export async function call(
   const route = current(db, routeId);
   const revision = account(db, route.gateway)?.revision;
   const key = credential(db, route.gateway, !dryRun, revision);
-  const { entry: e } = await inspect(db, routeId);
-  validate(e, input);
+  const { entry: e, pricing } = await inspect(db, routeId);
+  if (!e.supported) throw new RequestError("This endpoint cannot run here.");
+  if (!e.detailed) throw new RequestError("Connect " + e.gateway + " to load its inputs.");
+  validate(e.fields, e.identity, input);
   const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
   const initial = check(e, budget(db), args.approvalOnly);
   const exceeds = maxCostUsd !== undefined && (!initial.bounded || estimated > micro(maxCostUsd));
@@ -248,9 +252,12 @@ export async function call(
         ...(e.priceBasis ? [e.priceBasis] : []),
         // Property and choice order are not part of the approved contract.
         e.fields
-          .map((f) => ({ ...f, enum: canonicalEnum(f.enum) }))
+          .map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() }))
           .sort((a, b) => a.name.localeCompare(b.name)),
         e.identity,
+        e.effect,
+        // The full published pricing rule, including parts the displayed price leaves out.
+        pricing,
         e.fixed,
         e.platformBillingConfirmed,
         e.limitations,
@@ -310,6 +317,7 @@ export async function call(
                   unit: e.unit,
                   limitations: e.limitations,
                   bounded: decision.bounded,
+                  estimateUsd: e.priceUsd,
                 }),
               ),
         })
@@ -320,6 +328,8 @@ export async function call(
     { behavior: "immediate" },
   );
   if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
+  // Status lookups use the cached route, so it must know where this job was sent.
+  if (e.gateway === "fal") upsert(db, [{ ...route, upstreamPath: e.upstreamPath }]);
   let result: Outcome;
   try {
     result = await execute(e, key!, input, row);
@@ -382,14 +392,16 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
         .returning()
         .get();
       if (!row) throw new RequestError("Only unresolved charges on finished requests can be recorded.", 409);
-      if (row.gateway === "monid" && row.actual! > row.reserved) pauseSpending(tx);
+      if (row.gateway === "monid" && row.biller !== monidMeteredBiller && row.actual! > row.reserved)
+        pauseSpending(tx);
       return info(row);
     },
     { behavior: "immediate" },
   );
 }
 function requiresPause(current: Run, result: Run) {
-  if (result.gateway !== "monid") return false;
+  // A metered call never had a ceiling to exceed.
+  if (result.gateway !== "monid" || current.biller === monidMeteredBiller) return false;
   const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
   const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
   const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);

@@ -1,7 +1,7 @@
 formatVersion: 2
 id: api-hub
 name: API Hub
-version: 0.2.0
+version: 0.3.0
 description: >-
   Search fal, Monid and treg for models, image generation and public posts, videos, profiles and transcripts.
   Start with api-hub:search for English operation IDs, inputs, billing and availability. Private guardian only.

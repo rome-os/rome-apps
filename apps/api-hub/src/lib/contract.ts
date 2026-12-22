@@ -1,0 +1,162 @@
+import type { Field, Input, InputValue } from "./types.js";
+import { publicInput, record, RequestError, text } from "./common.js";
+
+// Reads the input contract a platform publishes. Nothing here knows about any
+// particular endpoint: a new listing needs no code.
+type Slot = Field["in"];
+const basic = ["string", "integer", "number", "boolean"];
+const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+const describeLimit = 8000;
+
+function follow(raw: unknown, root: Record<string, unknown>, depth = 0): Record<string, unknown> {
+  const spec = record(raw);
+  if (depth > 5) return {};
+  if (typeof spec.$ref === "string") {
+    // Only local references. Never fetch a schema address supplied by a listing.
+    if (!spec.$ref.startsWith("#/")) return {};
+    let target: unknown = root;
+    for (const part of spec.$ref.slice(2).split("/"))
+      target = record(target)[part.replaceAll("~1", "/").replaceAll("~0", "~")];
+    const { $ref: _ref, ...own } = spec;
+    return { ...follow(target, root, depth + 1), ...own };
+  }
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    const options = Array.isArray(spec[key]) ? spec[key].filter((v) => record(v).type !== "null") : [];
+    if (options.length === 1) {
+      const { [key]: _options, ...own } = spec;
+      return { ...follow(options[0], root, depth + 1), ...own };
+    }
+  }
+  return spec;
+}
+
+export function readField(
+  name: string,
+  raw: unknown,
+  slot: Slot,
+  required: boolean,
+  root: Record<string, unknown> = {},
+): Field {
+  const spec = follow(raw, root);
+  const types = (Array.isArray(spec.type) ? spec.type : [spec.type]).filter((t) => t !== "null");
+  const choices = Array.isArray(spec.enum)
+    ? spec.enum.filter((v) => ["string", "number", "boolean"].includes(typeof v))
+    : [];
+  const only = types.length === 1 && typeof types[0] === "string" ? types[0] : undefined;
+  const guessed = !types[0] && choices.length ? typeof choices[0] : undefined;
+  const type = [only, guessed].find((t) => t && basic.includes(t)) ?? "json";
+  const field: Field = { name, in: slot, type, required };
+  const description = text(spec.description) || text(spec.note);
+  if (description) field.description = description;
+  const sample = spec.example ?? (Array.isArray(spec.examples) ? spec.examples[0] : undefined);
+  if (sample !== undefined && JSON.stringify(sample).length <= 2000) field.example = sample;
+  if (spec.default !== undefined && JSON.stringify(spec.default).length <= 2000) field.default = spec.default;
+  if (type === "json") {
+    // A nested value is checked by the provider. Show its published shape to the caller.
+    const shape = JSON.stringify(spec);
+    if (shape.length <= describeLimit) field.schema = spec;
+    return field;
+  }
+  if (choices.length) field.enum = choices;
+  if (type === "string") {
+    field.minLength = number(spec.minLength);
+    field.maxLength = number(spec.maxLength);
+  } else if (type !== "boolean") {
+    field.minimum = number(spec.minimum) ?? number(spec.min);
+    field.maximum = number(spec.maximum) ?? number(spec.max);
+    const above = number(spec.exclusiveMinimum),
+      below = number(spec.exclusiveMaximum);
+    if (type === "integer") {
+      if (above !== undefined) field.minimum = Math.max(field.minimum ?? -Infinity, Math.floor(above) + 1);
+      if (below !== undefined) field.maximum = Math.min(field.maximum ?? Infinity, Math.ceil(below) - 1);
+    }
+  }
+  for (const key of Object.keys(field) as (keyof Field)[]) if (field[key] === undefined) delete field[key];
+  return field;
+}
+
+// JSON Schema object: { type: "object", properties, required }.
+export function objectFields(schema: unknown, slot: Slot, root = record(schema)): Field[] | null {
+  const spec = follow(schema, root);
+  if (!Object.keys(spec).length) return [];
+  const props = record(spec.properties);
+  if (spec.type !== undefined && spec.type !== "object") return null;
+  if (!Object.keys(props).length) return spec.additionalProperties === false ? [] : null;
+  const required = Array.isArray(spec.required) ? spec.required : [];
+  // Never drop a required value that has no published definition.
+  if (required.some((name) => typeof name !== "string" || !Object.hasOwn(props, name))) return null;
+  return Object.entries(props).map(([name, raw]) =>
+    readField(name, raw, slot, required.includes(name), root),
+  );
+}
+
+// The same name can appear in the path and the body. Keep both addressable.
+export function distinct(fields: Field[]) {
+  const seen = new Set<string>();
+  return fields.map((field) => {
+    const name = seen.has(field.name) ? field.in + "." + field.name : field.name;
+    seen.add(name);
+    return name === field.name ? field : { ...field, name, key: field.name };
+  });
+}
+
+export function split(fields: Field[], input: Input) {
+  const slots: Record<Slot, [string, InputValue][]> = { path: [], query: [], body: [] };
+  for (const field of fields)
+    if (Object.hasOwn(input, field.name)) slots[field.in].push([field.key ?? field.name, input[field.name]!]);
+  return {
+    path: Object.fromEntries(slots.path),
+    query: Object.fromEntries(slots.query),
+    body: Object.fromEntries(slots.body),
+  };
+}
+
+// JSON Schema counts Unicode code points rather than UTF-16 code units.
+export function withinLength(value: string, min = 0, max = Infinity) {
+  let count = 0;
+  for (const _ of value) if (++count > max) return false;
+  return count >= min;
+}
+
+function checkText(value: unknown): void {
+  if (typeof value === "string") {
+    publicInput(value);
+    if (!/^https?:\/\/\S+$/i.test(value)) return;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      throw new RequestError("Use a complete public link.");
+    }
+    if (url.username || url.password) throw new RequestError("Use a public link without a login.");
+    for (const [name, v] of url.searchParams) publicInput(name + "=" + v);
+  } else if (value && typeof value === "object") Object.values(value).forEach(checkText);
+}
+
+export function validate(fields: Field[], identity: string[] | undefined, input: Input) {
+  const unknown = Object.keys(input).find((k) => !fields.some((f) => f.name === k));
+  if (unknown !== undefined) throw new RequestError("Unknown parameter " + unknown);
+  if (identity?.length && !identity.some((k) => Object.hasOwn(input, k)))
+    throw new RequestError("Provide one of " + identity.join(", "));
+  for (const f of fields) {
+    const v = input[f.name];
+    if (v === undefined && !f.required) continue;
+    const typed =
+      f.type === "json"
+        ? v !== undefined
+        : f.type === "integer"
+          ? Number.isSafeInteger(v)
+          : f.type === "number"
+            ? typeof v === "number" && Number.isFinite(v)
+            : typeof v === f.type;
+    if (
+      !typed ||
+      (f.required && v === "") ||
+      (f.enum && !f.enum.includes(v as string)) ||
+      (typeof v === "number" && (v < (f.minimum ?? -Infinity) || v > (f.maximum ?? Infinity))) ||
+      (typeof v === "string" && f.type === "string" && !withinLength(v, f.minLength, f.maxLength))
+    )
+      throw new RequestError("Missing or invalid parameter " + f.name);
+    checkText(v);
+  }
+}

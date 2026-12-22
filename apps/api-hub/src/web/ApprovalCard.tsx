@@ -70,7 +70,7 @@ export function ApprovalCard({
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1" key={name}>
                   <dt className="break-all">{name}</dt>
                   <dd className="min-w-0 flex-1 basis-32 whitespace-pre-wrap break-all font-mono text-foreground">
-                    <bdi>{String(value)}</bdi>
+                    <bdi>{typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</bdi>
                   </dd>
                 </div>
               ))}

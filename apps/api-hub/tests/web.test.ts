@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate } from "../src/lib/catalog";
+import { priceText } from "../src/lib/approval-text";
 import { alternatives, correct } from "../src/lib/expand";
-import { access, billerText, brandLabel, headings, priceText, providerText } from "../src/web/labels";
-import { exampleInput, splitLinks } from "../src/web/result";
+import { access, billerText, brandLabel, headings, providerText } from "../src/web/labels";
+import { splitLinks } from "../src/web/result";
 
 const zh = (text: string) => text;
 
@@ -39,7 +40,7 @@ describe("route labels", () => {
   it("distinguishes a missing key from an unsupported route", () => {
     const route = (availability: string) => ({ gateway: "monid", availability }) as Candidate;
     expect(access(route("connect"), zh).label).toBe("需接入 Monid");
-    expect(access(route("catalog_only"), zh).label).toBe("暂不支持运行");
+    expect(access(route("catalog_only"), zh).label).toBe("不能运行");
   });
 });
 
@@ -76,10 +77,5 @@ describe("response", () => {
     const parts = splitLinks(text);
     expect(parts.map((p) => p.text).join("")).toBe(text);
     expect(parts.filter((p) => p.link).map((p) => p.text)).toEqual([url, url]);
-  });
-  it("reads sample values from either part of the input contract", () => {
-    expect(exampleInput({ queryParams: { aweme_id: { example: "744" } } }, "aweme_id")).toBe("744");
-    expect(exampleInput({ body: { limit: { example: 5 } } }, "limit")).toBe("5");
-    expect(exampleInput(null, "limit")).toBeUndefined();
   });
 });

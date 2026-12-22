@@ -1,10 +1,11 @@
+import { priceText } from "../lib/approval-text";
 import { useRef, useState } from "react";
 import { Badge } from "@rome-os/ui/badge";
 import { Button } from "@rome-os/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@rome-os/ui/tooltip";
 import type { Endpoint } from "../lib/types";
 import { useLanguage } from "./helpers";
-import { billerText, brandLabel, priceText, providerText } from "./labels";
+import { billerText, brandLabel, providerText } from "./labels";
 import { splitLinks } from "./result";
 export { decisionText, money } from "../lib/approval-text";
 

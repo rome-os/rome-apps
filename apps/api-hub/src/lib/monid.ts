@@ -1,12 +1,7 @@
 import { z } from "@rome-os/app-runtime";
-import type { Endpoint, Field, Input, MonidEvidence, Outcome } from "./types.js";
+import type { Endpoint, Input, MonidEvidence, Outcome } from "./types.js";
 import {
-  fieldSchema,
   dollars,
-  annotations,
-  liveField,
-  readField,
-  intersectParam,
   id,
   modelInfo,
   money,
@@ -17,149 +12,15 @@ import {
   RequestError,
   text,
 } from "./common.js";
+import { distinct, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
-
-// Reviewed public read contracts from the standalone monid app. Catalog entries cannot widen them.
-type Param = Omit<Field, "required">;
-const reads = new Map<string, { method: string; fields: Param[] }>();
-function allow(provider: string, method: string, paths: string[], params: (string | Param)[]) {
-  const fields = params.map((p): Param => (typeof p === "string" ? { name: p, type: "string" } : p));
-  for (const path of paths) reads.set(provider + ":/" + path, { method, fields });
-}
-const choice = (name: string, ...values: string[]): Param => ({ name, type: "string", enum: values });
-const integer = (name: string, minimum: number, maximum: number): Param => ({
-  name,
-  type: "integer",
-  minimum,
-  maximum,
-});
-const trim: Param = { name: "trim", type: "boolean" };
-allow(
-  "everyinfra",
-  "POST",
-  [
-    "bilibili/video",
-    "douyin/video",
-    "douyin/transcript",
-    "kuaishou/video",
-    "tiktok/video",
-    "xiaohongshu/note",
-    "xiaohongshu/video",
-    "xiaohongshu/transcript",
-    "youtube/video",
-  ],
-  ["url"],
-);
-allow("everyinfra", "POST", ["bilibili/profile", "douyin/profile", "xiaohongshu/profile"], ["user_id"]);
-allow("everyinfra", "POST", ["bilibili/general_search"], ["keyword", "page_token"]);
-allow(
-  "everyinfra",
-  "POST",
-  ["xiaohongshu/search"],
-  [
-    "keyword",
-    choice("content_type", "all", "image", "video"),
-    choice("sort", "most_collected", "most_commented", "most_liked", "newest", "relevance"),
-    choice(
-      "date_range",
-      "any_time",
-      "last_1_year",
-      "last_24_hours",
-      "last_30_days",
-      "last_6_months",
-      "last_7_days",
-    ),
-    "page_token",
-  ],
-);
-allow(
-  "sft",
-  "POST",
-  ["free/reddit/search"],
-  [
-    { name: "query", type: "string", maxLength: 300 },
-    integer("limit", 1, 25),
-    choice("sort", "relevance", "new", "top", "comments"),
-    choice("postedWithin", "yesterday", "this-week", "this-month", "this-year", "all-time"),
-  ],
-);
-allow(
-  "sft",
-  "POST",
-  ["free/x/search"],
-  [{ name: "query", type: "string", maxLength: 300 }, integer("limit", 1, 10)],
-);
-allow(
-  "sft",
-  "POST",
-  ["free/youtube/video"],
-  [{ name: "video", type: "string", minLength: 11, maxLength: 500 }],
-);
-allow(
-  "sft",
-  "POST",
-  ["free/tiktok/video"],
-  [{ name: "video", type: "string", minLength: 15, maxLength: 500 }],
-);
-allow(
-  "litescrape",
-  "GET",
-  ["google/search"],
-  ["q", "gl", "hl", integer("start", 0, Number.MAX_SAFE_INTEGER), integer("num", 1, 10)],
-);
-allow("litescrape", "GET", ["instagram/post"], ["url", trim]);
-allow(
-  "litescrape",
-  "GET",
-  ["reddit/search"],
-  [
-    { name: "q", type: "string", maxLength: 500 },
-    choice("sort", "comments", "hot", "new", "relevance", "top"),
-    integer("limit", 1, 100),
-    "after",
-    choice("time", "all", "day", "hour", "month", "week", "year"),
-  ],
-);
-allow(
-  "scrapecreators",
-  "GET",
-  ["reddit/search"],
-  [
-    "query",
-    choice("sort", "relevance", "new", "top", "comment_count"),
-    choice("timeframe", "all", "day", "week", "month", "year"),
-    "after",
-  ],
-);
-allow("scrapecreators", "GET", ["threads/search"], ["query", trim]);
-allow("scrapecreators", "GET", ["twitter/search-posts"], ["query", "cursor"]);
-allow("scrapecreators", "GET", ["youtube/video"], ["url", "language"]);
-allow(
-  "tikhub",
-  "GET",
-  ["api/v1/reddit/app/fetch_dynamic_search"],
-  [
-    { name: "query", type: "string", maxLength: 512 },
-    "after",
-    choice("search_type", "post", "community", "comment", "media", "people"),
-  ],
-);
-allow("tikhub", "GET", ["api/v1/douyin/app/v3/fetch_one_video"], ["aweme_id"]);
-allow("tikhub", "GET", ["api/v1/douyin/app/v3/fetch_one_video_by_share_url"], ["share_url"]);
-allow("tikhub", "GET", ["api/v1/twitter/web/fetch_search_timeline"], ["keyword", "search_type"]);
-allow(
-  "tikhub",
-  "GET",
-  ["api/v1/twitter/web_v2/fetch_search_timeline"],
-  [
-    { name: "keyword", type: "string", maxLength: 1024 },
-    choice("search_type", "Top", "Latest", "Media", "People", "Lists"),
-  ],
-);
 
 export const monidPlatformBiller = "Monid";
 export const workspaceKeySuffix = " (workspace key)";
 const uncertainBiller = "Monid / workspace key";
+// Usage pricing has no ceiling, so an amount above the estimate is not an overcharge.
+export const monidMeteredBiller = "Monid (metered)";
+const platformKey = (biller: string) => biller === monidPlatformBiller || biller === monidMeteredBiller;
 
 // https://monid.ai/openapi.json — InspectResponse and EndpointByok. Only authenticated
 // inspections omit byok to indicate Monid's key. Reject partial responses or run receipts.
@@ -217,10 +78,10 @@ function gatewayCharges(row: Record<string, unknown>, parse = usd) {
   if (billing.actualCost !== undefined) charges.push(parse(billing.actualCost));
   return charges;
 }
-// Display simple per-result rates, but only per-call amounts can cap spending.
-// Mixed or unknown pricing rules have no comparable single rate.
+// Only a plain per-call amount can cap spending. Extra pricing rules make any
+// other quote an estimate, whatever its type says.
 const simplePrice = z.strictObject({
-  type: z.enum(["PER_CALL", "PER_RESULT"]),
+  type: z.literal("PER_CALL"),
   amount: z.strictObject({
     currency: z.literal("USD"),
     value: dollars,
@@ -229,14 +90,29 @@ const simplePrice = z.strictObject({
   currency: z.literal("USD").optional(),
   notes: z.array(z.string()).optional(),
 });
-const liveObject = z.strictObject({
-  ...annotations,
-  $schema: z.string().optional(),
-  type: z.literal("object"),
-  properties: z.record(z.string(), z.unknown()),
-  required: z.array(z.string()).optional(),
-  additionalProperties: z.boolean().optional(),
-});
+// Show the published rate for every other price type. A flat fee, tier or variant
+// can add to it, so the result is never treated as fixed.
+function quote(raw: unknown, depth = 0): { priceUsd: number | null; unit: string } {
+  const p = record(raw);
+  if (depth < 2 && p.default !== undefined && p.flatFee === undefined) return quote(p.default, depth + 1);
+  const amount = p.amount;
+  const priceUsd = typeof amount === "number" ? (p.currency === "USD" ? money(amount) : null) : usd(amount);
+  const kind = text(p.type);
+  // A flat fee is charged on top. Showing the rate alone would understate the price.
+  if (p.flatFee !== undefined) return { priceUsd: null, unit: "call" };
+  if (kind === "PER_CALL") return { priceUsd, unit: "call" };
+  if (kind === "PER_RESULT") return { priceUsd, unit: "result" };
+  const every = record(p.per);
+  if (typeof p.per === "number" && p.per > 0 && text(p.unit)) {
+    const name = text(p.unit);
+    return { priceUsd, unit: p.per === 1 ? name : p.per.toLocaleString("en-US") + " " + name + "s" };
+  }
+  if (typeof every.count === "number" && text(every.unit)) {
+    const name = text(every.unit).toLowerCase();
+    return { priceUsd, unit: every.count === 1 ? name : every.count + " " + name + "s" };
+  }
+  return { priceUsd, unit: "call" };
+}
 export function monid(value: unknown, live = false): Endpoint {
   const r = record(value),
     provider = text(r.provider),
@@ -244,78 +120,47 @@ export function monid(value: unknown, live = false): Endpoint {
   if (!/^[\w.-]+$/.test(provider) || !/^\/[^\s?#]+$/.test(path))
     throw new RequestError("Invalid Monid endpoint.");
   const nativeId = provider + ":" + path,
-    p = record(r.price),
-    policy = reads.get(nativeId);
+    p = record(r.price);
   // Some public listings use a scalar. Authenticated inspection must supply the full amount.
-  const quote =
+  const full =
     !live && typeof p.amount === "number" ? { ...p, amount: { currency: p.currency, value: p.amount } } : p;
-  const rate = simplePrice.safeParse(quote).data;
-  const priceUsd = rate?.amount.value ?? null;
-  const fixed = rate?.type === "PER_CALL";
-  const method = text(r.method) || policy?.method;
-  const input = record(r.input),
-    slot = method === "GET" ? "queryParams" : "body",
-    schema = record(input[slot]);
-  const checked = live ? liveObject.safeParse(schema).data : undefined;
-  const props = checked?.properties ?? record(schema.properties),
-    required = checked
-      ? (checked.required ?? [])
-      : (z.array(z.string()).safeParse(schema.required).data ?? []);
-  let incompatible = false;
-  const fields: Field[] = live
-    ? Object.entries(props).flatMap(([name, obj]) => {
-        const reviewed = policy?.fields.find((v) => v.name === name);
-        if (policy && !reviewed) return [];
-        const f = reviewed ? readField(name, liveField.safeParse(obj).data) : fieldSchema.safeParse(obj).data;
-        if (!f) {
-          if (reviewed) incompatible = true;
-          return [];
-        }
-        const field = {
-          ...f,
-          name,
-          description: text(f.description),
-          required: required.includes(name) || name === policy?.fields[0]?.name,
-        };
-        if (!reviewed) return [field];
-        const effective = intersectParam(field, reviewed);
-        if (!effective) incompatible = true;
-        return effective ? [effective] : [];
-      })
-    : (policy?.fields.map((v, i) => ({ ...v, required: i === 0 })) ?? []);
-  const supported =
-    !!policy &&
-    !incompatible &&
-    fixed &&
-    (!r.status || r.status === "active") &&
-    (!live ||
-      (r.method === policy.method &&
-        !!checked &&
-        fields.some((f) => f.name === policy.fields[0]?.name) &&
-        required.every((k) => fields.some((f) => f.name === k)) &&
-        Object.keys(input).every((k) => k === slot || (k === "bodyType" && input.bodyType === "json"))));
+  const fixed = simplePrice.safeParse(full).success;
+  const rate = quote(full);
+  const method = text(r.method).toUpperCase();
+  const input = record(r.input);
+  // Each slot is a JSON Schema object. Public listings omit them until inspection.
+  const slots = [
+    objectFields(input.pathParams, "path"),
+    objectFields(input.queryParams, "query"),
+    objectFields(input.body, "body"),
+  ];
+  const fields = live ? distinct(slots.flatMap((slot) => slot ?? [])) : [];
+  const retired = !!text(r.status) && r.status !== "active";
+  const unsupportedReason = retired
+    ? ("retired" as const)
+    : live && text(input.bodyType) === "multipart"
+      ? ("files" as const)
+      : live && (!method || slots.includes(null))
+        ? ("inputs" as const)
+        : undefined;
   const inspection = live ? inspectBilling.safeParse(r).data : undefined;
   const platformBillingConfirmed = !!inspection && fixed && !inspection.byok;
   const workspace = inspection?.byok;
   const limitations: string[] = [];
-  if (workspace && supported) {
+  if (workspace) {
     limitations.push(
       "This workspace uses its own vendor key. The Monid price does not cap the vendor charge.",
       workspace.fallback
         ? "Monid may bill a fallback if the vendor rejects the workspace key."
         : "Paid fallback to Monid is disabled.",
     );
-  } else if (!platformBillingConfirmed && supported) {
+  } else if (!platformBillingConfirmed) {
     limitations.push(
       "The listed rate covers Monid only. A workspace key may bill the upstream account separately.",
     );
   }
-  if (nativeId === "everyinfra:/douyin/video_stats")
-    limitations.push("The completion rate is a fraction between 0 and 1. Media links are not included.");
-  if (nativeId === "everyinfra:/douyin/video")
-    limitations.push("view_count does not report real plays. Use video stats for playback metrics.");
-  if (nativeId === "anyapi:/douyin.video")
-    limitations.push("views may be empty and cannot establish play count.");
+  const deprecation = text(record(r.deprecation).message);
+  if (deprecation) limitations.push(deprecation);
   return {
     ...modelInfo(text(r.displayName), path),
     upstreamPath: path,
@@ -325,26 +170,26 @@ export function monid(value: unknown, live = false): Endpoint {
     operation: operation(path),
     name: text(r.displayName) || path,
     description:
-      text(r.displayDescription) ||
-      text(r.description) ||
-      text(r.summary) ||
-      (policy
-        ? "Read " + operation(path).replaceAll(".", " ") + " using " + policy.fields[0]!.name + "."
-        : "No summary supplied by Monid."),
+      text(r.displayDescription) || text(r.description) || text(r.summary) || "No summary supplied by Monid.",
     provider,
-    providerName: text(r.providerDisplayName) || undefined,
+    providerName: text(r.providerDisplayName) || text(r.providerName) || undefined,
     platformBillingConfirmed,
     biller: platformBillingConfirmed
       ? monidPlatformBiller
       : workspace
         ? provider + workspaceKeySuffix
-        : uncertainBiller,
+        : inspection && !fixed
+          ? monidMeteredBiller
+          : uncertainBiller,
     method,
-    priceUsd,
-    unit: fixed ? "call" : rate?.type === "PER_RESULT" ? "result" : text(p.type) || "unknown",
+    ...rate,
     fixed,
     fields,
-    supported,
+    detailed: live,
+    // Monid publishes the HTTP method but not whether a POST changes anything.
+    effect: method === "GET" ? "read" : ["PUT", "PATCH", "DELETE"].includes(method) ? "write" : "unknown",
+    supported: !unsupportedReason,
+    unsupportedReason,
     limitations,
     outputSummary: text(r.summary) || undefined,
   };
@@ -428,8 +273,7 @@ function workspaceMayCharge(
 ) {
   const attempt = calls.find((call) => call.credentialSource === "workspace");
   // After a retry the provider response describes the platform call only.
-  const workspaceResponse =
-    source === "workspace" || (source == null && (workspace || biller !== monidPlatformBiller));
+  const workspaceResponse = source === "workspace" || (source == null && (workspace || !platformKey(biller)));
   const provider = workspaceResponse ? record(row.providerResponse) : {};
   if (workspaceResponse && hasUsageEvidence(row)) return true;
   if (provider.httpStatus !== undefined && !fallbackRefusal(provider.httpStatus)) return true;
@@ -446,7 +290,7 @@ function losesCeiling(biller: string, price: unknown, reserved: number) {
   // Workspace calls were already approved as uncapped and are accounted for separately.
   if (biller !== monidPlatformBiller) return false;
   const rate = simplePrice.safeParse(price).data;
-  return rate?.type !== "PER_CALL" || micro(rate.amount.value) > reserved;
+  return !rate || micro(rate.amount.value) > reserved;
 }
 
 function pendingRun(
@@ -510,7 +354,7 @@ function settlement(
   if (prior.monidWorkspaceMayCharge) return uncertain;
   // The last key alone cannot rule out an earlier workspace charge. Require
   // the ordered refusal and retry before accepting a platform fallback.
-  if (workspace || entry.biller !== monidPlatformBiller) {
+  if (workspace || !platformKey(entry.biller)) {
     const [first, retry] = calls;
     if (
       calls.length !== 2 ||
@@ -523,7 +367,7 @@ function settlement(
   // A verified provider 402 carries no platform fee. Never infer a free workspace call.
   if (
     provider402 &&
-    entry.biller === monidPlatformBiller &&
+    platformKey(entry.biller) &&
     !workspace &&
     !Object.hasOwn(row, "cost") &&
     !Object.hasOwn(row, "billing")
@@ -565,7 +409,9 @@ const blockedCredential = z.strictObject({
 function hasUsageEvidence(row: Record<string, unknown>) {
   return (
     row.output != null ||
-    [row.billedUnits, row.resultCount, row.outputSizeBytes].some((value) => value !== undefined && value !== 0) ||
+    [row.billedUnits, row.resultCount, row.outputSizeBytes].some(
+      (value) => value !== undefined && value !== 0,
+    ) ||
     (row.resources !== undefined && (!Array.isArray(row.resources) || row.resources.length > 0))
   );
 }
@@ -587,6 +433,15 @@ function hasDispatchEvidence(row: Record<string, unknown>, charges = gatewayChar
   );
 }
 
+function runInput(e: Endpoint, input: Input) {
+  const { path, query: queryParams, body } = split(e.fields, input);
+  const has = (slot: "path" | "query" | "body") => e.fields.some((f) => f.in === slot);
+  return {
+    ...(has("path") ? { pathParams: path } : {}),
+    ...(has("query") ? { queryParams } : {}),
+    ...(has("body") ? { body } : {}),
+  };
+}
 export async function runMonid(
   e: Endpoint,
   key: string,
@@ -606,8 +461,9 @@ export async function runMonid(
         {
           provider: e.provider,
           endpoint: path,
-          input: { [e.method === "GET" ? "queryParams" : "body"]: input },
-          maxCost: e.priceUsd,
+          input: runInput(e, input),
+          // Monid compares maxCost with its own estimate, which only a fixed price matches.
+          ...(e.fixed ? { maxCost: e.priceUsd } : {}),
           tag: runId,
         },
         { "Idempotency-Key": runId },

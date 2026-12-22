@@ -19,8 +19,9 @@ import { upsert, search, searchSchema, connections, synchronize } from "../src/l
 import { budget, periods, policy, decisions } from "../src/lib/budget";
 import { call, callSchema, resolveApproval, find, getRun, history } from "../src/lib/runs";
 import { accounts, settings, runs, sync, endpoints } from "../src/db/schema";
+import { validate } from "../src/lib/contract";
 import { words } from "../src/lib/terms";
-import { checkUrl, operation } from "../src/lib/common";
+import { operation } from "../src/lib/common";
 import type { Gateway } from "../src/lib/types";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
@@ -42,10 +43,9 @@ const contract = {
   endpoint: "/douyin/video",
   description: "Single public video",
   price: price(0.004),
-  method: "POST",
+  method: "GET",
   input: {
-    bodyType: "json",
-    body: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+    queryParams: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
   },
 };
 const workspace = { ...contract, byok: { enabled: true, fallback: false } };
@@ -364,18 +364,17 @@ test.each(["automatic", "approved"])("a lost %s Monid response gates reads until
   reply(done);
   expect(await call(db(), { ...args, requestId: "after" }, "agent")).toMatchObject({ status: "ok" });
 });
-test("rejects unreviewed parameters, changed required inputs and over-ceiling prices", async () => {
+test("rejects unpublished parameters, changed required inputs and over-ceiling prices", async () => {
   setup();
   configure();
   reply(contract);
   await expect(call(db(), { ...args, input: { ...input, cookie: "bad" } }, "agent")).rejects.toThrow(
-    /listed/,
+    /Unknown parameter/,
   );
-  reply({ ...contract, input: { body: { ...contract.input.body, required: ["url", "other"] } } });
+  reply({ ...contract, input: { queryParams: { ...contract.input.queryParams, required: ["url", "other"] } } });
   await expect(call(db(), args, "agent")).rejects.toThrow();
   reply(contract);
   await expect(call(db(), { ...args, maxCostUsd: 0.002 }, "agent")).rejects.toThrow(/ceiling/);
-  expect(() => checkUrl("https://douyin.com.evil.test/", ["douyin.com"])).toThrow();
   expect(history(db()).recent).toHaveLength(0);
 });
 test("treg uses gateway-only token, approval and response headers for charges", async () => {
@@ -543,22 +542,9 @@ test("price mode overrides frequency only for equivalent routes, never for a dif
     { ...m, ...meta, uses: 5 },
     { ...direct, ...meta, uses: 1 },
   ];
-  const field = rows[0]!.fields[0]!;
-  const constrained = (index: number, changes: object) => ({
-    ...rows[index]!,
-    fields: [{ ...field, ...changes }],
-  });
-  for (const [left, right] of [
-    [{ minLength: 15 }, { maxLength: 10 }],
-    [{ pattern: "digits" }, { pattern: "url" }],
-    [{ enum: ["a", "b"] }, { enum: ["c"] }],
-    [{ minimum: 1 }, { maximum: 0 }],
-  ])
-    expect(rank([constrained(0, left), constrained(1, right)], "cheapest")[0]?.routeId).toBe(m.routeId);
-  expect(
-    rank([constrained(0, { enum: ["a", "b"] }), constrained(1, { enum: ["b", "a"] })], "cheapest")[0]
-      ?.routeId,
-  ).toBe(direct.routeId);
+  // Only the same provider's own path makes two offers interchangeable.
+  for (const change of [{ provider: "other" }, { upstreamPath: "/other" }, { unit: "result" }])
+    expect(rank([rows[0]!, { ...rows[1]!, ...change }], "cheapest")[0]?.routeId).toBe(m.routeId);
   const weaker = {
     ...rows[0]!,
     routeId: "related",
@@ -609,13 +595,14 @@ test("pending requests expire, with no remaining approval payload", async () => 
   expect(history(db()).recent[0]?.status).toBe("expired");
   expect(db().select().from(runs).get()?.approval).toBeNull();
 });
-test("preserves known constraints on a new route, including typed operation inputs", async () => {
+test("shows a listing before its inputs have been read", async () => {
   upsert(db(), [item]);
   const result = await api("search", { query: "抖音视频详情", filters: { gateway: "monid" } });
   expect((await result.json()).results[0]).toMatchObject({
     operation: "douyin.video.detail",
     priceUsd: 0.004,
-    fields: [{ name: "url", type: "string", required: true }],
+    fields: [],
+    detailed: false,
   });
   expect(fetcher).not.toHaveBeenCalled();
 });
@@ -683,45 +670,36 @@ const seedance = {
 const seedanceRate = { endpoint_id: seedance.endpoint_id, currency: "USD", unit_price: 0.05, unit: "second" };
 const falQuery = { query: "Seedance 2.5", filters: { gateway: "fal" } };
 
-test("fal account rates agree across agent search and inspect without enabling catalog-only calls", async () => {
+const inputs = { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] };
+test("fal account rates agree across agent search and inspect for any model", async () => {
   setup("fal");
+  const path = { post: { requestBody: { content: { "application/json": { schema: inputs } } } } };
+  const published = { ...seedance, openapi: { paths: { ["/" + seedance.endpoint_id]: path } } };
   const { routeId } = fal(seedance);
   upsert(db(), [fal(seedance)]);
+  reply({ models: [published] });
   reply({ prices: [seedanceRate] });
   setCurrentActionContextResolver(() => ({ actorKind: "guardian" }) as never);
   const action = createSearch({ name: "search" } as never, { appContext: ctx() } as never);
-  const expected = { routeId, priceUsd: 0.05, unit: "second", supported: false, fixed: false };
+  const expected = { routeId, priceUsd: 0.05, unit: "second", supported: true, fixed: false };
   expect(await action.execute(falQuery)).toMatchObject({
     status: "ok",
-    data: { results: [{ ...expected, availability: "catalog_only" }], issues: [] },
+    data: { results: [{ ...expected, availability: "callable" }], issues: [] },
   });
-  expect(fetcher).toHaveBeenCalledTimes(1);
-  const [url, options] = fetcher.mock.calls[0]!;
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  const [url, options] = fetcher.mock.calls[1]!;
   expect(new URL(url).pathname).toBe("/v1/models/pricing");
   expect(options.headers.Authorization).toBe("Key " + key);
   for (let i = 0; i < 2; i++) {
-    reply({ models: [seedance] });
-    reply({ prices: [seedanceRate] });
+    reply({ models: [published] });
+  reply({ prices: [seedanceRate] });
   }
-  expect(await (await api("inspect", { routeId })).json()).toMatchObject({ entry: expected });
-  await expect(call(db(), { ...args, routeId, input: {} }, "agent")).rejects.toThrow(/executable/);
+  expect(await (await api("inspect", { routeId })).json()).toMatchObject({ entry: { routeId, priceUsd: 0.05, unit: "second" } });
+  await expect(call(db(), { ...args, routeId, input: {} }, "agent")).rejects.toThrow(/invalid parameter prompt/);
   expect(fetcher.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
   expect(history(db()).recent).toHaveLength(0);
 });
 
-test("fal catalog prices cannot overwrite the inspected FLUX rate or change execution rights", async () => {
-  setup("fal");
-  upsert(db(), [fal(seedance)]);
-  falInspection();
-  reply({ prices: [seedanceRate, { ...seedanceRate, endpoint_id: model.endpoint_id }] });
-  const page = await search(db(), searchSchema.parse({ query: "fal" }), decisions(db()));
-  expect(page.results).toMatchObject([
-    { nativeId: model.endpoint_id, supported: true, priceUsd: 0.003, unit: "megapixels", decisionHint: "approval" },
-    { nativeId: seedance.endpoint_id, supported: false, priceUsd: 0.05, unit: "second" },
-  ]);
-  expect(fetcher).toHaveBeenCalledTimes(3);
-  expect(new URL(fetcher.mock.calls[2]![0]).searchParams.getAll("endpoint_id")).toEqual([seedance.endpoint_id]);
-});
 
 test("fal prices only the visible page by endpoint ID without caching account rates", async () => {
   const variants = Array.from({ length: 20 }, (_, i) =>
@@ -729,7 +707,7 @@ test("fal prices only the visible page by endpoint ID without caching account ra
   );
   upsert(db(), variants);
   const page = () =>
-    search(db(), searchSchema.parse({ ...falQuery, limit: 8, offset: 3 }), decisions(db()));
+    search(db(), searchSchema.parse({ ...falQuery, limit: 8, offset: 3, details: false }), decisions(db()));
   const before = await page();
   const ids = before.results.map((e) => e.nativeId);
   expect(ids).toHaveLength(8);
@@ -757,13 +735,13 @@ test("fal prices only the visible page by endpoint ID without caching account ra
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
-test("a fal pricing outage keeps catalog-only search results available", async () => {
+test("a fal pricing outage keeps search results available", async () => {
   setup("fal");
   upsert(db(), [fal(seedance)]);
   fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
-  const page = await api("search", falQuery);
+  const page = await api("search", { ...falQuery, details: false });
   expect(await page.json()).toMatchObject({
-    results: [{ priceUsd: null, unit: "unknown", availability: "catalog_only", supported: false }],
+    results: [{ priceUsd: null, unit: "unknown", availability: "callable", supported: true }],
     issues: ["fal pricing"],
   });
 });
@@ -871,12 +849,11 @@ test.each([
   const first = await page(0);
   expect(first.nextOffset).toBe(1);
   const next = await page(first.nextOffset!);
-  expect(first.results[0]?.availability).toBe("callable");
-  expect([first.results[0]?.routeId, next.results[0]?.routeId]).toEqual([second.routeId, item.routeId]);
-  expect(next.results[0]?.availability).toBe("catalog_only");
+  expect(first.results[0]?.availability).toBe(issue === "offline" ? "callable" : "catalog_only");
+  expect([first.results[0]?.routeId, next.results[0]?.routeId]).toEqual([item.routeId, second.routeId]);
   if (issue === "offline") expect(first.issues).toContain("monid detail");
   expect(next.nextOffset).toBeNull();
-  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
 test("only an authenticated platform inspection permits auto-approval under all three limits", async () => {
@@ -2276,51 +2253,7 @@ function sftSearch(name: "reddit" | "x", fields: Record<string, unknown>) {
   };
 }
 
-test("Monid cannot widen a reviewed search even if the live limit is open", async () => {
-  setup();
-  configure();
-  const live = sftSearch("x", { limit: { type: "integer" } });
-  const entry = monid(live);
-  upsert(db(), [entry]);
-  for (const input of [
-    { query: "Rome", limit: 90 },
-    { query: "x".repeat(301), limit: 1 },
-  ]) {
-    reply(live);
-    await expect(call(db(), { ...args, routeId: entry.routeId, input }, "agent")).rejects.toThrow(
-      /invalid parameter/,
-    );
-  }
-  expect(history(db()).recent).toHaveLength(0);
-  expect(fetcher.mock.calls.every(([url]) => url.endsWith("/inspect"))).toBe(true);
-});
 
-test("Monid combines live and reviewed field bounds and choices in both directions", () => {
-  const live = sftSearch("reddit", {
-    query: { type: "string", minLength: 3, maxLength: 500 },
-    limit: { type: "integer", minimum: 2, maximum: 40 },
-    sort: { type: "string", enum: ["hot", "new", "top"] },
-    postedWithin: { type: "string" },
-  });
-  expect(monid(live, true)).toMatchObject({
-    supported: true,
-    fields: [
-      { name: "query", minLength: 3, maxLength: 300 },
-      { name: "limit", minimum: 2, maximum: 25 },
-      { name: "sort", enum: ["new", "top"] },
-      { name: "postedWithin", enum: ["yesterday", "this-week", "this-month", "this-year", "all-time"] },
-    ],
-  });
-});
-test.each([
-  { limit: { type: "integer", minimum: 26 } },
-  { query: { type: "string", minLength: 301 } },
-  { sort: { type: "string", enum: ["unknown"] } },
-  { limit: { type: "integer", enum: [0, 99] } },
-  { limit: { type: "string" } },
-])("disjoint reviewed and live constraints disable the route (%j)", (fields) => {
-  expect(monid(sftSearch("reddit", fields), true).supported).toBe(false);
-});
 
 test.each([
   {},
@@ -2739,7 +2672,7 @@ test.each([
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
 });
 
-test("a reviewed treg GET cannot move its identity field into the body", async () => {
+test("moving a treg input to another slot invalidates the approval", async () => {
   const fields = { aweme_id: { type: "string", required: true } };
   const valid = {
     provider: "tikhub",
@@ -2751,56 +2684,15 @@ test("a reviewed treg GET cannot move its identity field into the body", async (
     input: { queryParams: fields },
   };
   const changed = { ...valid, input: { body: fields } };
-  expect(treg(changed).supported).toBe(false);
   setup("treg");
   upsert(db(), [treg(valid)]);
   reply({ endpoint: valid });
   await call(db(), { ...args, routeId: treg(valid).routeId, input: { aweme_id: "123" } }, "agent");
   reply({ endpoint: changed });
-  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/executable/);
+  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/quote changed/);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
-test("Monid biller filters use the inspected identity before paging", async () => {
-  setup();
-  const second = monid({ ...contract, endpoint: "/douyin/transcript" });
-  const third = monid({ ...contract, endpoint: "/douyin/profile" });
-  upsert(db(), [second, third]);
-  fetcher.mockImplementation(async (url: string, request) => {
-    if (!url.endsWith("/inspect")) return Response.json({ items: [] });
-    const { endpoint } = JSON.parse(request.body);
-    const username = endpoint === "/douyin/profile";
-    const payload = endpoint === contract.endpoint ? workspace : contract;
-    return Response.json({
-      ...payload,
-      endpoint,
-      ...(username
-        ? { input: { body: { type: "object", properties: { user_id: { type: "string" } } } } }
-        : {}),
-    });
-  });
-  const page = (biller: string, offset = 0) =>
-    search(
-      db(),
-      searchSchema.parse({
-        query: "douyin",
-        filters: { gateway: "monid", biller },
-        limit: 1,
-        offset,
-      }),
-      decisions(db()),
-    );
-  const first = await page("monid");
-  expect(first.nextOffset).toBe(1);
-  const next = await page("Monid", 1);
-  expect(next.nextOffset).toBeNull();
-  expect([first.results[0]?.biller, next.results[0]?.biller]).toEqual(["Monid", "Monid"]);
-  expect(new Set([first.results[0]?.routeId, next.results[0]?.routeId])).toEqual(
-    new Set([second.routeId, third.routeId]),
-  );
-  expect((await page("everyinfra (workspace key)")).results[0]?.routeId).toBe(item.routeId);
-  expect((await page(item.biller)).results).toEqual([]);
-});
 
 function tregVideoSearch(limit: Record<string, unknown>) {
   return {
@@ -2816,13 +2708,13 @@ function tregVideoSearch(limit: Record<string, unknown>) {
     },
   };
 }
-test("treg exposes the valid intersection of local and published constraints", async () => {
+test("treg inputs follow the published constraints", async () => {
   const endpoint = tregVideoSearch({ minimum: 0, maximum: 5, enum: [0, 2, 5, 10] });
   const route = treg(endpoint);
   expect(route.supported).toBe(true);
   expect(route.fields).toMatchObject([
-    { name: "q", minLength: 2, maxLength: 5, enum: ["cats"] },
-    { name: "limit", minimum: 1, maximum: 5, enum: [2, 5] },
+    { name: "q", minLength: 2, maxLength: 5, enum: ["a", "cats", "flowers"] },
+    { name: "limit", minimum: 0, maximum: 5, enum: [0, 2, 5, 10] },
   ]);
   setup("treg");
   upsert(db(), [route]);
@@ -2837,16 +2729,6 @@ test("treg exposes the valid intersection of local and published constraints", a
     );
   }
   expect(history(db()).pending).toHaveLength(0);
-});
-test.each([
-  { minimum: 101 },
-  { maximum: 0 },
-  { enum: [0, 101] },
-  { maximum: "5" },
-  { type: "string" },
-  { type: "array" },
-])("incompatible treg filters disable submission (%j)", (filter) => {
-  expect(treg(tregVideoSearch(filter)).supported).toBe(false);
 });
 test("approval rechecks a narrower treg limit before sending", async () => {
   setup("treg");
@@ -2901,9 +2783,6 @@ test("every connected Monid result gets the same decision across page boundaries
   expect(peak).toBeLessThanOrEqual(5);
   expect(fetcher).toHaveBeenCalledTimes(8);
   expect((await page(1, 5)).results[0]).toEqual(first.results[5]);
-  fetcher.mockClear();
-  expect((await page(8, 0, "Monid")).results).toEqual(first.results);
-  expect(fetcher).toHaveBeenCalledTimes(8);
 });
 
 test.each([
@@ -3010,49 +2889,6 @@ test.each([
     expect(budget(db()).weekly.remainingUsd).toBe(0);
   }
 });
-test.each([
-  { prompt: { type: "string", maxLength: 2 } },
-  { prompt: { type: "string", enum: ["other"] } },
-  { prompt: { type: "string", pattern: "^x" } },
-  { num_images: { type: "integer", minimum: 2 } },
-  { num_images: { $ref: "#/components/schemas/Unknown" } },
-  { num_images: { type: "integer", enum: [2, 3] } },
-  { image_size: { type: "string", enum: ["square"] } },
-  { image_size: { type: "object", properties: { width: { maximum: 511 } } } },
-  { image_size: { anyOf: [{ $ref: "#/components/schemas/ImageSize" }, { type: "string" }] } },
-  { image_size: { $ref: "#/components/schemas/Missing" } },
-  { enable_safety_checker: { type: "boolean", enum: [false] } },
-])("fal checks the current FLUX contract before approving (%j)", async (fields) => {
-  setup("fal");
-  falInspection();
-  await call(db(), falCall, "agent");
-  falInspection(fields, { ImageSize: { type: "object", properties: { height: { exclusiveMinimum: 512 } } } });
-  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(
-    /executable|invalid parameter/,
-  );
-  expect(fetcher).toHaveBeenCalledTimes(4);
-  expect(budget(db()).daily.heldUsd).toBe(0);
-});
-test("fal accepts a compatible size reference and keeps the stricter prompt bounds", async () => {
-  setup("fal");
-  falInspection(
-    {
-      prompt: { type: "string", minLength: 3, maxLength: 4000 },
-      image_size: { anyOf: [{ $ref: "#/components/schemas/ImageSize" }, { type: "string" }] },
-      num_images: { type: "integer", minimum: 1, maximum: 4 },
-    },
-    {
-      ImageSize: {
-        type: "object",
-        "x-fal-order-properties": ["width", "height"],
-        properties: { width: { exclusiveMinimum: 0, maximum: 14142 }, height: { minimum: 512 } },
-      },
-    },
-  );
-  expect(await call(db(), { ...falCall, dryRun: true }, "agent")).toMatchObject({
-    entry: { supported: true, fields: [{ name: "prompt", minLength: 3, maxLength: 2000 }] },
-  });
-});
 
 test.each([
   [{ allowReads: false }, false, "Automatic public reads are disabled"],
@@ -3141,48 +2977,6 @@ test("Monid translates exclusive integer bounds and rejects an out-of-contract a
   ).rejects.toThrow(/invalid parameter/);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(history(db()).recent).toHaveLength(0);
-});
-test.each([
-  { exclusiveMaximum: 1 },
-  { multipleOf: 2 },
-  { oneOf: [] },
-  { const: 3 },
-  { exclusiveMinimum: true },
-])("unhandled or impossible live Monid limits disable execution (%j)", (constraint) => {
-  expect(monid(sftSearch("x", { limit: { type: "integer", ...constraint } }), true).supported).toBe(false);
-});
-test("unsupported Monid object and string constraints cannot be discarded", () => {
-  const live = sftSearch("x", {});
-  expect(
-    monid({ ...live, input: { body: { ...live.input.body, not: { required: ["query"] } } } }, true).supported,
-  ).toBe(false);
-  expect(monid(sftSearch("x", { query: { type: "string", pattern: "^new$" } }), true).supported).toBe(false);
-  expect(monid(sftSearch("x", { query: { type: "string", format: "uri" } }), true).supported).toBe(false);
-  expect(monid(contract, true).supported).toBe(true);
-});
-test("the reviewed locale pattern remains enforced on a live Monid parameter", async () => {
-  setup();
-  configure();
-  const live = {
-    ...contract,
-    provider: "litescrape",
-    endpoint: "/google/search",
-    method: "GET",
-    input: {
-      queryParams: {
-        type: "object",
-        properties: { q: { type: "string" }, gl: { type: "string", pattern: "^[a-z]{2}$" } },
-      },
-    },
-  };
-  const route = monid(live, true);
-  expect(route.supported).toBe(true);
-  upsert(db(), [monid(live)]);
-  reply(live);
-  await expect(
-    call(db(), { ...args, routeId: route.routeId, input: { q: "Rome", gl: "bad" } }, "agent"),
-  ).rejects.toThrow(/invalid parameter gl/);
-  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 test.each(["another-run", "", null])("Monid rejects a mismatched submission tag %j", async (tag) => {
   setup();
@@ -3400,9 +3194,8 @@ test.each([
 
 test.each([
   { exclusiveMaximum: 5 },
-  { multipleOf: 2 },
-  { not: { const: 5 } },
-  { format: "unrecognized" },
+  { enum: [1, 2] },
+  { type: "string" },
 ])("treg approval cannot bypass a new restriction (%j)", async (filter) => {
   setup("treg");
   const endpoint = tregVideoSearch({ note: "filter", example: 5, default: 1 });
@@ -3413,31 +3206,30 @@ test.each([
   await call(db(), { ...args, routeId: route.routeId, input: { q: "cats", limit: 5 } }, "agent");
   reply({ endpoint: tregVideoSearch(filter) });
   await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(
-    /invalid parameter|executable route/,
+    /invalid parameter/,
   );
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(history(db()).pendingCount).toBe(1);
 });
-test("treg accepts documented URL annotations and intersects exclusive integer limits", () => {
+test("treg reads exclusive integer limits and interchangeable identity inputs", () => {
   const entry = treg(
     tregVideoSearch({ exclusiveMinimum: 1.5, exclusiveMaximum: 5, description: "Count", note: "Filter" }),
   );
   expect(entry.supported).toBe(true);
-  expect(entry.fields[1]).toMatchObject({ minimum: 2, maximum: 4, description: "Filter" });
+  expect(entry.fields[1]).toMatchObject({ minimum: 2, maximum: 4, description: "Count" });
   const body = {
     ...routed.input.body,
     url: { ...routed.input.body.url, format: "url", note: "identity", example: "https://douyin.com/" },
   };
-  expect(treg({ ...routed, input: { ...routed.input, body } }).supported).toBe(true);
-  expect(
-    treg({ ...routed, input: { ...routed.input, body: { ...body, video_id: body.url } } }).supported,
-  ).toBe(false);
+  const route = treg({ ...routed, input: { ...routed.input, body } });
+  expect(route.identity).toEqual(["url"]);
+  expect(() => validate(route.fields, route.identity, { video_id: "1" })).toThrow(/one of/);
 });
 
 test.each([
   true,
   false,
-])("search ranks verified automatic reads before equally relevant workspace routes with a stable offset (capped %s)", async (capped) => {
+])("live billing details never change the page order (capped %s)", async (capped) => {
   setup();
   configure({ dailyUsd: capped ? 1 : null });
   const second = {
@@ -3460,12 +3252,12 @@ test.each([
       decisions(db()),
     );
   const full = await page(2);
-  expect(full.results[0]).toMatchObject({
+  expect(full.results[1]).toMatchObject({
     routeId: monid(second).routeId,
     availability: "callable",
     decisionHint: "auto",
   });
-  expect(full.results[1]).toMatchObject({
+  expect(full.results[0]).toMatchObject({
     routeId: item.routeId,
     availability: capped ? "blocked" : "callable",
   });
@@ -3591,41 +3383,6 @@ test.each([
 });
 
 test.each([
-  { additionalProperties: false },
-  { additionalProperties: { type: "string" } },
-  { type: "array" },
-  { allOf: [{ not: { required: ["num_images"] } }] },
-  { maxProperties: 3 },
-  { minProperties: 5 },
-  { dependentRequired: { prompt: ["seed"] } },
-  { required: ["prompt", "seed"] },
-])("fal rejects object-level drift before approving (%j)", async (change) => {
-  setup("fal");
-  falInspection();
-  await call(db(), falCall, "agent");
-  falInspection({}, {}, change);
-  await expect(resolveApproval(db(), history(db()).pending[0]!.runId, true)).rejects.toThrow(/executable/);
-  expect(fetcher).toHaveBeenCalledTimes(4);
-  expect(budget(db()).daily.heldUsd).toBe(0);
-});
-test("fal permits a closed object declaring every key of the submitted payload", async () => {
-  setup("fal");
-  falInspection(
-    { enable_safety_checker: { type: "boolean" } },
-    {},
-    {
-      type: "object",
-      additionalProperties: false,
-      minProperties: 4,
-      maxProperties: 4,
-      "x-fal-order-properties": ["prompt", "num_images", "image_size", "enable_safety_checker"],
-    },
-  );
-  expect(await call(db(), { ...falCall, dryRun: true }, "agent")).toMatchObject({
-    entry: { supported: true },
-  });
-});
-test.each([
   false,
   true,
 ])("field order alone cannot invalidate approval (substantive change %s)", async (changed) => {
@@ -3687,15 +3444,15 @@ test("Unicode code points determine input and enum lengths before automatic subm
   await expect(lookup("🚀")).rejects.toThrow(/invalid parameter/);
   expect(fetcher).toHaveBeenCalledTimes(1);
   const values = sftSearch("x", { query: { ...query, enum: ["🚀", "🚀月", "🚀🚀", "🌍ab"] } });
-  expect(monid(values, true).fields[0]?.enum).toEqual(["🚀月", "🚀🚀"]);
+  expect(monid(values, true).fields[0]?.enum).toEqual(["🚀", "🚀月", "🚀🚀", "🌍ab"]);
   reply(values);
   reply({ ...done, provider: live.provider, endpoint: live.endpoint });
   expect(await lookup("🚀月")).toMatchObject({ status: "ok" });
 });
-test("the action input cap also counts code points", () => {
-  const parse = (text: string) => callSchema.safeParse({ ...args, input: { text } }).success;
-  expect(parse("🚀".repeat(2048))).toBe(true);
-  expect(parse("🚀".repeat(2049))).toBe(false);
+test("the action input accepts nested values within the size cap", () => {
+  const parse = (value: unknown) => callSchema.safeParse({ ...args, input: { "image-size": value } }).success;
+  for (const value of ["🚀".repeat(20000), { width: 1 }, [1, "a"], false]) expect(parse(value)).toBe(true);
+  for (const value of ["x".repeat(60001), null]) expect(parse(value)).toBe(false);
 });
 
 test.each([
@@ -3724,9 +3481,9 @@ test("legacy units cannot reduce a live dollar quote or settle a workspace bill"
   const amount = { ...price(0.004).amount, unit: "CENT" };
   const invalid = { ...contract, price: { type: "PER_CALL", amount } };
   reply(invalid);
-  await expect(call(db(), args, "agent")).rejects.toThrow();
+  const unpriced = await call(db(), { ...args, requestId: "unpriced" }, "agent");
+  expect(unpriced).toMatchObject({ status: "approval", estimateUsd: null });
   expect(fetcher).toHaveBeenCalledTimes(1);
-  expect(history(db()).recent).toHaveLength(0);
   reply(contract);
   reply({ ...done, billing: undefined, credentialSource: "workspace", vendorReportedCost: amount });
   expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: null });
@@ -3982,7 +3739,7 @@ test("compatibility prices stay discovery-only and cannot authorize a capped Mon
   configure({ dailyUsd: 1 });
   const scalar = { ...contract, price: { type: "PER_CALL", amount: 0.004, currency: "USD" } };
   expect(monid(scalar).priceUsd).toBe(0.004);
-  expect(monid(scalar, true)).toMatchObject({ supported: false, platformBillingConfirmed: false });
+  expect(monid(scalar, true)).toMatchObject({ fixed: false, platformBillingConfirmed: false });
   reply(scalar);
   await expect(call(db(), { ...args, maxCostUsd: 0.005 }, "agent")).rejects.toThrow();
   expect(fetcher).toHaveBeenCalledTimes(1);
@@ -4200,12 +3957,10 @@ test.each([
   configure({ dailyUsd: 0.004 });
   const live = { ...contract, price: { ...contract.price, ...rule } };
   reply(live);
-  await expect(call(db(), { ...args, maxCostUsd: 0.004 }, "agent")).rejects.toThrow(/executable/);
+  await expect(call(db(), { ...args, maxCostUsd: 0.004 }, "agent")).rejects.toThrow(/ceiling/);
   expect(monid(live, true)).toMatchObject({
-    supported: false,
     fixed: false,
     platformBillingConfirmed: false,
-    priceUsd: null,
   });
   expect(history(db()).recent).toHaveLength(0);
   expect(fetcher).toHaveBeenCalledTimes(1);
@@ -4217,7 +3972,7 @@ test("Monid pricing notes are allowed but a new selector blocks approval replay"
   reply(plain);
   const { runId } = await call(db(), args, "agent");
   reply({ ...plain, price: { ...plain.price, selectors: [selector] } });
-  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/quote changed/);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
@@ -4292,7 +4047,7 @@ test.each([
   ["example.tokens", { ...diffbotCost, usd: 1.23e-8, per: 1, unit: "tokens" }, 0.0123, "1,000,000 tokens"],
 ] as const)("treg preserves the billing unit for %s across SQLite search and inspection", async (id, cost, priceUsd, unit) => {
   const provider = id.split(".")[0]!;
-  const endpoint = { id, provider, cost, kind: "data", method: "GET" };
+  const endpoint = { id, provider, cost, kind: "data", method: "GET", path: "/" };
   const entry = treg(endpoint);
   upsert(db(), [entry]);
   const page = await search(
@@ -4303,31 +4058,29 @@ test.each([
   expect(page.results[0]).toMatchObject({
     priceUsd,
     unit,
-    availability: "catalog_only",
-    supported: false,
+    availability: "connect",
     fixed: false,
   });
   reply({ endpoint });
   const inspected = await api("inspect", { routeId: entry.routeId });
   expect(await inspected.json()).toMatchObject({
-    entry: { priceUsd, unit, supported: false },
+    entry: { priceUsd, unit, fixed: false },
     pricing: cost,
   });
 });
 test.each([
   { ...routed.cost, display_usd: 0.025, display_unit: "started 10 calls" },
   { ...routed.cost, usd: diffbotCost.usd, per: 10000, unit: "character" },
-])("a displayable treg price never authorizes a new pricing rule (%j)", async (cost) => {
+])("a displayable treg price never runs without approval (%j)", async (cost) => {
   setup("treg");
   const endpoint = { ...routed, cost };
   const listing = treg(endpoint);
   expect(listing.priceUsd).not.toBeNull();
   expect(listing.priceBasis).toBeUndefined();
-  expect(listing.supported).toBe(false);
+  expect(listing.fixed).toBe(false);
   reply({ endpoint });
-  await expect(
-    call(db(), { ...args, routeId: listing.routeId, input: { video_id: "123" } }, "agent"),
-  ).rejects.toThrow(/executable/);
+  const run = await call(db(), { ...args, routeId: listing.routeId, input: { video_id: "123" } }, "agent");
+  expect(run.status).toBe("approval");
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(budget(db()).daily.heldUsd).toBe(0);
 });
@@ -4340,7 +4093,7 @@ test.each([
 ])("a partial treg display quote cannot fall back to an understated record price (%j)", (changes) => {
   expect(treg({ ...routed, cost: { ...hunterCost, ...changes } }).priceUsd).toBeNull();
 });
-test("treg conversion survives SQLite catalog search without enabling non-USD execution", async () => {
+test("treg conversion survives SQLite catalog search as an estimate", async () => {
   const entry = treg({
     id: "justoneapi.douyin-get-video-comment-v1",
     provider: "justoneapi",
@@ -4357,14 +4110,13 @@ test("treg conversion survives SQLite catalog search without enabling non-USD ex
   expect(page.results[0]).toMatchObject({
     routeId: entry.routeId,
     priceUsd: 0.01476,
-    supported: false,
     fixed: false,
   });
   expect(fetcher).not.toHaveBeenCalled();
   for (const usd of [null, -1, "0.01476", 0.0000001, Infinity])
     expect(treg({ ...routed, cost: { ...converted, usd } }).priceUsd).toBeNull();
 });
-test("treg converted quotes cannot widen reviewed direct or routed contracts", async () => {
+test("treg converted quotes are estimates and invalidate an earlier approval", async () => {
   const live = { ...routed, cost: { ...routed.cost, currency: "CNY", usd: 0.01476 } };
   const direct = {
     provider: "tikhub",
@@ -4376,7 +4128,7 @@ test("treg converted quotes cannot widen reviewed direct or routed contracts", a
     input: { queryParams: { aweme_id: { type: "string", required: true } } },
   };
   for (const endpoint of [live, direct])
-    expect(treg(endpoint)).toMatchObject({ priceUsd: 0.01476, fixed: false, supported: false });
+    expect(treg(endpoint)).toMatchObject({ priceUsd: 0.01476, fixed: false });
   setup("treg");
   reply({ endpoint: routed });
   const { runId } = await call(
@@ -4385,7 +4137,7 @@ test("treg converted quotes cannot widen reviewed direct or routed contracts", a
     "agent",
   );
   reply({ endpoint: live });
-  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/quote changed/);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
@@ -4510,10 +4262,11 @@ test.each(["routed", "direct"])("treg %s per-call prices cannot add usage settle
     cost: { ...cost, settle: "usage", usage: { unit: "usd", path: "usage.cost" }, worst_case: 0.03 },
   };
   reply({ endpoint: metered });
-  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/executable/);
-  expect(treg(metered)).toMatchObject({ priceUsd: 0.0005, fixed: false, supported: false });
+  await expect(resolveApproval(db(), runId, true)).rejects.toThrow(/quote changed/);
+  expect(treg(metered)).toMatchObject({ priceUsd: 0.0005, fixed: false });
   reply({ endpoint: metered });
-  await expect(call(db(), { ...request, requestId: "new-request" }, "agent")).rejects.toThrow(/executable/);
+  const next = await call(db(), { ...request, requestId: "new-request" }, "agent");
+  expect(next.status).toBe("approval");
   expect(fetcher).toHaveBeenCalledTimes(3);
   expect(budget(db()).weekly.heldUsd).toBe(0);
 });
@@ -4524,9 +4277,9 @@ test("treg routed discovery distinguishes call rates from per-row pricing", () =
     priceBasis: { type: "per_success", unit: "call", per: 1 },
   });
   const price = { ...routed.cost, type: "per_result", unit: "row" };
-  expect(treg({ ...routed, cost: price })).toMatchObject({ priceUsd: 0.002, unit: "row", supported: false });
+  expect(treg({ ...routed, cost: price })).toMatchObject({ priceUsd: 0.002, unit: "row", fixed: false });
 });
-test("Monid per-result USD rates survive local search without authorizing execution", async () => {
+test("Monid per-result USD rates survive local search and always need approval", async () => {
   const listing = {
     ...contract,
     endpoint: "/douyin/comments",
@@ -4543,8 +4296,7 @@ test("Monid per-result USD rates survive local search without authorizing execut
     priceUsd: 0.000556,
     unit: "result",
     fixed: false,
-    availability: "catalog_only",
-    supported: false,
+    availability: "connect",
   });
   expect(monid({ ...listing, price: { ...listing.price, flatFee: price(1).amount } }).priceUsd).toBeNull();
   expect(
@@ -4553,6 +4305,6 @@ test("Monid per-result USD rates survive local search without authorizing execut
   setup();
   configure();
   reply({ ...contract, price: listing.price });
-  await expect(call(db(), args, "agent")).rejects.toThrow(/executable/);
+  expect(await call(db(), args, "agent")).toMatchObject({ status: "approval" });
   expect(fetcher).toHaveBeenCalledTimes(1);
 });

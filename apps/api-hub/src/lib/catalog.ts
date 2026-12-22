@@ -2,9 +2,9 @@ import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { endpoints, sync } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { RequestError, message, publicInput, canonicalEnum } from "./common.js";
+import { RequestError, message, publicInput } from "./common.js";
 import { fal, falPage, falPrices, inspectFal } from "./fal.js";
-import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix } from "./monid.js";
+import { monid, monidPage, inspectMonid } from "./monid.js";
 import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
@@ -23,9 +23,12 @@ function primary(e: Endpoint) {
 export function upsert(db: DrizzleDb, entries: Endpoint[], now = Date.now()) {
   db.transaction(
     (tx) => {
-      for (const entry of entries) {
-        const { routeId, gateway } = entry;
+      for (const listing of entries) {
+        const { routeId, gateway } = listing;
         const old = tx.select().from(endpoints).where(eq(endpoints.routeId, routeId)).get();
+        // fal listings omit the submission path. Pending jobs still need the one from inspection.
+        const upstreamPath = listing.upstreamPath ?? old?.entry.upstreamPath;
+        const entry = upstreamPath ? { ...listing, upstreamPath } : listing;
         const same = old && JSON.stringify(old.entry) === JSON.stringify(entry);
         if (same) {
           tx.update(endpoints).set({ updated: now }).where(eq(endpoints.routeId, routeId)).run();
@@ -57,7 +60,7 @@ export async function inspect(db: DrizzleDb, routeId: string) {
   if (e.gateway === "treg") return inspectTreg(e);
   const key = credential(db, e.gateway);
   if (e.gateway === "fal") return inspectFal(e, key);
-  if (!key) return { entry: e, schema: null };
+  if (!key) return { entry: e, schema: null, pricing: null };
   return inspectMonid(e, key);
 }
 
@@ -118,7 +121,12 @@ async function revisitTreg(db: DrizzleDb, now: number) {
       if (!unavailable) throw e;
       const warning = "Listing unavailable at last check.";
       upsert(db, [
-        { ...entry, supported: false, limitations: [...new Set([...entry.limitations, warning])] },
+        {
+          ...entry,
+          supported: false,
+          unsupportedReason: "retired",
+          limitations: [...new Set([...entry.limitations, warning])],
+        },
       ]);
     }
   }
@@ -211,6 +219,7 @@ export const searchSchema = z.strictObject({
   sort: z.enum(["default", "cheapest"]).default("default"),
   limit: z.number().int().min(1).max(15).default(5),
   offset: z.number().int().min(0).max(10000).default(0),
+  details: z.boolean().default(true).describe("Read live inputs for connected platforms on this page."),
 });
 type Search = z.infer<typeof searchSchema>;
 export type Candidate = Endpoint & {
@@ -258,29 +267,11 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
   // Including compare in the per-contract sort prevents a swap across relevance or availability.
   const slots = new Map<string, number[]>();
   ranked.forEach((row, index) => {
-    if (!row.supported || !row.fixed || row.provider !== "tikhub" || !row.upstreamPath) return;
-    const contract = JSON.stringify([
-      row.upstreamPath,
-      row.version,
-      row.method,
-      row.unit,
-      row.fields.some((f) => f.required && row.identity?.includes(f.name))
-        ? []
-        : [...(row.identity ?? [])].sort(),
-      [...row.fields]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((f) => [
-          f.name,
-          f.type,
-          f.required,
-          f.minimum ?? 0,
-          f.maximum ?? 100,
-          f.minLength ?? 1,
-          f.maxLength ?? 2048,
-          f.pattern,
-          canonicalEnum(f.enum),
-        ]),
-    ]);
+    // Several gateways can resell one provider's endpoint. The provider and its
+    // own path identify it without comparing the gateways' descriptions.
+    if (!row.supported || row.priceUsd === null || !row.upstreamPath) return;
+    if (["dynamic", "unknown"].includes(row.provider)) return;
+    const contract = JSON.stringify([row.provider.toLowerCase(), row.upstreamPath, row.unit]);
     const indices = slots.get(contract) ?? [];
     indices.push(index);
     slots.set(contract, indices);
@@ -332,12 +323,10 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
   ].join(" OR ");
   const filter = Object.entries(f ?? {}).map(([k, v]) => {
     if (v === undefined) return sql.raw("");
+    // The gateway is always a biller, even if a listing also names the caller's own key.
+    if (k === "biller")
+      return sql` and lower(${v}) in (lower(json_extract(e.entry,'$.biller')),lower(e.gateway))`;
     const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
-    // A public Monid listing cannot identify the connected account's billing source.
-    if (k === "biller" && account(db, "monid")?.encrypted) {
-      return sql` and (${match} or (e.gateway='monid' and json_extract(e.entry,'$.supported')=1 and
-        lower(${v}) in (lower(${monidPlatformBiller}),lower(json_extract(e.entry,'$.provider') || ${workspaceKeySuffix}))))`;
-    }
     return sql` and ${match}`;
   });
   const rows = db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
@@ -440,39 +429,28 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     };
   }
   const items = rows.items.map((r) => candidate(r, r.entry)).sort(relevance);
+  // Rank on the catalog alone, so page size cannot change the order.
+  const results = rank(items, args.sort).slice(args.offset, args.offset + args.limit);
+  // Read the live contract and account price of the visible page only.
   async function enrich(e: Candidate) {
-    if (e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return e;
+    const key = account(db, e.gateway)?.encrypted;
+    if (e.detailed || !e.supported || !args.details || !key) return e;
     try {
-      const live = (await inspect(db, e.routeId)).entry;
+      // fal rates for the page are fetched together below.
+      const live = (
+        e.gateway === "fal" ? await inspectFal(e, credential(db, "fal"), false) : await inspect(db, e.routeId)
+      ).entry;
       return { ...candidate(e, live), exact: e.exact };
     } catch {
       issues.push(e.gateway + " detail");
-      return candidate(e, {
-        ...e,
-        supported: false,
-        limitations: [...e.limitations, "Unable to verify current contract."],
-      });
+      return e;
     }
   }
-  // Availability may reorder an entire relevance tie. Resolve both boundary ties
-  // before slicing, so page size cannot change who competes for any given slot.
-  // A live biller filter can also remove earlier entries and shift every offset.
-  const next = args.offset + args.limit;
-  const biller = args.filters?.biller?.toLowerCase();
-  let start = biller === undefined ? Math.min(args.offset, items.length) : 0;
-  let end = biller === undefined ? Math.min(next, items.length) : items.length;
-  while (start > 0 && start < items.length && !relevance(items[start - 1]!, items[start]!)) start--;
-  while (end < items.length && !relevance(items[end - 1]!, items[end]!)) end++;
-  const matches: Candidate[] = [];
-  const batchSize = 5;
-  for (let i = start; i < end; i += batchSize) {
-    const batch = await Promise.all(items.slice(i, Math.min(i + batchSize, end)).map(enrich));
-    matches.push(...batch.filter((e) => biller === undefined || e.biller.toLowerCase() === biller));
-  }
-  const results = rank(matches, args.sort).slice(args.offset - start, next - start);
-  // Catalog-only rates affect neither eligibility nor rank. Quote just the
+  for (let i = 0; i < results.length; i += 5)
+    results.splice(i, 5, ...(await Promise.all(results.slice(i, i + 5).map(enrich))));
+  // Account rates affect neither eligibility nor rank. Quote just the
   // visible page in one request, without storing account prices in the index.
-  const models = results.filter((e) => e.gateway === "fal" && !e.supported && e.priceUsd === null);
+  const models = results.filter((e) => e.gateway === "fal" && e.priceUsd === null);
   if (models.length) {
     try {
       const key = credential(db, "fal");
@@ -487,9 +465,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
       issues.push("fal pricing");
     }
   }
-  const total = biller === undefined ? items.length : matches.length;
+  const total = items.length,
+    next = args.offset + args.limit;
   return {
-    results,
+    // Nested shapes can be large. Inspect returns them in full.
+    results: results.map((e) => ({ ...e, fields: e.fields.map(({ schema: _schema, ...f }) => f) })),
     corrected,
     total,
     nextOffset: total > next ? next : null,

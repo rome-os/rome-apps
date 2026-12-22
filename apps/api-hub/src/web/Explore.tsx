@@ -33,6 +33,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
         query: q,
         limit: pageSize,
         offset: start,
+        details: false,
         sort: sort ? "cheapest" : "default",
         filters: platform === "all" ? {} : { gateway: platform },
       });
