@@ -94,15 +94,10 @@ export function ApprovalCard({
         </Dialog>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 rounded-sm text-xs text-muted-foreground hover:text-foreground"
-          aria-haspopup="dialog"
-          onClick={() => setExpanded(true)}
-        >
+        <Button size="sm" variant="outline" aria-haspopup="dialog" onClick={() => setExpanded(true)}>
           {t("查看参数", "View parameters")}
           {r.managedByRome && <span className="font-mono text-muted-foreground">{requestRef(r.runId)}</span>}
-        </button>
+        </Button>
         <time
           className="inline-flex items-center gap-1 text-xs text-muted-foreground"
           dateTime={expiry.toISOString()}

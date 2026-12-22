@@ -79,7 +79,7 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
           <PageTitle>API Hub</PageTitle>
         </PageHeading>
         <Button
-          variant="ghost"
+          variant="outline"
           size="sm"
           disabled={task.busy}
           onClick={() => task.run(reload)}
@@ -114,7 +114,7 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
               <SectionTitle>{t("平台连接", "Provider connections")}</SectionTitle>
               <p className="text-muted-foreground">
                 {t(
-                  "密钥在此实例加密保存。停用连接会暂停该平台的目录同步和调用。",
+                  "密钥在此实例加密保存。停用连接会暂停该平台的列表刷新和调用。",
                   "Keys are encrypted on this instance. Disabling a connection pauses catalog refresh and calls.",
                 )}
               </p>
@@ -156,10 +156,18 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
               ? t("已接入", "Connected")
               : t("未接入", "Not connected")}
         </Badge>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap justify-end gap-2">
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
+            disabled={!c.enabled || task.busy || c.busy}
+            onClick={() => send("sync", {}, t("API 列表已刷新", "API list refreshed"))}
+          >
+            {t("刷新 API 列表", "Refresh API list")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             disabled={task.busy}
             onClick={() => send("connection", { enabled: !c.enabled }, t("已更新", "Updated"))}
           >
@@ -175,23 +183,15 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
           </Button>
         </div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+      <div className="text-muted-foreground">
         <span>
           {c.count} {t("个接口", "endpoints")} ·{" "}
           {c.busy
-            ? t("同步中", "Refreshing")
+            ? t("刷新中", "Refreshing")
             : c.updated
-              ? t("同步于 ", "Refreshed ") + new Date(c.updated).toLocaleString()
-              : t("尚未同步", "Not yet synced")}
+              ? t("刷新于 ", "Refreshed ") + new Date(c.updated).toLocaleString()
+              : t("尚未刷新", "Not refreshed yet")}
         </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={!c.enabled || task.busy || c.busy}
-          onClick={() => send("sync", {}, t("已刷新同步状态", "Sync status updated"))}
-        >
-          {t("同步目录", "Refresh catalog")}
-        </Button>
       </div>
       {c.error && <p role="alert">{c.error}</p>}
       <Notice task={task} />
@@ -281,7 +281,7 @@ function KeyDialog({
               {c.configured && (
                 <Button
                   className="mr-auto"
-                  variant="ghost"
+                  variant="outline"
                   disabled={task.busy}
                   onClick={() => setRemoving(true)}
                 >
@@ -514,7 +514,7 @@ function ConfirmCharge({ runId, reload }: { runId: string; reload: Reload }) {
   const valid = /^\d+(?:\.\d{1,6})?$/.test(amount) && Number(amount) <= 1000000;
   return (
     <>
-      <Button size="sm" variant="ghost" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <Button size="sm" variant="outline" aria-haspopup="dialog" onClick={() => setOpen(true)}>
         {t("记录费用", "Record charge")}
       </Button>
       {open && (
@@ -608,8 +608,8 @@ function History({
             <span className="ml-auto tabular-nums">
               {r.actualUsd !== null
                 ? money(r.actualUsd)
-                : r.canSettle
-                  ? t("费用待核对", "Charge unconfirmed")
+                : r.canSettle && r.estimateUsd
+                  ? "≈ " + money(r.estimateUsd)
                   : ""}
             </span>
           </div>

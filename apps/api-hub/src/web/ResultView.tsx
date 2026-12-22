@@ -22,13 +22,11 @@ export function ResultView({ run }: { run: RunView }) {
         <Badge variant={run.status === "ok" ? "success" : run.status === "failed" ? "destructive" : "muted"}>
           {statusLabel(run.status, t)}
         </Badge>
-        <span className="text-muted-foreground tabular-nums">
-          {run.actualUsd !== null
-            ? t("实际费用 ", "Charged ") + money(run.actualUsd)
-            : run.canSettle
-              ? t("费用待核对", "Charge unconfirmed")
-              : ""}
-        </span>
+        {run.actualUsd !== null && (
+          <span className="text-muted-foreground tabular-nums">
+            {t("实际费用 ", "Charged ") + money(run.actualUsd)}
+          </span>
+        )}
       </div>
       {run.data !== undefined && (
         <div className="grid min-w-0 gap-2">
@@ -44,7 +42,7 @@ export function ResultView({ run }: { run: RunView }) {
             </span>
             <Button
               size="sm"
-              variant="ghost"
+              variant="outline"
               onClick={() =>
                 void navigator.clipboard
                   .writeText(typeof value === "string" ? value : JSON.stringify(value, null, 2))

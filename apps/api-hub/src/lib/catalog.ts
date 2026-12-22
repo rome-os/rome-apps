@@ -9,6 +9,7 @@ import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
 import { words, related } from "./terms.js";
+import { alternatives, correct } from "./expand.js";
 
 const day = 86400000;
 const adapters = {
@@ -301,11 +302,34 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
   return ranked;
 }
 
+const subjectNames = [
+  "douyin",
+  "tiktok",
+  "instagram",
+  "xiaohongshu",
+  "youtube",
+  "bilibili",
+  "reddit",
+  "twitter",
+  "kuaishou",
+  "seedance",
+  "seedream",
+];
+// The catalog itself is the dictionary, so new services need no maintenance here.
+function vocabulary(db: DrizzleDb) {
+  const counts = new Map(subjectNames.map((name) => [name, 1]));
+  for (const { terms } of db.all<{ terms: string }>(sql`select terms from api_hub__search`))
+    for (const word of terms.split(" ")) counts.set(word, (counts.get(word) ?? 0) + 1);
+  return counts;
+}
 function local(db: DrizzleDb, tokens: string[], args: Search) {
   const alternate = related(tokens);
   const f = args.filters;
   const terms = [...tokens, ...(alternate ? [alternate] : [])];
-  const needle = terms.map((t) => '"' + t + '"*').join(" OR ");
+  const needle = [
+    ...terms.map((t) => '"' + t + '"*'),
+    ...tokens.flatMap(alternatives).map((t) => '"' + t + '"'),
+  ].join(" OR ");
   const filter = Object.entries(f ?? {}).map(([k, v]) => {
     if (v === undefined) return sql.raw("");
     const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
@@ -327,28 +351,19 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     const e: Endpoint = JSON.parse(entry);
     const core = primary(e),
       all = [...core, ...words(e.description)];
-    const matches = (set: string[]) => tokens.filter((t) => set.some((w) => w.startsWith(t))).length;
+    const direct = (set: string[], t: string) => set.some((w) => w.startsWith(t));
+    // A synonym finds a route. The words actually typed still rank it first.
+    const matches = tokens.filter(
+      (t) => direct(all, t) || alternatives(t).some((other) => all.includes(other)),
+    ).length;
+    const primaryHits = tokens.filter((t) => direct(core, t)).length;
     const relatedPlatform =
       alternate && core.includes(alternate) && !core.includes(alternate === "tiktok" ? "douyin" : "tiktok")
         ? alternate
         : undefined;
-    const subjects = tokens.filter((t) =>
-      [
-        "douyin",
-        "tiktok",
-        "instagram",
-        "xiaohongshu",
-        "youtube",
-        "bilibili",
-        "reddit",
-        "twitter",
-        "kuaishou",
-        "seedance",
-        "seedream",
-      ].includes(t),
-    );
+    const subjects = tokens.filter((t) => subjectNames.includes(t));
     if (subjects.length && !subjects.some((s) => core.includes(s)) && !relatedPlatform) return [];
-    return [{ entry: e, uses, updated, primaryHits: matches(core), matches: matches(all), relatedPlatform }];
+    return [{ entry: e, uses, updated, primaryHits, matches, relatedPlatform }];
   });
   return { items, limited };
 }
@@ -357,8 +372,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   publicInput(args.query);
   if (/https?:\/\/|@/i.test(args.query))
     throw new RequestError("Search by topic, without private links or addresses.");
-  const tokens = words(args.query).slice(0, 12);
-  if (!tokens.length) throw new RequestError("Enter search terms.");
+  const typed = words(args.query).slice(0, 12);
+  if (!typed.length) throw new RequestError("Enter search terms.");
+  const dictionary = vocabulary(db);
+  const tokens = [...new Set(typed.map((word) => correct(word, dictionary)))];
+  const corrected = tokens.join(" ") !== typed.join(" ") ? tokens.join(" ") : undefined;
   let rows = local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
@@ -459,7 +477,10 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     try {
       const key = credential(db, "fal");
       if (key) {
-        const prices = await falPrices(models.map((e) => e.nativeId), key);
+        const prices = await falPrices(
+          models.map((e) => e.nativeId),
+          key,
+        );
         for (const e of models) Object.assign(e, prices.get(e.nativeId));
       }
     } catch {
@@ -469,6 +490,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   const total = biller === undefined ? items.length : matches.length;
   return {
     results,
+    corrected,
     total,
     nextOffset: total > next ? next : null,
     issues: [...new Set(issues)],

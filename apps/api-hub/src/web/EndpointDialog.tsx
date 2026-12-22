@@ -33,8 +33,7 @@ import {
 } from "./shared";
 
 type Preview = Extract<Awaited<ReturnType<typeof call>>, { status: "preview" }>;
-// Keep one request ID for a confirmed order, so pressing Confirm again after a lost
-// response checks the same request instead of placing a second one.
+// Keep one request ID per order, so pressing the button again after a lost response checks the same request instead of placing a second one.
 type Order = { preview: Preview; requestId: string; approvalOnly: boolean };
 // A server error can follow a request that already went out. Only a 4xx is a definite refusal.
 const refused = (error: unknown) => error instanceof ApiError && error.status < 500;
@@ -53,13 +52,14 @@ export function EndpointDialog({
   const [detail, setDetail] = useState<Awaited<ReturnType<typeof inspect>>>(),
     [detailError, setDetailError] = useState(false),
     [input, setInput] = useState<Params>({}),
+    [quoted, setQuoted] = useState<Preview["entry"]>(),
     [order, setOrder] = useState<Order>(),
     [run, setRun] = useState<RunView>(),
     [followError, setFollowError] = useState(false);
   const open = useRef(true),
     outcome = useRef<HTMLDivElement>(null);
   const { container, target } = useFirstField();
-  const entry = detail?.entry ?? e;
+  const entry = quoted ?? detail?.entry ?? e;
   const { title, subtitle } = headings(e);
   const status = access(e, t);
   const runnable = entry.supported && e.availability !== "catalog_only";
@@ -78,11 +78,11 @@ export function EndpointDialog({
     };
   }, [e.routeId]);
 
-  // Bring the price or the result into view below a long form.
+  // Bring the result into view below a long form.
   // Keep the braces: newer browsers return a promise here, which React would call as a cleanup.
   useEffect(() => {
     outcome.current?.scrollIntoView({ block: "nearest" });
-  }, [order, run, task.error]);
+  }, [run, task.error]);
 
   function update(name: string, value: Params[string] | undefined) {
     setOrder(undefined);
@@ -104,7 +104,7 @@ export function EndpointDialog({
     });
     if (result.status === "approval") {
       const { runId } = result;
-      // The guardian has already confirmed this exact quote in the dialog.
+      // The guardian ran the request with this exact price on screen.
       // The server still rechecks the key, policy, budget and price here.
       try {
         result = await api<RunView>("resolve", { runId, approve: true });
@@ -141,15 +141,15 @@ export function EndpointDialog({
       if (error instanceof ApiError && error.status === 409)
         throw new Error(
           t(
-            "价格或设置刚刚有变化，这次没有提交。请重新运行并核对价格。",
-            "The price or your settings just changed, so nothing was sent. Run again and check the price.",
+            "价格或设置刚刚有变化，这次没有提交。请核对后再运行一次。",
+            "The price or your settings just changed, so nothing was sent. Check them and run again.",
           ),
         );
       if (error instanceof ApiError) throw error;
       throw new Error(
         t(
-          "连接中断，不确定是否已提交。再次确认只会查询同一笔请求，不会重复下单。",
-          "The connection dropped and the request may have been sent. Confirm again to check the same request without placing another.",
+          "连接中断，不确定是否已提交。再次点击只会查询同一笔请求，不会重复下单。",
+          "The connection dropped and the request may have been sent. Press the button again to check the same request without placing another.",
         ),
       );
     }
@@ -167,12 +167,21 @@ export function EndpointDialog({
               " Adjust it in Budget or check charges in Activity.",
             ),
         );
+      // Only submit at the price that was on screen.
+      if (preview.entry.priceUsd !== entry.priceUsd || preview.entry.unit !== entry.unit) {
+        setQuoted(preview.entry);
+        throw new Error(
+          t(
+            "价格刚刚更新，这次没有提交。请核对新价格后再运行。",
+            "The price was just updated and nothing was sent. Check the new price and run again.",
+          ),
+        );
+      }
       const next = { preview, requestId: crypto.randomUUID(), approvalOnly: !preview.decision.auto };
       setOrder(next);
-      if (preview.decision.auto) await place(next);
+      await place(next);
     });
   }
-  const quote = order?.preview.entry;
   return (
     <Dialog open onClose={onClose} size="lg" className={dialogClass} initialFocusRef={target}>
       <DialogHeader onClose={onClose} closeLabel={t("关闭", "Close")}>
@@ -219,27 +228,6 @@ export function EndpointDialog({
                   />
                 ))}
                 <div ref={outcome} className="grid min-w-0 gap-4 empty:hidden">
-                  {quote && (
-                    <div className="grid gap-1 rounded-lg border p-3" role="status">
-                      <p className="font-medium">
-                        {quote.priceUsd === null
-                          ? t("费用未知，确认运行？", "The price is unknown. Run it?")
-                          : order.preview.decision.bounded
-                            ? t("最多扣费 ", "Costs at most ") + money(quote.priceUsd)
-                            : t("预计扣费 ", "Estimated cost ") + money(quote.priceUsd)}
-                      </p>
-                      {!order.preview.decision.bounded && (
-                        <p className="text-muted-foreground">
-                          {e.gateway === "fal"
-                            ? t("fal 按实际用量计费。", "fal bills by actual usage.")
-                            : t(
-                                "使用你自己的上游密钥时，上游可能另行扣费。",
-                                "If you use your own upstream key, that provider may bill you separately.",
-                              )}
-                        </p>
-                      )}
-                    </div>
-                  )}
                   <Notice task={task} />
                   {run && <ResultView run={run} />}
                   {followError && (
@@ -254,7 +242,13 @@ export function EndpointDialog({
               </DialogBody>
               <DialogFooter className="flex-wrap pt-4">
                 <span className="mr-auto text-sm">
-                  <Price e={entry} />
+                  {entry.priceUsd !== null && entry.unit === "call" ? (
+                    <span className="font-medium tabular-nums">
+                      {t("预计扣费 ", "Estimated cost ") + money(entry.priceUsd)}
+                    </span>
+                  ) : (
+                    <Price e={entry} />
+                  )}
                 </span>
                 {e.availability === "connect" ? (
                   <Button type="button" onClick={() => navigateToApp("connections")}>
@@ -262,11 +256,6 @@ export function EndpointDialog({
                   </Button>
                 ) : (
                   <>
-                    {order && !task.busy && (
-                      <Button type="button" variant="outline" onClick={() => setOrder(undefined)}>
-                        {t("取消", "Cancel")}
-                      </Button>
-                    )}
                     <Button
                       type="submit"
                       variant={run && !order ? "outline" : "default"}
@@ -276,7 +265,7 @@ export function EndpointDialog({
                       {task.busy
                         ? t("运行中", "Running")
                         : order
-                          ? t("确认运行", "Confirm and run")
+                          ? t("查询这笔请求", "Check this request")
                           : run
                             ? t("再次运行", "Run again")
                             : t("运行", "Run")}

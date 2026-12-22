@@ -2,10 +2,9 @@ import { useRef, useState } from "react";
 import { Badge } from "@rome-os/ui/badge";
 import { Button } from "@rome-os/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@rome-os/ui/tooltip";
-import { money } from "../lib/approval-text";
 import type { Endpoint } from "../lib/types";
 import { useLanguage } from "./helpers";
-import { billerText, brandLabel, providerText, unitLabel } from "./labels";
+import { billerText, brandLabel, priceText, providerText } from "./labels";
 import { splitLinks } from "./result";
 export { decisionText, money } from "../lib/approval-text";
 
@@ -55,7 +54,7 @@ export function Price({ e }: { e: Endpoint }) {
     <span className="shrink-0 font-medium tabular-nums">
       {e.priceUsd === null
         ? t("价格未知", "Price unknown")
-        : (e.fixed ? "" : "≈ ") + money(e.priceUsd) + " / " + unitLabel(e.unit, t)}
+        : (e.fixed ? "" : "≈ ") + priceText(e.priceUsd, e.unit, t)}
     </span>
   );
 }

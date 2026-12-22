@@ -1,4 +1,5 @@
 import type { Candidate } from "../lib/catalog";
+import { money } from "../lib/approval-text";
 import type { Translate } from "./helpers";
 
 // Keys come from external catalogs, so never resolve them through the prototype.
@@ -51,20 +52,13 @@ export function access(e: Candidate, t: Translate) {
     default:
       return {
         variant: "muted",
-        label: t("仅供查阅", "Reference only"),
+        label: t("暂不支持运行", "Not runnable yet"),
         hint: t(
-          "API Hub 尚未核实它的参数和计费，暂不能在这里运行。",
-          "API Hub has not verified its inputs and billing, so it cannot run here yet.",
+          "目录里有这个接口，但 API Hub 还没有适配它的参数和计费，暂时只能查看说明。",
+          "This route is listed in the catalog, but API Hub does not support its inputs and billing yet. You can only read about it.",
         ),
       } as const;
   }
-}
-
-// What the caller must have at hand. This is what tells otherwise similar routes apart.
-export function inputHint(e: Pick<Candidate, "fields" | "identity">, t: Translate) {
-  const names = e.identity?.length ? e.identity : e.fields.filter((f) => f.required).map((f) => f.name);
-  if (!names.length || names.length > 3) return "";
-  return t("需要：", "Needs: ") + names.join(e.identity?.length ? t(" 或 ", " or ") : t("、", ", "));
 }
 
 // Notes written by API Hub itself. Catalog text stays in the provider's own words.
@@ -102,7 +96,28 @@ export function statusLabel(status: string, t: Translate) {
   return label ? t(...label) : status;
 }
 
-export function unitLabel(unit: string, t: Translate) {
+function unitLabel(unit: string, t: Translate) {
+  if (unit === "call") return t("次", "call");
+  return unit === "result" ? t("条结果", "result") : unit;
+}
+// Quote tiny prices per thousand or per million units so that they stay readable.
+export function priceText(priceUsd: number, unit: string, t: Translate) {
   const text = unit.toLowerCase().replaceAll("_", " ");
-  return text === "call" ? t("次", "call") : text === "result" ? t("条结果", "result") : text;
+  const [, amount, name] = text.match(/^(\d[\d,]*) (.+)$/) ?? [];
+  const per = Number(amount?.replaceAll(",", "") ?? 1) || 1;
+  const label = unitLabel(name ?? text, t);
+  let size = per;
+  if (priceUsd > 0 && priceUsd < 0.01)
+    size = [1000, 1000000].find((n) => n > per && (priceUsd / per) * n >= 0.01) ?? Math.max(per, 1000000);
+  // Four significant digits hide floating point noise without hiding a real difference.
+  const price = size === per ? priceUsd : Number(((priceUsd / per) * size).toPrecision(4));
+  const scale =
+    size === 1
+      ? ""
+      : size === 1000
+        ? t("千", "1K ")
+        : size === 1000000
+          ? t("百万", "1M ")
+          : size.toLocaleString("en-US") + " ";
+  return money(price) + " / " + scale + (/^[a-z]/i.test(label) && /[千万]$/.test(scale) ? " " : "") + label;
 }

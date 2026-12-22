@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate } from "../src/lib/catalog";
-import { access, billerText, brandLabel, headings, inputHint, providerText } from "../src/web/labels";
+import { alternatives, correct } from "../src/lib/expand";
+import { access, billerText, brandLabel, headings, priceText, providerText } from "../src/web/labels";
 import { exampleInput, splitLinks } from "../src/web/result";
 
 const zh = (text: string) => text;
@@ -25,14 +26,46 @@ describe("route labels", () => {
     expect(headings({ ...route, name: "/a/video" }).title).toBe("a.video");
     expect(headings({ ...route, description: route.name }).subtitle).toBe("");
   });
-  it("lists the inputs a route needs", () => {
-    expect(inputHint({ fields: [], identity: ["video_id", "url"] }, zh)).toBe("需要：video_id 或 url");
-    expect(inputHint({ fields: [] }, zh)).toBe("");
+  it("quotes tiny prices per thousand or million units", () => {
+    expect(priceText(0.000806, "call", zh)).toBe("$0.806 / 千次");
+    expect(priceText(0.001, "call", zh)).toBe("$1.00 / 千次");
+    expect(priceText(0.000002, "result", zh)).toBe("$2.00 / 百万条结果");
+    expect(priceText(0.0012, "10,000 characters", zh)).toBe("$0.12 / 百万 characters");
+    expect(priceText(0.014, "1000 tokens", zh)).toBe("$0.014 / 千 tokens");
+    expect(priceText(0.05, "call", zh)).toBe("$0.05 / 次");
+    expect(priceText(0, "call", zh)).toBe("$0.00 / 次");
+    expect(priceText(0.000806, "PER_CALL", (_, en) => en)).toBe("$0.806 / 1K per call");
   });
   it("distinguishes a missing key from an unsupported route", () => {
     const route = (availability: string) => ({ gateway: "monid", availability }) as Candidate;
     expect(access(route("connect"), zh).label).toBe("需接入 Monid");
-    expect(access(route("catalog_only"), zh).label).toBe("仅供查阅");
+    expect(access(route("catalog_only"), zh).label).toBe("暂不支持运行");
+  });
+});
+
+describe("search words", () => {
+  const vocabulary = new Map([
+    ["douyin", 9],
+    ["instagram", 5],
+    ["seedance", 3],
+    ["comments", 4],
+    ["weather", 1],
+  ]);
+  it("corrects typos only when nothing starts with the word", () => {
+    for (const [typo, word] of [
+      ["douyn", "douyin"],
+      ["duoyin", "douyin"],
+      ["instagarm", "instagram"],
+      ["seadance", "seedance"],
+      ["insta", "insta"],
+      ["zzzzzz", "zzzzzz"],
+      ["abc", "abc"],
+    ] as const)
+      expect(correct(typo, vocabulary)).toBe(word);
+  });
+  it("knows general synonyms but never swaps platforms", () => {
+    expect(alternatives("profile")).toContain("user");
+    expect(alternatives("douyin")).toEqual([]);
   });
 });
 

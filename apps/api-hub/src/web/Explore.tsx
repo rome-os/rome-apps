@@ -6,7 +6,7 @@ import { SegmentedControl } from "@rome-os/ui/segmented-control";
 import { Search, LoaderCircle } from "lucide-react";
 import { EndpointDialog } from "./EndpointDialog";
 import { api, useLanguage } from "./helpers";
-import { access, gatewayName, headings, inputHint } from "./labels";
+import { access, gatewayName, headings } from "./labels";
 import { Notice, Pager, Price, RouteBadge, useTask } from "./shared";
 import type { Candidate, search } from "../lib/catalog";
 import { gateways } from "../lib/types";
@@ -105,6 +105,12 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
           {page.issues.join(", ")}
         </p>
       )}
+      {page?.corrected && (
+        <p role="status" className="text-muted-foreground">
+          {t("已按相近的词搜索：", "Showing results for ")}
+          {page.corrected}
+        </p>
+      )}
       {page?.limited && (
         <p role="status" className="text-muted-foreground">
           {t(
@@ -122,7 +128,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
       {page && !page.results.length && (
         <p>
           {t(
-            "没有匹配的接口。试试更短的搜索词，或在“接入”页同步目录。",
+            "没有匹配的接口。试试更短的搜索词，或在“接入”页刷新 API 列表。",
             "No matches. Try fewer words or refresh the catalog in Connections.",
           )}
         </p>
@@ -159,7 +165,6 @@ function Row({ item: e, onOpen }: { item: Candidate; onOpen: () => void }) {
   const { title, subtitle } = headings(e);
   const status = access(e, t);
   const facts = [
-    inputHint(e, t),
     e.relatedPlatform && t("相关平台的接口", "From a related platform"),
     e.uses > 0 &&
       t(
