@@ -466,9 +466,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
       issues.push("fal pricing");
     }
   }
+  const total = biller === undefined ? items.length : matches.length;
   return {
     results,
-    nextOffset: (biller === undefined ? items.length : matches.length) > next ? next : null,
+    total,
+    nextOffset: total > next ? next : null,
     issues: [...new Set(issues)],
     limited: rows.limited,
   };

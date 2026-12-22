@@ -790,6 +790,7 @@ test("model variants with identical scores give each gateway a place on the firs
   const first = await search(db(), searchSchema.parse({ query: "Seedance 2.5", limit: 3 }), decisions(db()));
   expect(first.results.map((r) => r.gateway)).toEqual(["fal", "monid", "treg"]);
   expect(first.nextOffset).toBe(3);
+  expect(first.total).toBe(variants.length + 2);
   expect(fetcher).not.toHaveBeenCalled();
   const next = await search(
     db(),

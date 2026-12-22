@@ -1,5 +1,36 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Button } from "@rome-os/ui/button";
+import { money } from "../lib/approval-text";
+import type { Endpoint } from "../lib/types";
+import { useLanguage } from "./helpers";
+import { unitLabel } from "./labels";
 export { decisionText, money } from "../lib/approval-text";
+
+// Leave a margin around dialogs on narrow screens.
+export const dialogClass = "w-[calc(100%-2rem)]";
+
+// The dialog's default focus search walks every control inside Rome's shadow root,
+// which activates each tab on the way. Name the first field explicitly instead.
+export function useFirstField() {
+  const container = useRef<HTMLDivElement>(null);
+  const [target] = useState(() => ({
+    get current() {
+      return container.current?.querySelector<HTMLElement>("input, select, [role=tab]") ?? null;
+    },
+  }));
+  return { container, target };
+}
+
+export function Price({ e }: { e: Endpoint }) {
+  const t = useLanguage();
+  return (
+    <span className="shrink-0 font-medium tabular-nums">
+      {e.priceUsd === null
+        ? t("价格未知", "Price unknown")
+        : (e.fixed ? "" : "≈ ") + money(e.priceUsd) + " / " + unitLabel(e.unit, t)}
+    </span>
+  );
+}
 
 export function Json({ data }: { data: unknown }) {
   return (
@@ -34,4 +65,46 @@ export function Notice({ task }: { task: ReturnType<typeof useTask> }) {
   ) : task.note ? (
     <p role="status">{task.note}</p>
   ) : null;
+}
+
+export function Pager({
+  offset,
+  size,
+  total,
+  disabled,
+  onChange,
+}: {
+  offset: number;
+  size: number;
+  total: number;
+  disabled: boolean;
+  onChange: (offset: number) => void;
+}) {
+  const t = useLanguage();
+  if (total <= size && !offset) return null;
+  const page = Math.floor(offset / size) + 1,
+    pages = Math.max(page, Math.ceil(total / size));
+  return (
+    <nav className="flex items-center justify-center gap-3" aria-label={t("翻页", "Pagination")}>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={disabled || !offset}
+        onClick={() => onChange(Math.max(0, offset - size))}
+      >
+        {t("上一页", "Previous")}
+      </Button>
+      <span className="text-muted-foreground tabular-nums">
+        {t(`第 ${page} / ${pages} 页`, `Page ${page} of ${pages}`)}
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={disabled || page >= pages}
+        onClick={() => onChange(offset + size)}
+      >
+        {t("下一页", "Next")}
+      </Button>
+    </nav>
+  );
 }

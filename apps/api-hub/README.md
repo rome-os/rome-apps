@@ -5,21 +5,32 @@ Find APIs and models across fal, Monid and treg. Compare who provides a service,
 ## Try it
 
 1. Search **Explore** for `douyin.video.detail`, 抖音视频详情, XHS or FLUX. Browse the public catalog without a key.
-2. Expand a result to check its native inputs, price, output description and limitations. A video ID, a share link and a full URL can require different routes.
-3. Add your own key for each platform in **Connections**. Preview a supported request, then review its spending decision.
-4. Approve or reject an agent request in the original conversation or in Rome’s approvals. Use **Approvals** in API Hub for dashboard requests and to review parameters. Follow a pending job or check a receipt in **Activity**.
+2. Open a result. Each row says what it needs, because a video ID, a share link and a full URL can require different routes. **About** lists the price, limitations and input schema.
+3. Add your own key for each platform in **Connections**. Fill in the inputs, choose **Run** and confirm the price. The result appears in the same dialog, with links to any returned video, image or audio.
+4. Approve or reject an agent request in the original conversation or in Rome’s approvals. Use **Approvals** in API Hub to review parameters. Follow a pending job or check a receipt in **Activity**.
 
 ## Search and call
 
 Start with `api-hub:search` and a public `query`. A shared operation name groups related tasks. Each `routeId` identifies a specific gateway and native endpoint. A model publisher may differ from the inference provider. Unknown providers and dynamically selected routes stay labeled. Response fields remain provider-specific.
 
-Search returns typed inputs for supported routes. Use `api-hub:inspect` for extra detail or pass the selected `routeId` and flat `input` directly to `api-hub:call`. It previews by default. A submission needs `dryRun=false` and a unique `requestId`. Reuse the same ID on retries. Set `approvalOnly=true` to require a guardian decision even if the latest quote qualifies for automatic execution. The dashboard’s **Request approval** button always sets this flag. Review pending calls and their reasons in **Approvals**. Its count includes every pending request, with 30 per page independent of **Activity**. **Budget** controls spending limits and automatic reads. An approval cannot override a hard limit. Use `api-hub:get_run` with the local `runId` to check progress and `api-hub:budget` to read the policy and remaining funds. Large agent results keep receipt fields and replace only the output in `data` with a truncated preview.
+Search returns typed inputs for supported routes. Use `api-hub:inspect` for extra detail or pass the selected `routeId` and flat `input` directly to `api-hub:call`. It previews by default. A submission needs `dryRun=false` and a unique `requestId`. Reuse the same ID on retries. Set `approvalOnly=true` to require a guardian decision even if the latest quote qualifies for automatic execution. The dashboard sets this flag whenever you confirm a price. **Confirm and run** submits the request and records your approval in one step. The server still rechecks the connection, policy, contract, quote and budget. A request that already qualifies for automatic execution runs without the extra confirmation. Review pending calls and their reasons in **Approvals**. Its count includes every pending request, with 30 per page independent of **Activity**. **Budget** controls spending limits and automatic reads. An approval cannot override a hard limit. Use `api-hub:get_run` with the local `runId` to check progress and `api-hub:budget` to read the policy and remaining funds. Large agent results keep receipt fields and replace only the output in `data` with a truncated preview.
 
-When an agent submission needs confirmation, API Hub calls an explicit, approval-gated action. Rome creates a single decision for the original conversation and its central approvals. The card shows the operation, gateway, estimated price or maximum, and reason. In webchat expand the turn’s Trace and the API Hub call for the input. From central approvals, match the short request reference in **API Hub → Approvals** and expand **Parameters & route** before deciding. The reference is for display only. The app forwards decisions on agent requests to Rome. Dashboard submissions use local approval. Previews, automatic reads and blocked requests create no cards.
+When an agent submission needs confirmation, API Hub calls an explicit, approval-gated action. Rome creates a single decision for the original conversation and its central approvals. The card shows the operation, gateway, estimated price or maximum, and reason. In webchat expand the turn’s Trace and the API Hub call for the input. From central approvals, match the short request reference in **API Hub → Approvals** and open **View parameters** before deciding. The reference is for display only. The app forwards decisions on agent requests to Rome. Dashboard submissions use local approval. Previews, automatic reads and blocked requests create no cards.
 
 Rome retains the original tool arguments for trace and replay. The card preview omits them. Never include secrets in inputs. Approval rechecks the connection, policy, contract, quote and budget before sending. A replay cannot submit a different request. A rejected request never reserves funds. API Hub reconciles rejections on status reads on hosts with approval lookup. Without that lookup the local pending copy expires after 15 minutes. The original Rome card may remain visible after expiry, but the request cannot run.
 
 Search prioritizes direct keyword matches, availability and approval status. Successful calls in the last 30 days break ties. Price comparisons apply only to equivalent reviewed contracts. API Hub verifies connected Monid and fal routes in batches of up to five. It ranks all equally relevant candidates together before pagination and applies the billing filter to inspected identities. Results can change between requests if the catalog, usage or availability changes. Related platforms such as Douyin and TikTok are labeled separately.
+
+Labels in **Explore** describe the route as it stands for you:
+
+| Label | Meaning |
+| --- | --- |
+| Ready | The route is reviewed, its platform is connected and the budget allows it. |
+| Connect … | The route is reviewed but its platform has no active key. |
+| Blocked by budget | The current spending policy refuses the call. |
+| Reference only | API Hub has not reviewed the route’s inputs and billing, so it cannot run here. |
+
+A badge such as **treg & TikHub** names the gateway account first, then the service behind it when it is known and different. Names and descriptions in the provider’s language come from the platform catalogs.
 
 ## Coverage and spending
 

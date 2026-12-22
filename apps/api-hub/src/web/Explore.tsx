@@ -1,60 +1,52 @@
 import { useEffect, useState, useRef } from "react";
-import { navigateToApp } from "@rome-os/app-web-sdk";
 import { Input } from "@rome-os/ui/input";
 import { Button } from "@rome-os/ui/button";
 import { Badge } from "@rome-os/ui/badge";
-import { SectionTitle } from "@rome-os/ui/page";
-import { ChevronDown, Search, ArrowRight, LoaderCircle } from "lucide-react";
+import { SegmentedControl } from "@rome-os/ui/segmented-control";
+import { Search, LoaderCircle } from "lucide-react";
+import { EndpointDialog } from "./EndpointDialog";
 import { api, useLanguage } from "./helpers";
-import { decisionText, Json, money, Notice, useTask } from "./shared";
-import type { Candidate, search, inspect } from "../lib/catalog";
-import type { Endpoint, Input as Params } from "../lib/types";
-import type { call } from "../lib/runs";
+import { access, brand, brandLabel, headings, inputHint } from "./labels";
+import { Notice, Pager, Price, useTask } from "./shared";
+import type { Candidate, search } from "../lib/catalog";
+import { gateways } from "../lib/types";
 
-type Page = Awaited<ReturnType<typeof search>>;
-type Preview = Extract<Awaited<ReturnType<typeof call>>, { status: "preview" }>;
-function Price({ e }: { e: Endpoint }) {
-  return (
-    <span className="shrink-0 font-medium tabular-nums">
-      {e.priceUsd === null
-        ? "—"
-        : (e.fixed ? "" : "≈ ") + money(e.priceUsd) + " / " + e.unit.toLowerCase().replaceAll("_", " ")}
-    </span>
-  );
-}
+type Results = Awaited<ReturnType<typeof search>>;
+const pageSize = 10;
 export function Explore({ reload }: { reload: () => Promise<void> }) {
   const t = useLanguage(),
-    task = useTask(),
-    [query, setQuery] = useState("douyin.video.detail"),
-    [gateway, setGateway] = useState(""),
-    [cheap, setCheap] = useState(false);
-  const [page, setPage] = useState<Page>(),
-    [active, setActive] = useState("");
-  const last = useRef(query);
-  function find(q: string, offset = 0, platform = gateway, sort = cheap) {
+    task = useTask();
+  // Starting points for a first search, one task per kind of content. These are not filters.
+  const examples = [
+    t("抖音视频详情", "Douyin video detail"),
+    t("小红书笔记详情", "Xiaohongshu note detail"),
+    t("Reddit 帖子搜索", "Reddit search posts"),
+    t("FLUX 文生图", "FLUX text to image"),
+    t("Seedance 文生视频", "Seedance text to video"),
+  ];
+  const [query, setQuery] = useState(examples[0]!),
+    [gateway, setGateway] = useState("all"),
+    [cheap, setCheap] = useState(false),
+    [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<Results>(),
+    [active, setActive] = useState<Candidate>();
+  const last = useRef(query),
+    top = useRef<HTMLDivElement>(null);
+  function find(q: string, start = 0, platform = gateway, sort = cheap) {
     setQuery(q);
+    if (q !== last.current) setPage(undefined);
     last.current = q;
-    setActive("");
-    if (!offset) setPage(undefined);
     return task.run(async () => {
-      const result = await api<Page>("search", {
+      const result = await api<Results>("search", {
         query: q,
-        limit: 8,
-        offset,
+        limit: pageSize,
+        offset: start,
         sort: sort ? "cheapest" : "default",
-        filters: platform ? { gateway: platform } : {},
+        filters: platform === "all" ? {} : { gateway: platform },
       });
-      setPage((prev) =>
-        offset && prev
-          ? {
-              ...result,
-              results: [
-                ...prev.results,
-                ...result.results.filter((v) => !prev.results.some((p) => p.routeId === v.routeId)),
-              ],
-            }
-          : result,
-      );
+      setPage(result);
+      setOffset(start);
+      if (start !== offset) top.current?.scrollIntoView({ block: "nearest" });
     });
   }
   useEffect(() => {
@@ -74,7 +66,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             type="search"
             aria-label={t("搜索接口", "Search endpoints")}
             value={query}
-            placeholder={t("搜索操作、平台或模型", "Search operations, platforms or models")}
+            placeholder={t("想做什么？例如：抖音视频详情", "What do you need? e.g. Douyin video detail")}
             onChange={(e) => setQuery(e.target.value)}
           />
           <Button disabled={task.busy || !query.trim()}>
@@ -82,37 +74,37 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             {t("搜索", "Search")}
           </Button>
         </form>
-        <div className="flex flex-wrap gap-2">
-          {["douyin.video.detail", "XHS", "FLUX schnell", "Seedance", "Reddit"].map((q) => (
-            <Button
-              size="sm"
-              key={q}
-              variant={last.current === q ? "secondary" : "ghost"}
-              disabled={task.busy}
-              onClick={() => find(q)}
-            >
+        <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-muted-foreground">
+          <span className="mr-1">{t("试试", "Try")}</span>
+          {examples.map((q) => (
+            <Button size="sm" key={q} variant="ghost" disabled={task.busy} onClick={() => find(q)}>
               {q}
             </Button>
           ))}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3 border-t pt-4">
-        <select
-          className="rounded-md border border-input bg-background px-2 py-1"
-          aria-label={t("接入平台", "Gateway")}
+      <div ref={top} className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          size="sm"
+          aria-label={t("接入平台", "Platform")}
           value={gateway}
           disabled={task.busy}
-          onChange={(e) => {
-            setGateway(e.target.value);
-            void find(last.current, 0, e.target.value);
+          options={["all", ...gateways].map((value) => ({
+            value,
+            label: value === "all" ? t("全部", "All") : brand(value),
+          }))}
+          onValueChange={(value) => {
+            setGateway(value);
+            void find(last.current, 0, value);
           }}
+        />
+        <label
+          className="flex items-center gap-2"
+          title={t(
+            "只调整功能和参数完全相同的接口，相关性排序不变。",
+            "Only reorders routes with identical inputs and purpose. Relevance stays the same.",
+          )}
         >
-          <option value="">{t("全部平台", "All platforms")}</option>
-          <option value="monid">Monid</option>
-          <option value="treg">treg</option>
-          <option value="fal">fal</option>
-        </select>
-        <label className="ml-auto flex items-center gap-2">
           <input
             type="checkbox"
             checked={cheap}
@@ -122,20 +114,21 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
               void find(last.current, 0, gateway, e.target.checked);
             }}
           />
-          {t("同规格价格优先", "Cheapest equivalent")}
+          {t("相同接口低价优先", "Cheapest of identical routes first")}
         </label>
       </div>
       <Notice task={task} />
       {!!page?.issues.length && (
-        <p role="status">
-          {t("目录不完整", "Partial results")} · {page.issues.join(", ")}
+        <p role="status" className="text-muted-foreground">
+          {t("部分平台暂时无法读取，结果可能不全：", "Some platforms could not be read: ")}
+          {page.issues.join(", ")}
         </p>
       )}
       {page?.limited && (
-        <p role="status">
+        <p role="status" className="text-muted-foreground">
           {t(
-            "目前仅显示最相关的 500 个候选。可加关键词缩小范围。",
-            "Showing matches from the top 500 candidates. Add keywords to narrow the search.",
+            "匹配过多，只列出最相关的 500 个。可加关键词缩小范围。",
+            "Too many matches. Showing the top 500. Add keywords to narrow the search.",
           )}
         </p>
       )}
@@ -143,267 +136,74 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
       {page && !page.results.length && (
         <p>
           {t(
-            "没有匹配的接口。试试更短的搜索词或刷新平台目录。",
+            "没有匹配的接口。试试更短的搜索词，或在“接入”页同步目录。",
             "No matches. Try fewer words or refresh the catalog in Connections.",
           )}
         </p>
       )}
-      <div className="divide-y">
-        {page?.results.map((e) => (
-          <section key={e.routeId} className="py-4">
-            <button
-              className="grid w-full cursor-pointer gap-2 text-left"
-              aria-expanded={e.routeId === active}
-              onClick={() => setActive(e.routeId === active ? "" : e.routeId)}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <strong className="break-all font-mono">{e.operation}</strong>
-                {e.model && e.version && (
-                  <Badge variant="outline">
-                    {e.model} {e.version}
-                  </Badge>
-                )}
-                <span className="ml-auto" />
-                <Price e={e} />
-                <ChevronDown size={16} className={e.routeId === active ? "rotate-180" : ""} />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">{e.gateway}</Badge>
-                {e.relatedPlatform && (
-                  <Badge>
-                    {t("关联平台", "Related")} · {e.relatedPlatform}
-                  </Badge>
-                )}
-                <span className="break-all">{e.name}</span>
-              </div>
-              <p className="line-clamp-2 break-words text-muted-foreground">{e.description || e.nativeId}</p>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                {e.model && (
-                  <span>
-                    {t("推理方", "Inference")} · {e.inferenceProvider ?? t("未披露", "Unknown")}
-                  </span>
-                )}
-                {(!e.model || e.provider !== "unknown") && (
-                  <span>
-                    {t("接口提供方", "API provider")} · {e.provider}
-                  </span>
-                )}
-                <span>
-                  {t("扣费方", "Biller")} · {e.biller}
-                </span>
-                <span>
-                  {e.uses} {t("次 / 30 天", "calls / 30d")}
-                </span>
-                <Badge
-                  className="ml-auto"
-                  variant={
-                    e.availability === "callable"
-                      ? "success"
-                      : e.availability === "connect"
-                        ? "info"
-                        : "muted"
-                  }
-                >
-                  {e.availability === "callable"
-                    ? e.decisionHint === "auto"
-                      ? t("免确认", "Automatic")
-                      : t("需批准", "Needs approval")
-                    : e.availability === "connect"
-                      ? t("需要密钥", "Key required")
-                      : e.availability === "blocked"
-                        ? t("策略限制", "Blocked")
-                        : t("仅查看", "Catalog only")}
-                </Badge>
-              </div>
-            </button>
-            {active === e.routeId && <Detail item={e} reload={reload} />}
-          </section>
-        ))}
-      </div>
-      {page?.nextOffset != null && (
-        <Button variant="outline" disabled={task.busy} onClick={() => find(last.current, page.nextOffset!)}>
-          {t("加载更多", "More results")}
-        </Button>
+      {!!page?.results.length && (
+        <div className="divide-y border-y" aria-busy={task.busy}>
+          {page.results.map((e) => (
+            <Row key={e.routeId} item={e} onOpen={() => setActive(e)} />
+          ))}
+        </div>
+      )}
+      {page && (
+        <Pager
+          offset={offset}
+          size={pageSize}
+          total={page.total}
+          disabled={task.busy}
+          onChange={(start) => void find(last.current, start)}
+        />
+      )}
+      {active && (
+        <EndpointDialog
+          key={active.routeId}
+          item={active}
+          reload={reload}
+          onClose={() => setActive(undefined)}
+        />
       )}
     </>
   );
 }
-function Detail({ item: e, reload }: { item: Candidate; reload: () => Promise<void> }) {
-  const t = useLanguage(),
-    task = useTask();
-  const [raw, setRaw] = useState<Awaited<ReturnType<typeof inspect>>>(),
-    [input, setInput] = useState<Params>({});
-  const [preview, setPreview] = useState<Preview>(),
-    [result, setResult] = useState<{ status: string }>(),
-    [requestId, setRequestId] = useState("");
-  function update(name: string, value: Params[string] | undefined) {
-    setPreview(undefined);
-    setResult(undefined);
-    setInput((old) => {
-      const next = { ...old };
-      if (value === undefined) delete next[name];
-      else next[name] = value;
-      return next;
-    });
-  }
-  const routeId = e.routeId;
-  function submit() {
-    return task.run(async () => {
-      const answer = await api<{ status: string }>("call", {
-        routeId,
-        requestId,
-        input,
-        dryRun: false,
-        approvalOnly: !preview?.decision.auto,
-        ...(preview?.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
-      });
-      setResult(answer);
-      setPreview(undefined);
-      await reload();
-    });
-  }
-  const entry = raw?.entry ?? e;
+function Row({ item: e, onOpen }: { item: Candidate; onOpen: () => void }) {
+  const t = useLanguage();
+  const { title, subtitle } = headings(e, t);
+  const status = access(e, t);
+  const facts = [
+    inputHint(e, t),
+    e.relatedPlatform && t("相关平台的接口", "From a related platform"),
+    e.uses > 0 &&
+      t(
+        `近 30 天成功调用 ${e.uses} 次`,
+        `${e.uses} successful ${e.uses === 1 ? "call" : "calls"} in the last 30 days`,
+      ),
+  ].filter(Boolean);
   return (
-    <div className="mt-4 grid gap-3 rounded-lg border p-4">
-      <p className="break-all font-mono text-xs">{e.routeId}</p>
-      <p>{entry.description}</p>
-      {e.approvalReason && !preview && <p>{decisionText(e.approvalReason, t)}</p>}
-      <p>
-        {t("结果说明", "Output")} · {entry.outputSummary || t("未披露", "Undocumented")}
-      </p>
-      {!entry.supported && (
-        <p>
-          {t(
-            "此接口仅供查阅，尚未核实调用条件。",
-            "Catalog only. Execution requirements have not been verified.",
-          )}
-        </p>
-      )}
-      {entry.limitations.map((s) => (
-        <p className="text-muted-foreground" key={s}>
-          {s}
-        </p>
-      ))}
-      <SectionTitle>{t("参数", "Parameters")}</SectionTitle>
-      {entry.identity && entry.identity.length > 1 && (
-        <p>
-          {t("至少提供其中一项", "Provide at least one")} · {entry.identity.join(", ")}
-        </p>
-      )}
-      {entry.fields.map((f) => (
-        <label key={f.name} className="grid gap-1">
-          <span className="font-mono">
-            {f.name}
-            {f.required ? " *" : ""} · {f.type}
-          </span>
-          {f.description && <span className="text-xs text-muted-foreground">{f.description}</span>}
-          {entry.supported &&
-            (f.enum || f.type === "boolean" ? (
-              <select
-                disabled={task.busy}
-                className="rounded-md border bg-background p-2"
-                value={String(input[f.name] ?? "")}
-                onChange={(ev) =>
-                  update(
-                    f.name,
-                    (f.enum ?? [true, false]).find((v) => String(v) === ev.target.value),
-                  )
-                }
-              >
-                <option value="">—</option>
-                {(f.enum ?? [true, false]).map((v) => (
-                  <option key={String(v)} value={String(v)}>
-                    {String(v)}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <Input
-                disabled={task.busy}
-                type={f.type === "string" ? "text" : "number"}
-                value={String(input[f.name] ?? "")}
-                onChange={(ev) =>
-                  update(
-                    f.name,
-                    !ev.target.value
-                      ? undefined
-                      : f.type === "string"
-                        ? ev.target.value
-                        : Number(ev.target.value),
-                  )
-                }
-              />
-            ))}
-        </label>
-      ))}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          disabled={task.busy}
-          onClick={() =>
-            task.run(async () => {
-              setRaw(await api("inspect", { routeId }));
-              setPreview(undefined);
-            })
-          }
-        >
-          {t("查看契约", "Inspect")}
-        </Button>
-        {entry.supported && (
-          <Button
-            disabled={task.busy}
-            variant="outline"
-            onClick={() =>
-              task.run(async () => {
-                setResult(undefined);
-                setPreview(await api("call", { routeId, input, dryRun: true }));
-                setRequestId(crypto.randomUUID());
-              })
-            }
-          >
-            {t("预览费用", "Preview cost")}
-          </Button>
-        )}
-        {e.availability === "connect" && (
-          <Button onClick={() => navigateToApp("connections")}>
-            {t("配置密钥", "Connect")}
-            <ArrowRight />
-          </Button>
-        )}
-      </div>
-      <Notice task={task} />
-      {raw && (
-        <Json
-          data={{
-            input: raw.schema ?? raw.entry.fields,
-            pricing: "pricing" in raw ? raw.pricing : raw.entry.priceUsd,
-          }}
-        />
-      )}
-      {preview && (
-        <>
-          <Price e={preview.entry} />
-          <p>{decisionText(preview.decision.reason, t)}</p>
-          {preview.configured && preview.decision.allowed && (
-            <Button disabled={task.busy} onClick={submit}>
-              {preview.decision.auto ? t("提交调用", "Submit call") : t("申请批准", "Request approval")}
-            </Button>
-          )}
-        </>
-      )}
-      {result && (
-        <>
-          <Json data={result} />
-          <Button
-            variant="outline"
-            onClick={() => navigateToApp(result.status === "approval" ? "approvals" : "activity")}
-          >
-            {result.status === "approval"
-              ? t("查看待批准请求", "Review request")
-              : t("查看调用记录", "View activity")}
-          </Button>
-        </>
-      )}
-    </div>
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      className="grid w-full cursor-pointer gap-1 py-3 text-left hover:bg-muted/50"
+      onClick={onOpen}
+    >
+      <span className="flex min-w-0 flex-wrap items-center gap-2">
+        <strong className="min-w-0 break-words font-medium">{title}</strong>
+        <Badge variant="outline">{brandLabel(e)}</Badge>
+        <span className="ml-auto">
+          <Price e={e} />
+        </span>
+      </span>
+      <span className="flex min-w-0 items-start justify-between gap-3">
+        <span className="grid min-w-0 gap-1 text-muted-foreground">
+          {subtitle && <span className="line-clamp-2 break-words">{subtitle}</span>}
+          {facts.length > 0 && <span className="text-xs">{facts.join(" · ")}</span>}
+        </span>
+        <Badge className="shrink-0" variant={status.variant} title={status.hint}>
+          {status.label}
+        </Badge>
+      </span>
+    </button>
   );
 }

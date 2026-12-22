@@ -20,11 +20,21 @@ import {
 import { Button } from "@rome-os/ui/button";
 import { Input } from "@rome-os/ui/input";
 import { Badge } from "@rome-os/ui/badge";
-import { ClipboardCheck, Activity, Network, Search, Wallet, KeyRound, RefreshCw } from "lucide-react";
+import {
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@rome-os/ui/dialog";
+import { ClipboardCheck, Activity, Network, Search, Wallet, RefreshCw } from "lucide-react";
 import { api, ApiError, useLanguage } from "./helpers";
 import { Explore } from "./Explore";
 import { ApprovalCard } from "./ApprovalCard";
-import { Json, money, useTask, Notice } from "./shared";
+import { brand, brandLabel, statusLabel, taskLabel } from "./labels";
+import { ResultView, type RunView } from "./ResultView";
+import { dialogClass, money, useTask, Notice, Pager, useFirstField } from "./shared";
 import type { connections } from "../lib/catalog";
 import type { history } from "../lib/runs";
 import type { budget } from "../lib/budget";
@@ -127,72 +137,43 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
 }
 function Connection({ item: c, reload }: { item: State["connections"][number]; reload: Reload }) {
   const t = useLanguage(),
-    [key, setKey] = useState(""),
+    [editing, setEditing] = useState(false),
     task = useTask();
   const send = (route: string, body: object, success: string) =>
     task.run(async () => {
       await api(route, { gateway: c.gateway, ...body });
-      if (route === "connection") setKey("");
       await reload();
       return success;
     });
   return (
-    <section className="flex flex-col gap-3 border-t pt-4">
-      <div className="flex items-center gap-2">
-        <KeyRound size={16} />
-        <strong className="text-base">{c.gateway === "monid" ? "Monid" : c.gateway}</strong>
-        <Badge variant="muted">
+    <section className="flex flex-col gap-2 border-t pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <strong className="text-base">{brand(c.gateway)}</strong>
+        <Badge variant={c.enabled && c.configured ? "success" : "muted"}>
           {!c.enabled
             ? t("已停用", "Disabled")
             : c.configured
-              ? t("已配置", "Configured")
-              : t("未连接", "Not connected")}
+              ? t("已接入", "Connected")
+              : t("未接入", "Not connected")}
         </Badge>
-        <Button
-          className="ml-auto"
-          size="sm"
-          variant="outline"
-          disabled={task.busy}
-          onClick={() => send("connection", { enabled: !c.enabled }, t("已更新", "Updated"))}
-        >
-          {c.enabled ? t("停用", "Disable") : t("启用", "Enable")}
-        </Button>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          className="min-w-40 flex-1"
-          type="password"
-          autoComplete="new-password"
-          aria-label={c.gateway + " API key"}
-          placeholder={c.configured ? t("输入新密钥以替换", "Enter a replacement key") : "API key"}
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-        />
-        <Button
-          variant="outline"
-          disabled={task.busy || (!key && !c.configured)}
-          onClick={() => send("test", { key: key || undefined }, t("连接成功", "Connection verified"))}
-        >
-          {t("测试", "Test")}
-        </Button>
-        <Button
-          disabled={task.busy || !key.trim()}
-          onClick={() => send("connection", { key, enabled: true }, t("密钥已保存", "Key saved"))}
-        >
-          {t("保存", "Save")}
-        </Button>
-        {c.configured && (
+        <div className="ml-auto flex gap-2">
           <Button
+            size="sm"
             variant="ghost"
             disabled={task.busy}
-            onClick={() => {
-              if (window.confirm(t("移除此密钥？", "Remove this key?")))
-                void send("connection", { key: null, enabled: c.enabled }, t("已移除", "Removed"));
-            }}
+            onClick={() => send("connection", { enabled: !c.enabled }, t("已更新", "Updated"))}
           >
-            {t("移除", "Remove")}
+            {c.enabled ? t("停用", "Disable") : t("启用", "Enable")}
           </Button>
-        )}
+          <Button
+            size="sm"
+            variant={c.configured ? "outline" : "default"}
+            aria-haspopup="dialog"
+            onClick={() => setEditing(true)}
+          >
+            {c.configured ? t("配置", "Configure") : t("接入", "Connect")}
+          </Button>
+        </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
         <span>
@@ -200,11 +181,11 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
           {c.busy
             ? t("同步中", "Refreshing")
             : c.updated
-              ? new Date(c.updated).toLocaleString()
+              ? t("同步于 ", "Refreshed ") + new Date(c.updated).toLocaleString()
               : t("尚未同步", "Not yet synced")}
         </span>
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
           disabled={!c.enabled || task.busy || c.busy}
           onClick={() => send("sync", {}, t("已刷新同步状态", "Sync status updated"))}
@@ -214,7 +195,121 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
       </div>
       {c.error && <p role="alert">{c.error}</p>}
       <Notice task={task} />
+      {editing && <KeyDialog item={c} reload={reload} onClose={() => setEditing(false)} />}
     </section>
+  );
+}
+function KeyDialog({
+  item: c,
+  reload,
+  onClose,
+}: {
+  item: State["connections"][number];
+  reload: Reload;
+  onClose: () => void;
+}) {
+  const t = useLanguage(),
+    [key, setKey] = useState(""),
+    [removing, setRemoving] = useState(false),
+    task = useTask(),
+    { container, target } = useFirstField();
+  const save = (body: object) =>
+    task.run(async () => {
+      await api("connection", { gateway: c.gateway, ...body });
+      setKey("");
+      await reload();
+      onClose();
+    });
+  return (
+    <Dialog open onClose={onClose} size="sm" className={dialogClass} initialFocusRef={target}>
+      <div ref={container}>
+        <DialogHeader onClose={onClose} closeLabel={t("关闭", "Close")}>
+          <DialogTitle>
+            {c.configured ? t("配置 ", "Configure ") : t("接入 ", "Connect ")}
+            {brand(c.gateway)}
+          </DialogTitle>
+          <DialogDescription>
+            {removing
+              ? t(
+                  "移除后无法再查询用这把密钥提交的未完成任务。",
+                  "You will no longer be able to check unfinished jobs submitted with this key.",
+                )
+              : c.configured
+                ? t("已保存一把密钥。填写新密钥可替换它。", "A key is saved. Enter a new one to replace it.")
+                : t("密钥只在此实例加密保存。", "The key is encrypted and stored on this instance only.")}
+          </DialogDescription>
+        </DialogHeader>
+        {removing ? (
+          <DialogBody className="empty:hidden">{task.error && <Notice task={task} />}</DialogBody>
+        ) : (
+          <DialogBody className="grid gap-3 pt-1 text-sm">
+            <form
+              id={"key-" + c.gateway}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (key.trim() && !task.busy) void save({ key, enabled: true });
+              }}
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                aria-label={brand(c.gateway) + " API key"}
+                placeholder={c.configured ? t("新密钥", "New key") : t("API 密钥", "API key")}
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+              />
+            </form>
+            <Notice task={task} />
+          </DialogBody>
+        )}
+        <DialogFooter className="flex-wrap">
+          {removing ? (
+            <>
+              <Button variant="outline" disabled={task.busy} onClick={() => setRemoving(false)}>
+                {t("取消", "Cancel")}
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={task.busy}
+                onClick={() => save({ key: null, enabled: c.enabled })}
+              >
+                {t("移除密钥", "Remove key")}
+              </Button>
+            </>
+          ) : (
+            <>
+              {c.configured && (
+                <Button
+                  className="mr-auto"
+                  variant="ghost"
+                  disabled={task.busy}
+                  onClick={() => setRemoving(true)}
+                >
+                  {t("移除", "Remove")}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                disabled={task.busy || (!key.trim() && !c.configured)}
+                onClick={() =>
+                  task.run(async () => {
+                    await api("test", { gateway: c.gateway, key: key || undefined });
+                    return key
+                      ? t("新密钥可用", "The new key works")
+                      : t("当前密钥可用", "The saved key works");
+                  })
+                }
+              >
+                {t("测试", "Test")}
+              </Button>
+              <Button type="submit" form={"key-" + c.gateway} disabled={task.busy || !key.trim()}>
+                {t("保存", "Save")}
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </div>
+    </Dialog>
   );
 }
 function Approvals({
@@ -229,7 +324,6 @@ function Approvals({
   loading: boolean;
 }) {
   const { pending, pendingCount, pendingOffset } = state.history;
-  const end = pendingOffset + pending.length;
   const t = useLanguage(),
     task = useTask(),
     b = state.budget;
@@ -238,29 +332,6 @@ function Approvals({
       <SectionTitle>
         {t("待批准", "Waiting for approval")} · {pendingCount}
       </SectionTitle>
-      {(pendingOffset > 0 || end < pendingCount) && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={loading || task.busy || !pendingOffset}
-            onClick={() => setOffset(Math.max(0, pendingOffset - 30))}
-          >
-            {t("上一页", "Previous")}
-          </Button>
-          <span className="text-muted-foreground tabular-nums">
-            {pending.length === 1 ? end : pendingOffset + 1 + "–" + end} / {pendingCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={loading || task.busy || end >= pendingCount}
-            onClick={() => setOffset(end)}
-          >
-            {t("下一页", "Next")}
-          </Button>
-        </div>
-      )}
       {!pendingCount && (
         <p className="text-muted-foreground">
           {t("目前没有待批准的请求。", "No requests need your approval.")}
@@ -295,11 +366,18 @@ function Approvals({
               }
               const result = await api<{ status: string }>("resolve", { runId: r.runId, approve });
               await reload();
-              return result.status === "rejected" ? t("已拒绝", "Rejected") : result.status;
+              return result.status === "rejected" ? t("已拒绝", "Rejected") : statusLabel(result.status, t);
             })
           }
         />
       ))}
+      <Pager
+        offset={pendingOffset}
+        size={30}
+        total={pendingCount}
+        disabled={loading || task.busy}
+        onChange={setOffset}
+      />
       <Notice task={task} />
     </>
   );
@@ -429,55 +507,71 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
 function ConfirmCharge({ runId, reload }: { runId: string; reload: Reload }) {
   const t = useLanguage(),
     task = useTask(),
+    [open, setOpen] = useState(false),
     [amount, setAmount] = useState("");
+  const close = () => setOpen(false);
+  const { container, target } = useFirstField();
   const valid = /^\d+(?:\.\d{1,6})?$/.test(amount) && Number(amount) <= 1000000;
   return (
-    <details className="text-sm">
-      <summary className="cursor-pointer font-medium">
-        {t("核对并记录费用", "Record verified charge")}
-      </summary>
-      <form
-        className="mt-2 grid gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!valid) return;
-          const actualUsd = Number(amount);
-          if (
-            !window.confirm(
-              t("将这笔请求的最终费用记为 ", "Record a final cost of ") +
-                money(actualUsd) +
-                t("？此操作无法撤销。", "? You cannot undo this."),
-            )
-          )
-            return;
-          void task.run(async () => {
-            await api("settle", { runId, actualUsd });
-            await reload();
-          });
-        }}
-      >
-        <p className="text-xs text-muted-foreground">
-          {t(
-            "核对平台和上游账单后，填写本次总费用。只会更新本地账本。",
-            "Check the gateway and upstream bills first. The total updates the local ledger only.",
-          )}
-        </p>
-        <label className="grid max-w-64 gap-1">
-          {t("最终费用（美元）", "Total in USD")}
-          <Input
-            inputMode="decimal"
-            required
-            value={amount}
-            onChange={(e) => setAmount(e.target.value.trim())}
-            placeholder="0.000000"
-          />
-        </label>
-        <Button size="sm" type="submit" className="justify-self-start" disabled={task.busy || !valid}>
-          {t("确认记录", "Record total")}
-        </Button>
-        <Notice task={task} />
-      </form>
-    </details>
+    <>
+      <Button size="sm" variant="ghost" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        {t("记录费用", "Record charge")}
+      </Button>
+      {open && (
+        <Dialog open onClose={close} size="sm" className={dialogClass} initialFocusRef={target}>
+          <div ref={container}>
+            <DialogHeader onClose={close} closeLabel={t("关闭", "Close")}>
+              <DialogTitle>{t("核对并记录费用", "Record verified charge")}</DialogTitle>
+              <DialogDescription>
+                {t(
+                  "核对平台和上游账单后，填写本次总费用。只会更新本地账本。",
+                  "Check the gateway and upstream bills first. The total updates the local ledger only.",
+                )}
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              className="text-sm"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!valid) return;
+                const actualUsd = Number(amount);
+                if (
+                  !window.confirm(
+                    t("将这笔请求的最终费用记为 ", "Record a final cost of ") +
+                      money(actualUsd) +
+                      t("？此操作无法撤销。", "? You cannot undo this."),
+                  )
+                )
+                  return;
+                void task.run(async () => {
+                  await api("settle", { runId, actualUsd });
+                  await reload();
+                });
+              }}
+            >
+              <DialogBody className="grid gap-3 pt-1">
+                <label className="grid gap-1.5">
+                  {t("最终费用（美元）", "Total in USD")}
+                  <Input
+                    inputMode="decimal"
+                    required
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value.trim())}
+                    placeholder="0.000000"
+                  />
+                </label>
+                <Notice task={task} />
+              </DialogBody>
+              <DialogFooter>
+                <Button type="submit" disabled={task.busy || !valid}>
+                  {t("确认记录", "Record total")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </div>
+        </Dialog>
+      )}
+    </>
   );
 }
 function History({
@@ -493,7 +587,7 @@ function History({
 }) {
   const t = useLanguage(),
     task = useTask(),
-    [detail, setDetail] = useState<{ runId: string } | null>(null);
+    [detail, setDetail] = useState<RunView | null>(null);
   return (
     <>
       <SectionTitle>{t("调用记录", "Request history")}</SectionTitle>
@@ -506,12 +600,22 @@ function History({
       {state.history.recent.map((r) => (
         <section key={r.runId} className="grid gap-2 border-t pt-3">
           <div className="flex flex-wrap items-center gap-2">
-            <strong className="break-all">{r.operation}</strong>
-            <Badge variant="muted">{r.status}</Badge>
-            <span className="ml-auto tabular-nums">{money(r.actualUsd)}</span>
+            <strong className="break-words font-medium" title={r.operation}>
+              {taskLabel(r.operation, t) ?? r.operation}
+            </strong>
+            <Badge variant="outline">{brandLabel(r)}</Badge>
+            <Badge variant={r.status === "ok" ? "success" : r.status === "failed" ? "destructive" : "muted"}>
+              {statusLabel(r.status, t)}
+            </Badge>
+            <span className="ml-auto tabular-nums">
+              {r.actualUsd !== null
+                ? money(r.actualUsd)
+                : r.canSettle
+                  ? t("费用待核对", "Charge unconfirmed")
+                  : ""}
+            </span>
           </div>
           <p className="wrap-anywhere text-muted-foreground">
-            {r.gateway} · {r.provider} · {r.biller} ·{" "}
             <time className="whitespace-nowrap">{new Date(r.created).toLocaleString()}</time>
           </p>
           {r.canRetire && (
@@ -563,22 +667,21 @@ function History({
                 {t("停止本地查单", "Stop tracking")}
               </Button>
             )}
+            {r.canSettle && (
+              <ConfirmCharge
+                runId={r.runId}
+                reload={async () => {
+                  setDetail(null);
+                  await reload();
+                }}
+              />
+            )}
           </div>
           {r.confirmedAt && (
             <p className="text-xs text-muted-foreground">
               {t("本人核对", "Verified by guardian")} · {new Date(r.confirmedAt).toLocaleString()}
             </p>
           )}
-          {r.canSettle && (
-            <ConfirmCharge
-              runId={r.runId}
-              reload={async () => {
-                setDetail(null);
-                await reload();
-              }}
-            />
-          )}
-          {detail?.runId === r.runId && <Json data={detail} />}
         </section>
       ))}
       <div className="flex gap-2">
@@ -593,6 +696,35 @@ function History({
           </Button>
         )}
       </div>
+      {detail && (
+        <Dialog open onClose={() => setDetail(null)} size="lg" className={dialogClass}>
+          <DialogHeader onClose={() => setDetail(null)} closeLabel={t("关闭", "Close")}>
+            <DialogTitle>{taskLabel(detail.operation, t) ?? detail.operation}</DialogTitle>
+            <DialogDescription>
+              {brandLabel(detail)} · {new Date(detail.created).toLocaleString()}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="grid min-w-0 gap-4 pb-6 text-sm">
+            <ResultView run={detail} />
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              <dt>{t("接口 ID", "Route ID")}</dt>
+              <dd className="font-mono">{detail.routeId}</dd>
+              <dt>{t("提供方", "Provider")}</dt>
+              <dd>{detail.provider}</dd>
+              <dt>{t("扣费方", "Billed by")}</dt>
+              <dd>{detail.biller}</dd>
+              <dt>{t("请求 ID", "Request ID")}</dt>
+              <dd className="font-mono">{detail.runId}</dd>
+              {detail.remoteId && (
+                <>
+                  <dt>{t("平台回执", "Platform receipt")}</dt>
+                  <dd className="font-mono">{detail.remoteId}</dd>
+                </>
+              )}
+            </dl>
+          </DialogBody>
+        </Dialog>
+      )}
     </>
   );
 }
