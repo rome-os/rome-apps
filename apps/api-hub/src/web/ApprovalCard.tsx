@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Card, CardTitle } from "@rome-os/ui/card";
-import { Badge } from "@rome-os/ui/badge";
 import { Button } from "@rome-os/ui/button";
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@rome-os/ui/dialog";
 import { Clock3, Info } from "lucide-react";
@@ -8,8 +7,8 @@ import type { budget } from "../lib/budget";
 import type { history } from "../lib/runs";
 import type { Translate } from "./helpers";
 import { money, price, reason, requestRef } from "../lib/approval-text";
-import { brandLabel, fieldLabel, noteText, taskLabel } from "./labels";
-import { dialogClass } from "./shared";
+import { billerText, noteText, providerText } from "./labels";
+import { dialogClass, RouteBadge } from "./shared";
 
 type Pending = ReturnType<typeof history>["pending"][number];
 
@@ -41,12 +40,12 @@ export function ApprovalCard({
           ];
         })
       : [];
-  const title = taskLabel(r.operation, t) ?? r.operation;
+  const title = r.operation;
   return (
     <Card className="min-w-0 gap-3 px-4">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <CardTitle className="min-w-0 break-words">{title}</CardTitle>
-        <Badge variant="outline">{brandLabel(r)}</Badge>
+        <RouteBadge route={r} />
         <span className="ml-auto text-sm font-medium tabular-nums">{price(r, t)}</span>
       </div>
       <div className="flex items-start gap-2 text-sm">
@@ -69,9 +68,7 @@ export function ApprovalCard({
             <dl className="grid gap-2 rounded-md bg-muted px-3 py-2">
               {Object.entries(r.call.input).map(([name, value]) => (
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1" key={name}>
-                  <dt className="break-all" title={name}>
-                    {fieldLabel(name, t)}
-                  </dt>
+                  <dt className="break-all">{name}</dt>
                   <dd className="min-w-0 flex-1 basis-32 whitespace-pre-wrap break-all font-mono text-foreground">
                     <bdi>{String(value)}</bdi>
                   </dd>
@@ -80,10 +77,9 @@ export function ApprovalCard({
             </dl>
             <p className="font-mono text-foreground">{r.routeId}</p>
             <p>
-              {t("提供方", "Provider")} ·{" "}
-              {r.provider === "dynamic" ? t("自动选择", "Automatic selection") : r.provider}
+              {t("提供方", "Provider")} · {providerText(r, t)}
               {" · "}
-              {t("扣费方", "Billed by")} · {r.biller}
+              {t("扣费方", "Billed by")} · {billerText(r.biller, t)}
             </p>
             <p>
               {r.source === "agent"

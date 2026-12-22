@@ -17,10 +17,20 @@ import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
 import type { Field, Input as Params } from "../lib/types";
 import { api, ApiError, useLanguage } from "./helpers";
-import { access, brandLabel, fieldLabel, headings, noteText } from "./labels";
+import { access, billerText, headings, noteText, providerText } from "./labels";
 import { exampleInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
-import { decisionText, dialogClass, Json, money, Notice, Price, useFirstField, useTask } from "./shared";
+import {
+  decisionText,
+  dialogClass,
+  Json,
+  money,
+  Notice,
+  Price,
+  RouteBadge,
+  useFirstField,
+  useTask,
+} from "./shared";
 
 type Preview = Extract<Awaited<ReturnType<typeof call>>, { status: "preview" }>;
 // Keep one request ID for a confirmed order, so pressing Confirm again after a lost
@@ -50,7 +60,7 @@ export function EndpointDialog({
     outcome = useRef<HTMLDivElement>(null);
   const { container, target } = useFirstField();
   const entry = detail?.entry ?? e;
-  const { title, subtitle } = headings(e, t);
+  const { title, subtitle } = headings(e);
   const status = access(e, t);
   const runnable = entry.supported && e.availability !== "catalog_only";
   const missing =
@@ -168,7 +178,7 @@ export function EndpointDialog({
       <DialogHeader onClose={onClose} closeLabel={t("关闭", "Close")}>
         <div className="flex flex-wrap items-center gap-2">
           <DialogTitle className="break-words">{title}</DialogTitle>
-          <Badge variant="outline">{brandLabel(entry)}</Badge>
+          <RouteBadge route={entry} />
         </div>
         <DialogDescription className="break-words">{subtitle || entry.description}</DialogDescription>
       </DialogHeader>
@@ -195,7 +205,7 @@ export function EndpointDialog({
                 {entry.identity && entry.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}
-                    {entry.identity.map((k) => fieldLabel(k, t)).join(t("、", ", "))}
+                    {entry.identity.join(t("、", ", "))}
                   </p>
                 )}
                 {entry.fields.map((f) => (
@@ -291,6 +301,8 @@ export function EndpointDialog({
               <Fact label={t("价格", "Price")}>
                 <Price e={entry} />
               </Fact>
+              <Fact label={t("扣费方", "Billed by")}>{billerText(entry.biller, t)}</Fact>
+              <Fact label={t("提供方", "Provider")}>{providerText(entry, t)}</Fact>
               <Fact label={t("操作名", "Operation")}>
                 <code>{entry.operation}</code>
               </Fact>
@@ -327,7 +339,6 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
     </>
   );
 }
-const english = (_zh: string, en: string) => en;
 function Parameter({
   field: f,
   value,
@@ -342,13 +353,11 @@ function Parameter({
   onChange: (value: Params[string] | undefined) => void;
 }) {
   const t = useLanguage();
-  const label = fieldLabel(f.name, t);
   const choices = f.enum ?? (f.type === "boolean" ? [true, false] : undefined);
   return (
     <label className="grid gap-1.5">
       <span className="flex flex-wrap items-baseline gap-x-2">
-        <span className="font-medium">{label}</span>
-        {label !== f.name && <code className="text-xs text-muted-foreground">{f.name}</code>}
+        <code className="font-medium">{f.name}</code>
         {!f.required && <span className="text-xs text-muted-foreground">{t("选填", "Optional")}</span>}
       </span>
       {choices ? (
@@ -379,9 +388,7 @@ function Parameter({
           }
         />
       )}
-      {f.description && f.description.toLowerCase() !== fieldLabel(f.name, english).toLowerCase() && (
-        <span className="text-xs text-muted-foreground">{f.description}</span>
-      )}
+      {f.description && <span className="text-xs text-muted-foreground">{f.description}</span>}
     </label>
   );
 }

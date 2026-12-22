@@ -32,9 +32,9 @@ import { ClipboardCheck, Activity, Network, Search, Wallet, RefreshCw } from "lu
 import { api, ApiError, useLanguage } from "./helpers";
 import { Explore } from "./Explore";
 import { ApprovalCard } from "./ApprovalCard";
-import { brand, brandLabel, statusLabel, taskLabel } from "./labels";
+import { billerText, brandLabel, gatewayName, providerText, statusLabel } from "./labels";
 import { ResultView, type RunView } from "./ResultView";
-import { dialogClass, money, useTask, Notice, Pager, useFirstField } from "./shared";
+import { dialogClass, money, useTask, Notice, Pager, RouteBadge, useFirstField } from "./shared";
 import type { connections } from "../lib/catalog";
 import type { history } from "../lib/runs";
 import type { budget } from "../lib/budget";
@@ -148,7 +148,7 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
   return (
     <section className="flex flex-col gap-2 border-t pt-4">
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="text-base">{brand(c.gateway)}</strong>
+        <strong className="text-base">{gatewayName(c.gateway)}</strong>
         <Badge variant={c.enabled && c.configured ? "success" : "muted"}>
           {!c.enabled
             ? t("已停用", "Disabled")
@@ -226,7 +226,7 @@ function KeyDialog({
         <DialogHeader onClose={onClose} closeLabel={t("关闭", "Close")}>
           <DialogTitle>
             {c.configured ? t("配置 ", "Configure ") : t("接入 ", "Connect ")}
-            {brand(c.gateway)}
+            {gatewayName(c.gateway)}
           </DialogTitle>
           <DialogDescription>
             {removing
@@ -253,7 +253,7 @@ function KeyDialog({
               <Input
                 type="password"
                 autoComplete="new-password"
-                aria-label={brand(c.gateway) + " API key"}
+                aria-label={gatewayName(c.gateway) + " API key"}
                 placeholder={c.configured ? t("新密钥", "New key") : t("API 密钥", "API key")}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
@@ -600,10 +600,8 @@ function History({
       {state.history.recent.map((r) => (
         <section key={r.runId} className="grid gap-2 border-t pt-3">
           <div className="flex flex-wrap items-center gap-2">
-            <strong className="break-words font-medium" title={r.operation}>
-              {taskLabel(r.operation, t) ?? r.operation}
-            </strong>
-            <Badge variant="outline">{brandLabel(r)}</Badge>
+            <strong className="break-words font-medium">{r.operation}</strong>
+            <RouteBadge route={r} />
             <Badge variant={r.status === "ok" ? "success" : r.status === "failed" ? "destructive" : "muted"}>
               {statusLabel(r.status, t)}
             </Badge>
@@ -699,7 +697,7 @@ function History({
       {detail && (
         <Dialog open onClose={() => setDetail(null)} size="lg" className={dialogClass}>
           <DialogHeader onClose={() => setDetail(null)} closeLabel={t("关闭", "Close")}>
-            <DialogTitle>{taskLabel(detail.operation, t) ?? detail.operation}</DialogTitle>
+            <DialogTitle>{detail.operation}</DialogTitle>
             <DialogDescription>
               {brandLabel(detail)} · {new Date(detail.created).toLocaleString()}
             </DialogDescription>
@@ -710,9 +708,9 @@ function History({
               <dt>{t("接口 ID", "Route ID")}</dt>
               <dd className="font-mono">{detail.routeId}</dd>
               <dt>{t("提供方", "Provider")}</dt>
-              <dd>{detail.provider}</dd>
+              <dd>{providerText(detail, t)}</dd>
               <dt>{t("扣费方", "Billed by")}</dt>
-              <dd>{detail.biller}</dd>
+              <dd>{billerText(detail.biller, t)}</dd>
               <dt>{t("请求 ID", "Request ID")}</dt>
               <dd className="font-mono">{detail.runId}</dd>
               {detail.remoteId && (

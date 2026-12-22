@@ -1,9 +1,12 @@
 import { useRef, useState } from "react";
+import { Badge } from "@rome-os/ui/badge";
 import { Button } from "@rome-os/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@rome-os/ui/tooltip";
 import { money } from "../lib/approval-text";
 import type { Endpoint } from "../lib/types";
 import { useLanguage } from "./helpers";
-import { unitLabel } from "./labels";
+import { billerText, brandLabel, providerText, unitLabel } from "./labels";
+import { splitLinks } from "./result";
 export { decisionText, money } from "../lib/approval-text";
 
 // Leave a margin around dialogs on narrow screens.
@@ -21,6 +24,31 @@ export function useFirstField() {
   return { container, target };
 }
 
+export function RouteBadge({
+  route,
+}: {
+  route: { gateway: string; provider: string; providerName?: string; biller: string };
+}) {
+  const t = useLanguage();
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant="outline">{brandLabel(route)}</Badge>
+        </TooltipTrigger>
+        <TooltipContent>
+          <span className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+            <span>{t("扣费方", "Billed by")}</span>
+            <span>{billerText(route.biller, t)}</span>
+            <span>{t("提供方", "Provider")}</span>
+            <span>{providerText(route, t)}</span>
+          </span>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 export function Price({ e }: { e: Endpoint }) {
   const t = useLanguage();
   return (
@@ -33,9 +61,24 @@ export function Price({ e }: { e: Endpoint }) {
 }
 
 export function Json({ data }: { data: unknown }) {
+  const text = typeof data === "string" ? data : (JSON.stringify(data, null, 2) ?? "");
   return (
     <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">
-      {JSON.stringify(data, null, 2)}
+      {splitLinks(text).map((part, i) =>
+        part.link ? (
+          <a
+            key={i}
+            className="underline underline-offset-2"
+            href={part.text}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {part.text}
+          </a>
+        ) : (
+          part.text
+        ),
+      )}
     </pre>
   );
 }

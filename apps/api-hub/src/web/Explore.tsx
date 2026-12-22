@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useState, useRef } from "react";
 import { Input } from "@rome-os/ui/input";
 import { Button } from "@rome-os/ui/button";
 import { Badge } from "@rome-os/ui/badge";
@@ -6,8 +6,8 @@ import { SegmentedControl } from "@rome-os/ui/segmented-control";
 import { Search, LoaderCircle } from "lucide-react";
 import { EndpointDialog } from "./EndpointDialog";
 import { api, useLanguage } from "./helpers";
-import { access, brand, brandLabel, headings, inputHint } from "./labels";
-import { Notice, Pager, Price, useTask } from "./shared";
+import { access, gatewayName, headings, inputHint } from "./labels";
+import { Notice, Pager, Price, RouteBadge, useTask } from "./shared";
 import type { Candidate, search } from "../lib/catalog";
 import { gateways } from "../lib/types";
 
@@ -16,15 +16,7 @@ const pageSize = 10;
 export function Explore({ reload }: { reload: () => Promise<void> }) {
   const t = useLanguage(),
     task = useTask();
-  // Starting points for a first search, one task per kind of content. These are not filters.
-  const examples = [
-    t("抖音视频详情", "Douyin video detail"),
-    t("小红书笔记详情", "Xiaohongshu note detail"),
-    t("Reddit 帖子搜索", "Reddit search posts"),
-    t("FLUX 文生图", "FLUX text to image"),
-    t("Seedance 文生视频", "Seedance text to video"),
-  ];
-  const [query, setQuery] = useState(examples[0]!),
+  const [query, setQuery] = useState(""),
     [gateway, setGateway] = useState("all"),
     [cheap, setCheap] = useState(false),
     [offset, setOffset] = useState(0);
@@ -49,9 +41,6 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
       if (start !== offset) top.current?.scrollIntoView({ block: "nearest" });
     });
   }
-  useEffect(() => {
-    void find(query);
-  }, []);
   return (
     <>
       <div className="grid gap-3">
@@ -74,14 +63,6 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             {t("搜索", "Search")}
           </Button>
         </form>
-        <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-muted-foreground">
-          <span className="mr-1">{t("试试", "Try")}</span>
-          {examples.map((q) => (
-            <Button size="sm" key={q} variant="ghost" disabled={task.busy} onClick={() => find(q)}>
-              {q}
-            </Button>
-          ))}
-        </div>
       </div>
       <div ref={top} className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl
@@ -91,11 +72,11 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
           disabled={task.busy}
           options={["all", ...gateways].map((value) => ({
             value,
-            label: value === "all" ? t("全部", "All") : brand(value),
+            label: value === "all" ? t("全部", "All") : gatewayName(value),
           }))}
           onValueChange={(value) => {
             setGateway(value);
-            void find(last.current, 0, value);
+            if (last.current) void find(last.current, 0, value);
           }}
         />
         <label
@@ -111,7 +92,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             disabled={task.busy}
             onChange={(e) => {
               setCheap(e.target.checked);
-              void find(last.current, 0, gateway, e.target.checked);
+              if (last.current) void find(last.current, 0, gateway, e.target.checked);
             }}
           />
           {t("相同接口低价优先", "Cheapest of identical routes first")}
@@ -130,6 +111,11 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             "匹配过多，只列出最相关的 500 个。可加关键词缩小范围。",
             "Too many matches. Showing the top 500. Add keywords to narrow the search.",
           )}
+        </p>
+      )}
+      {!task.busy && !page && !task.error && (
+        <p className="text-muted-foreground">
+          {t("输入平台、用途或模型名称来查找接口。", "Search by platform, task or model name.")}
         </p>
       )}
       {task.busy && !page && <p role="status">{t("正在查找接口…", "Finding routes…")}</p>}
@@ -170,7 +156,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
 }
 function Row({ item: e, onOpen }: { item: Candidate; onOpen: () => void }) {
   const t = useLanguage();
-  const { title, subtitle } = headings(e, t);
+  const { title, subtitle } = headings(e);
   const status = access(e, t);
   const facts = [
     inputHint(e, t),
@@ -190,7 +176,7 @@ function Row({ item: e, onOpen }: { item: Candidate; onOpen: () => void }) {
     >
       <span className="flex min-w-0 flex-wrap items-center gap-2">
         <strong className="min-w-0 break-words font-medium">{title}</strong>
-        <Badge variant="outline">{brandLabel(e)}</Badge>
+        <RouteBadge route={e} />
         <span className="ml-auto">
           <Price e={e} />
         </span>

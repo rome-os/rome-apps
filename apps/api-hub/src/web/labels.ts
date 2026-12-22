@@ -5,84 +5,27 @@ import type { Translate } from "./helpers";
 const own = <T>(table: Record<string, T>, key: string) =>
   Object.hasOwn(table, key) ? table[key] : undefined;
 
-const brands: Record<string, string> = {
-  monid: "Monid",
-  tikhub: "TikHub",
-  justoneapi: "JustOneAPI",
-  scrapecreators: "ScrapeCreators",
-  anyapi: "AnyAPI",
-};
-export const brand = (name: string) => own(brands, name.toLowerCase()) ?? name;
+export const gatewayName = (gateway: string) => (gateway === "monid" ? "Monid" : gateway);
 
-type Route = { gateway: string; provider: string };
+type Route = { gateway: string; provider: string; providerName?: string };
 // The account that pays comes first, then the service behind it when it is known and different.
-export function brandLabel({ gateway, provider }: Route) {
+export function brandLabel({ gateway, provider, providerName }: Route) {
   const hidden = ["unknown", "dynamic", gateway].includes(provider.toLowerCase());
-  return hidden ? brand(gateway) : brand(gateway) + " & " + brand(provider);
+  return hidden ? gatewayName(gateway) : gatewayName(gateway) + " & " + (providerName ?? provider);
 }
+export function providerText({ provider, providerName }: Route, t: Translate) {
+  if (provider === "dynamic") return t("由平台自动选择", "Chosen by the platform");
+  if (provider === "unknown") return t("平台未披露", "Not disclosed");
+  return providerName ?? provider;
+}
+export const billerText = (biller: string, t: Translate) =>
+  t(biller.replace("upstream key", "上游密钥账户").replace("workspace key", "工作区密钥账户"), biller);
 
-const platforms: Record<string, [zh: string, en: string]> = {
-  douyin: ["抖音", "Douyin"],
-  tiktok: ["TikTok", "TikTok"],
-  xiaohongshu: ["小红书", "Xiaohongshu"],
-  bilibili: ["B 站", "Bilibili"],
-  youtube: ["YouTube", "YouTube"],
-  instagram: ["Instagram", "Instagram"],
-  reddit: ["Reddit", "Reddit"],
-  x: ["X", "X"],
-  twitter: ["X", "X"],
-  google: ["Google", "Google"],
-  kuaishou: ["快手", "Kuaishou"],
-};
-const tasks: Record<string, [zh: string, en: string]> = {
-  "video.detail": ["视频详情", "video details"],
-  "post.detail": ["帖子详情", "post details"],
-  "note.detail": ["笔记详情", "note details"],
-  "video.comments": ["视频评论", "video comments"],
-  "post.comments": ["帖子评论", "post comments"],
-  "note.comments": ["笔记评论", "note comments"],
-  "video.transcript": ["视频字幕", "video transcript"],
-  "search.videos": ["视频搜索", "video search"],
-  "search.posts": ["帖子搜索", "post search"],
-  "search.notes": ["笔记搜索", "note search"],
-  "search.users": ["用户搜索", "user search"],
-  "user.profile": ["用户资料", "user profile"],
-  "user.videos": ["用户视频", "user videos"],
-  "user.posts": ["用户帖子", "user posts"],
-  "user.notes": ["用户笔记", "user notes"],
-  "user.reels": ["用户 Reels", "user Reels"],
-  "channel.videos": ["频道视频", "channel videos"],
-  "hashtag.posts": ["话题帖子", "hashtag posts"],
-  "serp.organic": ["网页搜索", "web search"],
-};
-export function taskLabel(operation: string, t: Translate) {
-  const [head, ...rest] = operation.split(".");
-  const platform = own(platforms, head!),
-    task = own(tasks, rest.join("."));
-  if (!platform || !task) return null;
-  return t(platform[0] + (/[\w]$/.test(platform[0]) ? " " : "") + task[0], platform[1] + " " + task[1]);
-}
-
-// The catalog describes a routed tool as "routed: best of N providers". Say what that means instead.
-function routedLabel(e: Pick<Candidate, "gateway" | "provider" | "name">, t: Translate) {
-  if (e.provider !== "dynamic") return null;
-  const count = e.name.match(/best of (\d+) providers/i)?.[1];
-  return count
-    ? t(
-        `${brand(e.gateway)} 从 ${count} 家提供方中自动选择`,
-        `${brand(e.gateway)} picks from ${count} providers`,
-      )
-    : t(`${brand(e.gateway)} 自动选择提供方`, `${brand(e.gateway)} picks the provider`);
-}
-// One title and one line of explanation. The catalog often words its name and summary almost alike.
-export function headings(e: Candidate, t: Translate) {
-  const task = taskLabel(e.operation, t),
-    routed = routedLabel(e, t);
-  if (task) return { title: task, subtitle: routed ?? e.name };
-  if (routed) return { title: e.operation, subtitle: routed };
-  // Some listings have no display name and fall back to their URL path.
-  if (e.name.startsWith("/")) return { title: e.operation, subtitle: e.description };
-  return { title: e.name, subtitle: e.description === e.name ? "" : e.description };
+// Titles are the catalog's own words. A route without a name of its own shows its operation.
+export function headings(e: Pick<Candidate, "name" | "description" | "operation" | "provider">) {
+  const unnamed = e.provider === "dynamic" || e.name.startsWith("/");
+  const title = unnamed ? e.operation : e.name;
+  return { title, subtitle: e.description === title ? "" : e.description };
 }
 
 export function access(e: Candidate, t: Translate) {
@@ -96,7 +39,7 @@ export function access(e: Candidate, t: Translate) {
     case "connect":
       return {
         variant: "info",
-        label: t("需接入 ", "Connect ") + brand(e.gateway),
+        label: t("需接入 ", "Connect ") + gatewayName(e.gateway),
         hint: t("填入该平台的密钥后即可运行。", "Add a key for this platform to run it."),
       } as const;
     case "blocked":
@@ -117,40 +60,11 @@ export function access(e: Candidate, t: Translate) {
   }
 }
 
-const fields: Record<string, [zh: string, en: string]> = {
-  url: ["链接", "Link"],
-  share_url: ["分享链接", "Share link"],
-  limit: ["数量", "Limit"],
-  username: ["用户名", "Username"],
-  user_id: ["用户 ID", "User ID"],
-  sec_uid: ["用户 sec_uid", "User sec_uid"],
-  channel_id: ["频道 ID", "Channel ID"],
-  note_id: ["笔记 ID", "Note ID"],
-  post_id: ["帖子 ID", "Post ID"],
-  hashtag: ["话题", "Hashtag"],
-  country: ["国家或地区", "Country"],
-  region: ["地区", "Region"],
-  language: ["语言", "Language"],
-  sort: ["排序", "Sort"],
-  search_type: ["搜索类型", "Search type"],
-  prompt: ["提示词", "Prompt"],
-};
-for (const name of ["video_id", "aweme_id", "itemId", "bv_id", "bvid"])
-  fields[name] = ["视频 ID", "Video ID"];
-for (const name of ["q", "query", "keyword"]) fields[name] = ["关键词", "Keywords"];
-for (const name of ["cursor", "after", "continuation_token"])
-  fields[name] = ["翻页标记（首页留空）", "Page cursor (blank for the first page)"];
-export function fieldLabel(name: string, t: Translate) {
-  const label = own(fields, name);
-  return label ? t(...label) : name;
-}
-
 // What the caller must have at hand. This is what tells otherwise similar routes apart.
 export function inputHint(e: Pick<Candidate, "fields" | "identity">, t: Translate) {
   const names = e.identity?.length ? e.identity : e.fields.filter((f) => f.required).map((f) => f.name);
-  const labels = [...new Set(names.map((name) => fieldLabel(name, t)))];
-  if (!labels.length || labels.length > 3) return "";
-  return t("需要：", "Needs: ") + labels.join(e.identity?.length ? t(" 或 ", " or ") : t("、", ", "));
+  if (!names.length || names.length > 3) return "";
+  return t("需要：", "Needs: ") + names.join(e.identity?.length ? t(" 或 ", " or ") : t("、", ", "));
 }
 
 // Notes written by API Hub itself. Catalog text stays in the provider's own words.

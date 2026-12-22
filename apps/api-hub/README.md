@@ -6,7 +6,7 @@ Find APIs and models across fal, Monid and treg. Compare who provides a service,
 
 1. Search **Explore** for `douyin.video.detail`, 抖音视频详情, XHS or FLUX. Browse the public catalog without a key.
 2. Open a result. Each row says what it needs, because a video ID, a share link and a full URL can require different routes. **About** lists the price, limitations and input schema.
-3. Add your own key for each platform in **Connections**. Fill in the inputs, choose **Run** and confirm the price. The result appears in the same dialog, with links to any returned video, image or audio.
+3. Add your own key for each platform in **Connections**. Fill in the inputs, choose **Run** and confirm the price. The provider’s response appears in the same dialog as returned, with clickable links.
 4. Approve or reject an agent request in the original conversation or in Rome’s approvals. Use **Approvals** in API Hub to review parameters. Follow a pending job or check a receipt in **Activity**.
 
 ## Search and call
@@ -30,7 +30,7 @@ Labels in **Explore** describe the route as it stands for you:
 | Blocked by budget | The current spending policy refuses the call. |
 | Reference only | API Hub has not reviewed the route’s inputs and billing, so it cannot run here. |
 
-A badge such as **treg & TikHub** names the gateway account first, then the service behind it when it is known and different. Names and descriptions in the provider’s language come from the platform catalogs.
+A badge such as **treg & TikHub** names the gateway account first, then the service behind it when it is known and different. Hover over it to see who bills you and who provides the service. Names, descriptions and parameters come from the platform catalogs as published.
 
 ## Coverage and spending
 
