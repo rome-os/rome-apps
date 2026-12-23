@@ -19,6 +19,7 @@ import type { call } from "../lib/runs";
 import type { Field, Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText, unsupportedText } from "./labels";
+import { parseInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import { ApiError, refused, submitOrder } from "./submit";
 import {
@@ -433,12 +434,7 @@ function Parameter({
           onChange={(ev) => {
             const text = ev.target.value;
             setDraft(text);
-            if (!text.trim()) return onChange(undefined);
-            try {
-              onChange(JSON.parse(text) ?? undefined);
-            } catch {
-              onChange(text);
-            }
+            onChange(text.trim() ? parseInput(text) : undefined);
           }}
         />
       ) : (

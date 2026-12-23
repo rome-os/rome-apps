@@ -78,11 +78,32 @@ export function treg(value: unknown): Endpoint {
     Object.entries(record(raw)).map(([name, spec]) =>
       readField(name, spec, where, record(spec).required === true),
     );
+  // Some tools publish one schema for the whole body instead of a map of inputs.
+  const body = record(input.body),
+    single = typeof body.type === "string",
+    properties = record(body.properties);
+  const required = Array.isArray(body.required) ? body.required : [];
+  const bodyFields = !single
+    ? slot(body, "body")
+    : body.type === "object" && Object.keys(properties).length
+      ? slot(properties, "body").map((f) => (required.includes(f.name) ? { ...f, required: true } : f))
+      : // Without named inputs, the caller supplies the body itself.
+        [
+          {
+            ...readField("body", body, "body", body.required === true),
+            type: "json",
+            whole: true as const,
+          },
+        ];
   const fields = distinct([
     ...slot(input.pathParams, "path"),
     ...slot(input.queryParams, "query"),
-    ...slot(input.body, "body"),
+    ...bodyFields,
   ]);
+  // API Hub sends no custom headers, so a tool that needs one cannot run.
+  const needsHeader = Object.values(record(input.headers)).some((h) => record(h).required === true);
+  const encoding = text(input.queryArrayEncoding);
+  const unknownEncoding = !!encoding && encoding !== "comma" && encoding !== "json";
   // Routed tools mark interchangeable ways to name the subject.
   const named = fields.filter((f) => !f.required && f.description === "identity").map((f) => f.name);
   const identity = named.length ? named : undefined;
@@ -92,16 +113,21 @@ export function treg(value: unknown): Endpoint {
       ? ("retired" as const)
       : bodyType && bodyType !== "json"
         ? ("files" as const)
-        : !method || (method !== "GET" && !Object.keys(input).length)
+        : !method || needsHeader || unknownEncoding || (method !== "GET" && !Object.keys(input).length)
           ? ("inputs" as const)
           : undefined;
-  // treg labels every tool. Data tools only read, actions and account changes write.
+  // treg labels every tool. Actions and account changes write. Data tools read, except that
+  // some create or change records in the account. Their names say so, but their kind does not.
+  const changes = /(?:^|[._-])(?:create|update|upsert|delete|remove|add|send)(?:[._-]|$)/.test(nativeId);
   const effect =
-    (kind !== "action" && method === "GET") || (method === "POST" && (kind === "data" || kind === "routed"))
-      ? "read"
-      : kind === "action" || method !== "POST"
-        ? "write"
-        : "unknown";
+    kind === "data" && method === "POST" && changes
+      ? "unknown"
+      : (kind !== "action" && method === "GET") ||
+          (method === "POST" && (kind === "data" || kind === "routed"))
+        ? "read"
+        : kind === "action" || method !== "POST"
+          ? "write"
+          : "unknown";
   const capability = text(r.capability);
   return {
     ...modelInfo(text(r.name), nativeId),
@@ -118,6 +144,7 @@ export function treg(value: unknown): Endpoint {
     ...rate,
     priceBasis,
     method,
+    ...(encoding === "comma" || encoding === "json" ? { arrayEncoding: encoding } : {}),
     fixed,
     supported: !unsupportedReason,
     unsupportedReason,
@@ -221,7 +248,11 @@ export async function runTreg(
   // treg fills path placeholders from the query string.
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries({ ...parts.path, ...parts.query }))
-    qs.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+    if (Array.isArray(v) && e.arrayEncoding !== "json") {
+      const items = v.map((item) => (typeof item === "object" ? JSON.stringify(item) : String(item)));
+      if (e.arrayEncoding === "comma") qs.set(k, items.join(","));
+      else for (const item of items) qs.append(k, item);
+    } else qs.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
   const empty = e.method === "GET" || (e.method === "DELETE" && !e.fields.some((f) => f.in === "body"));
   const { res, data, row } = await request(
     "treg",

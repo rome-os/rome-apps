@@ -5,6 +5,8 @@ export type Field = {
   name: string;
   key?: string;
   in: "path" | "query" | "body";
+  // The value is the entire request body, not one of its properties.
+  whole?: true;
   // string, integer, number, boolean, or json for nested and mixed values.
   type: string;
   required: boolean;
@@ -51,6 +53,8 @@ export type Endpoint = {
   // Only a live, authenticated Monid inspection may set this flag.
   platformBillingConfirmed?: boolean;
   method?: string;
+  // How the platform wants a list in the query string. Repeated parameters when unset.
+  arrayEncoding?: "comma" | "json";
   upstreamPath?: string;
 };
 export type Policy = {

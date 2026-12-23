@@ -53,6 +53,10 @@ export const runs = sqliteTable(
     actual: integer("actual"),
     confirmedAt: integer("confirmed_at"),
     remoteId: text("remote_id"),
+    // The approved fal path this job was sent to. A model ID can later point elsewhere.
+    target: text("target"),
+    // The approved price had no ceiling, whoever ends up billing the call.
+    metered: integer("metered", { mode: "boolean" }).notNull().default(false),
     pollUntil: integer("poll_until").notNull().default(0),
     monidPollState: text("monid_poll_state", { enum: ["checking", "interrupted"] }),
     pauseRevision: integer("pause_revision"),
@@ -60,7 +64,9 @@ export const runs = sqliteTable(
     monidCeilingLost: integer("monid_ceiling_lost", { mode: "boolean" }).notNull().default(false),
     monidGatewayMax: integer("monid_gateway_max").notNull().default(0),
     monidVendorMax: integer("monid_vendor_max").notNull().default(0),
-    monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" }).notNull().default(false),
+    monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" })
+      .notNull()
+      .default(false),
     approval: text("approval"),
     output: text("output"),
   },

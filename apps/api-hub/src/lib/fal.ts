@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import { dollars, id, modelInfo, makeRoute, operation, record, RequestError, text } from "./common.js";
-import { objectFields, split } from "./contract.js";
+import { expand, objectFields, split } from "./contract.js";
 import type { Endpoint, Input, Outcome } from "./types.js";
 import { query, request, UpstreamError } from "./http.js";
 
@@ -122,7 +122,7 @@ export async function inspectFal(e: Endpoint, key?: string, priced = true) {
   const name = text(schema.$ref).split("/").at(-1);
   return {
     entry,
-    schema: name ? record(record(open.components).schemas)[name] : schema,
+    schema: expand(name ? record(record(open.components).schemas)[name] : schema, open),
     pricing: { usd: entry.priceUsd, unit: entry.unit },
   };
 }

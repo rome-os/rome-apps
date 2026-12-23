@@ -4,12 +4,12 @@ import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "
 import { accounts, runs, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
-import { current, inspect, upsert } from "./catalog.js";
+import { current, inspect } from "./catalog.js";
 import { dollars, id, micro, RequestError } from "./common.js";
 import { validate } from "./contract.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
-import { monidMeteredBiller, monidPlatformBiller, runMonid } from "./monid.js";
+import { monidPlatformBiller, runMonid } from "./monid.js";
 import { runTreg } from "./treg.js";
 import type { Endpoint, Outcome } from "./types.js";
 
@@ -195,11 +195,15 @@ export function quoteOf(e: Endpoint, pricing: unknown) {
     e.provider,
     e.biller,
     e.method,
+    e.upstreamPath,
+    e.arrayEncoding,
     e.priceUsd,
     e.unit,
     ...(e.priceBasis ? [e.priceBasis] : []),
     // Property and choice order are not part of the approved contract.
-    e.fields.map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() })).sort((a, b) => a.name.localeCompare(b.name)),
+    e.fields
+      .map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
     e.identity,
     e.effect,
     // The full published pricing rule, including parts the displayed price leaves out.
@@ -311,6 +315,8 @@ export async function call(
           submitted: send ? now : null,
           status: send ? "submitting" : "approval",
           reserved: estimated,
+          target: e.gateway === "fal" ? e.upstreamPath : null,
+          metered: e.gateway === "monid" && !e.fixed,
           approval: send
             ? null
             : seal(
@@ -335,8 +341,6 @@ export async function call(
     { behavior: "immediate" },
   );
   if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
-  // Status lookups use the cached route, so it must know where this job was sent.
-  if (e.gateway === "fal") upsert(db, [{ ...route, upstreamPath: e.upstreamPath }]);
   let result: Outcome;
   try {
     result = await execute(e, key!, input, row);
@@ -399,8 +403,7 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
         .returning()
         .get();
       if (!row) throw new RequestError("Only unresolved charges on finished requests can be recorded.", 409);
-      if (row.gateway === "monid" && row.biller !== monidMeteredBiller && row.actual! > row.reserved)
-        pauseSpending(tx);
+      if (row.gateway === "monid" && !row.metered && row.actual! > row.reserved) pauseSpending(tx);
       return info(row);
     },
     { behavior: "immediate" },
@@ -408,7 +411,7 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
 }
 function requiresPause(current: Run, result: Run) {
   // A metered call never had a ceiling to exceed.
-  if (result.gateway !== "monid" || current.biller === monidMeteredBiller) return false;
+  if (result.gateway !== "monid" || current.metered) return false;
   const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
   const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
   const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
@@ -530,6 +533,7 @@ async function lookup(db: DrizzleDb, row: Run) {
   if (!row.remoteId) throw new RequestError("Missing remote run ID.");
   const key = credential(db, row.gateway, true, row.revision)!;
   // Check settlement against the original billing route, independent of later catalog refreshes.
-  const entry = { ...current(db, row.routeId), biller: row.biller };
+  const route = current(db, row.routeId);
+  const entry = { ...route, biller: row.biller, upstreamPath: row.target ?? route.upstreamPath };
   return execute(entry, key, {}, row);
 }

@@ -2,14 +2,15 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applyMigration, testDb } from "./sqlite";
 import { setAccount } from "../src/lib/accounts";
 import { budget, decisions } from "../src/lib/budget";
-import { search, searchSchema, upsert } from "../src/lib/catalog";
-import { objectFields, readField, validate } from "../src/lib/contract";
-import { fal } from "../src/lib/fal";
+import { rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
+import { distinct, objectFields, readField, split, validate } from "../src/lib/contract";
+import { fal, inspectFal } from "../src/lib/fal";
 import { monid } from "../src/lib/monid";
-import { call, getRun, resolveApproval } from "../src/lib/runs";
+import { call, getRun, quoteOf, resolveApproval } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
 import { endpoints, sync } from "../src/db/schema";
+import { parseInput } from "../src/web/result";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -234,8 +235,11 @@ test("only calls declared as reads can skip approval", () => {
   );
   const hint = (method: string) => decisions(db())(monid({ ...quote, method }, true)).decisionHint;
   expect(["GET", "POST", "DELETE"].map(hint)).toEqual(["auto", "approval", "approval"]);
-  const effect = (kind: string, method: string) => treg({ ...agentTool, kind, method }).effect;
+  const effect = (kind: string, method: string, id = "acme.agents.detail") =>
+    treg({ ...agentTool, id, kind, method }).effect;
   expect(effect("data", "POST")).toBe("read");
+  expect(effect("data", "POST", "acme.deny-rules.create")).toBe("unknown");
+  expect(effect("data", "POST", "acme.posts.created_at")).toBe("read");
   expect(effect("action", "GET")).toBe("write");
   expect(effect("utility", "POST")).toBe("unknown");
   expect(effect("data", "DELETE")).toBe("write");
@@ -269,7 +273,7 @@ test("schemas are read without trusting them", () => {
     { url: 1 },
     { url: "https://user:pass@example.com" },
     { url: "https://example.com/?token=abc" },
-    { url: "x", extra: { nested: ["api_key=abc"] } },
+    { url: "x", extra: { nested: ["api_key=abcdef0123456789"] } },
     { url: "x", other: 1 },
   ] as Input[])
     expect(check(input)).toThrow();
@@ -302,4 +306,247 @@ test("upgrading makes cached listings available and schedules a full refresh", (
   const rows = db().select().from(endpoints).all();
   expect(rows.map((r) => r.entry.supported)).toEqual([true, false]);
   expect(db().select().from(sync).get()).toMatchObject({ updated: null, checkpoint: null, cursor: null });
+});
+
+test("a treg tool that publishes one schema for its body stays usable", async () => {
+  const tool = (body: unknown) =>
+    treg({ ...agentTool, id: "acme.lists", method: "POST", input: { bodyType: "json", body } });
+  const named = tool({
+    type: "object",
+    required: true,
+    properties: { keyword: { type: "string", required: true }, count: { type: "integer" } },
+  });
+  expect(named.fields.map((f) => [f.name, f.type, f.required])).toEqual([
+    ["keyword", "string", true],
+    ["count", "integer", false],
+  ]);
+  // An input that happens to be called "type" is still an input.
+  expect(tool({ type: { type: "string", required: true } }).fields[0]).toMatchObject({ name: "type" });
+
+  const entry = tool({ type: "object", required: true, note: "JSON body; see the docs" });
+  expect(entry).toMatchObject({
+    supported: true,
+    fields: [{ name: "body", type: "json", required: true, description: "JSON body; see the docs" }],
+  });
+  expect(() => validate(entry.fields, undefined, { body: "text" })).toThrow(/body/);
+  expect(split(entry.fields, { body: { name: "A" } }).body).toEqual({ name: "A" });
+  expect(split(entry.fields, { body: ["1", "2"] }).body).toEqual(["1", "2"]);
+});
+
+test("a treg tool with an unmet requirement is not offered", () => {
+  const withInput = (extra: object) => treg({ ...agentTool, input: { ...agentTool.input, ...extra } });
+  expect(withInput({ headers: { model: { type: "string", required: true } } }).unsupportedReason).toBe(
+    "inputs",
+  );
+  expect(withInput({ headers: { model: { type: "string" } } }).supported).toBe(true);
+  expect(withInput({ queryArrayEncoding: "pipes" }).unsupportedReason).toBe("inputs");
+});
+
+test.each([
+  ["comma", "tickers=a%2Cb"],
+  ["json", "tickers=%5B%22a%22%2C%22b%22%5D"],
+  [undefined, "tickers=a&tickers=b"],
+])("treg list inputs use the published encoding: %s", async (queryArrayEncoding, expected) => {
+  const tool = {
+    ...agentTool,
+    id: "acme.prices",
+    kind: "data",
+    method: "GET",
+    input: { queryArrayEncoding, queryParams: { tickers: { type: "array", required: true } } },
+  };
+  await run(
+    treg(tool),
+    () => reply({ endpoint: tool }),
+    { tickers: ["a", "b"] },
+    () => reply([], { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(sent().url.search).toBe("?" + expected);
+});
+
+const alias = (path: string) => ({
+  endpoint_id: "acme/alias",
+  metadata: { status: "active" },
+  openapi: {
+    paths: {
+      [path]: {
+        post: {
+          requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/In" } } } },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        In: {
+          type: "object",
+          properties: {
+            loras: { type: "array", items: { $ref: "#/components/schemas/Lora" } },
+            tree: { $ref: "#/components/schemas/Tree" },
+          },
+        },
+        Lora: { type: "object", properties: { path: { type: "string" } } },
+        Tree: { type: "object", properties: { child: { $ref: "#/components/schemas/Tree" } } },
+      },
+    },
+  },
+});
+const priced = { prices: [{ endpoint_id: "acme/alias", unit_price: 0.01, unit: "image", currency: "USD" }] };
+
+test("each fal job is polled where it was sent, and approvals cover that path", async () => {
+  setAccount(db(), "fal", "mock-provider-test-only", true);
+  upsert(db(), [fal(alias("/one/model"))]);
+  const contract = (path: string) => {
+    reply({ models: [alias(path)] });
+    reply(priced);
+  };
+  const request = (requestId: string) =>
+    call(db(), { routeId: "fal:acme/alias", input: {}, requestId, dryRun: false }, "ui");
+  const start = async (path: string, job: string) => {
+    contract(path);
+    const { runId } = await request(job);
+    contract(path);
+    reply({ request_id: job });
+    await resolveApproval(db(), runId, true);
+    expect(sent().url.pathname).toBe(path);
+    return runId;
+  };
+  const first = await start("/one/model", "job1");
+  const second = await start("/two/model", "job2");
+  for (const [runId, job, app] of [
+    [first, "job1", "one"],
+    [second, "job2", "two"],
+  ] as const) {
+    reply({ request_id: job, status: "IN_QUEUE" });
+    await getRun(db(), runId);
+    expect(sent().url.pathname).toBe(`/${app}/model/requests/${job}/status`);
+  }
+  contract("/one/model");
+  const pending = await request("job3");
+  contract("/two/model");
+  await expect(resolveApproval(db(), pending.runId, true)).rejects.toThrow(/changed/);
+});
+
+test("inspection shows nested fal shapes and stops at recursion", async () => {
+  reply({ models: [alias("/one/model")] });
+  const { entry, schema } = await inspectFal(fal(alias("/one/model")));
+  const lora = { type: "object", properties: { path: { type: "string" } } };
+  expect(schema).toMatchObject({ properties: { loras: { items: lora } } });
+  expect(entry.fields[0]).toMatchObject({ name: "loras", schema: { items: lora } });
+  expect(JSON.stringify(schema)).toContain("#/components/schemas/Tree");
+});
+
+test("an unreadable definition is not an empty one", () => {
+  expect(objectFields(undefined, "body")).toEqual([]);
+  expect(objectFields({}, "body")).toEqual([]);
+  expect(objectFields({ $ref: "#/components/schemas/Missing" }, "body")).toBeNull();
+  expect(objectFields({ $ref: "https://evil.example/schema" }, "body")).toBeNull();
+});
+
+test("renamed inputs never take a published name", () => {
+  const field = (name: string, slot: "path" | "body") => readField(name, { type: "string" }, slot, false);
+  const fields = distinct([field("id", "path"), field("body.id", "body"), field("id", "body")]);
+  expect(new Set(fields.map((f) => f.name)).size).toBe(3);
+  const input = Object.fromEntries(fields.map((f, i) => [f.name, "v" + i]));
+  expect(split(fields, input)).toMatchObject({ path: { id: "v0" }, body: { "body.id": "v1", id: "v2" } });
+});
+
+test("a change of effect at the same price needs a new confirmation", () => {
+  const entry = monid({ ...metered, method: "GET" }, true);
+  expect(quoteOf(entry, null)).toBe(quoteOf({ ...entry }, null));
+  expect(quoteOf({ ...entry, effect: "write" }, null)).not.toBe(quoteOf(entry, null));
+  expect(quoteOf(entry, { flatFee: 1 })).not.toBe(quoteOf(entry, null));
+});
+
+test("a metered call on the workspace's own key does not pause spending", async () => {
+  const workspace = {
+    ...metered,
+    price: { type: "PER_RESULT", amount: { value: 0.001, currency: "USD" } },
+    byok: { enabled: true, fallback: false },
+  };
+  const { runId } = await run(
+    monid(workspace, true),
+    () => reply(workspace),
+    { id: "u1" },
+    () => reply({ provider: "acme", endpoint: metered.endpoint, runId: "m1", status: "RUNNING" }),
+  );
+  reply({
+    provider: "acme",
+    endpoint: metered.endpoint,
+    runId: "m1",
+    status: "COMPLETED",
+    cost: { value: 0.01, currency: "USD" },
+    output: [],
+  });
+  await getRun(db(), runId);
+  expect(budget(db()).policy.paused).toBe(false);
+});
+
+test("a budget limit does not hide Monid routes whose live quote fits", async () => {
+  const quote = {
+    ...metered,
+    method: "GET",
+    price: { type: "PER_CALL", amount: { value: 0.001, currency: "USD" } },
+  };
+  setAccount(db(), "monid", "mock-provider-test-only", true);
+  sqlite.sqlite.exec(
+    `insert into api_hub__settings(id,policy) values(1,'${JSON.stringify({ ...budget(db()).policy, dailyUsd: 1 })}')`,
+  );
+  upsert(db(), [monid(quote)]);
+  reply(quote);
+  const query = searchSchema.parse({ query: "acme users", details: false });
+  expect((await search(db(), query, decisions(db()))).results[0]).toMatchObject({ availability: "callable" });
+});
+
+test("ordinary prose is accepted and credentials are not", () => {
+  const fields = [readField("prompt", { type: "string" }, "body", true)];
+  const check = (prompt: string) => () => validate(fields, undefined, { prompt });
+  for (const prompt of [
+    "a flag bearer walking in snow",
+    "The secret: a treasure map",
+    "photo session: studio light",
+    "secret: https://example.com/page1",
+  ])
+    expect(check(prompt)).not.toThrow();
+  for (const prompt of [
+    "Authorization: Bearer abcdef0123456789abcdef",
+    "api_key=abcdef0123456789",
+    "monid_live_abc",
+    "https://example.com/?token=abc",
+  ])
+    expect(check(prompt)).toThrow();
+});
+
+test("typed JSON keeps long numeric IDs exact", () => {
+  expect(parseInput("4372355869446211302")).toBe("4372355869446211302");
+  expect(parseInput('[4372355869446211302, 7, "4372355869446211302"]')).toEqual([
+    "4372355869446211302",
+    7,
+    "4372355869446211302",
+  ]);
+  expect(parseInput('{"a":1.5}')).toEqual({ a: 1.5 });
+  expect(parseInput("42")).toBe(42);
+  expect(parseInput("null")).toBeUndefined();
+  expect(parseInput("[1,")).toBe("[1,");
+});
+
+test("reading and deleting one resource are never compared on price", () => {
+  const offer = (gateway: "treg" | "monid", method: string | undefined, priceUsd: number) =>
+    ({
+      ...treg({ ...agentTool, id: "acme.agents." + gateway }),
+      gateway,
+      routeId: gateway + ":x",
+      method,
+      priceUsd,
+      supported: true,
+      availability: "callable",
+      decisionHint: "approval",
+      matches: 1,
+      primaryHits: 1,
+      exact: false,
+      uses: gateway === "treg" ? 5 : 0,
+    }) as Candidate;
+  const first = (method: string | undefined) =>
+    rank([offer("treg", "GET", 0.01), offer("monid", method, 0.001)], "cheapest")[0]?.gateway;
+  expect(first("GET")).toBe("monid");
+  expect(first("DELETE")).toBe("treg");
+  expect(first(undefined)).toBe("treg");
 });

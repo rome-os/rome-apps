@@ -1,5 +1,5 @@
 import type { Field, Input, InputValue } from "./types.js";
-import { publicInput, record, RequestError, text } from "./common.js";
+import { callInput, publicInput, record, RequestError, text } from "./common.js";
 
 // Reads the input contract a platform publishes. Nothing here knows about any
 // particular endpoint: a new listing needs no code.
@@ -30,6 +30,24 @@ function follow(raw: unknown, root: Record<string, unknown>, depth = 0): Record<
   return spec;
 }
 
+// Replaces nested local references with their definitions, so a caller sees the full shape.
+// A recursive or very large schema keeps its remaining references.
+export function expand(raw: unknown, root: Record<string, unknown>) {
+  let budget = 2000;
+  function visit(value: unknown, open: string[]): unknown {
+    if (!value || typeof value !== "object" || --budget < 0) return value;
+    if (Array.isArray(value)) return value.map((v) => visit(v, open));
+    const ref = record(value).$ref;
+    if (typeof ref === "string") {
+      const spec = follow(value, root);
+      if (open.includes(ref) || open.length > 5 || !Object.keys(spec).length) return value;
+      return visit(spec, [...open, ref]);
+    }
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, visit(v, open)]));
+  }
+  return visit(raw, []);
+}
+
 export function readField(
   name: string,
   raw: unknown,
@@ -53,8 +71,9 @@ export function readField(
   if (spec.default !== undefined && JSON.stringify(spec.default).length <= 2000) field.default = spec.default;
   if (type === "json") {
     // A nested value is checked by the provider. Show its published shape to the caller.
-    const shape = JSON.stringify(spec);
-    if (shape.length <= describeLimit) field.schema = spec;
+    const full = expand(spec, root);
+    field.schema = [full, spec].find((shape) => JSON.stringify(shape).length <= describeLimit);
+    if (field.schema === undefined) delete field.schema;
     return field;
   }
   if (choices.length) field.enum = choices;
@@ -78,7 +97,8 @@ export function readField(
 // JSON Schema object: { type: "object", properties, required }.
 export function objectFields(schema: unknown, slot: Slot, root = record(schema)): Field[] | null {
   const spec = follow(schema, root);
-  if (!Object.keys(spec).length) return [];
+  // An absent slot takes no input. A definition that cannot be read is not the same thing.
+  if (!Object.keys(spec).length) return Object.keys(record(schema)).length ? null : [];
   const props = record(spec.properties);
   if (spec.type !== undefined && spec.type !== "object") return null;
   if (!Object.keys(props).length) return spec.additionalProperties === false ? [] : null;
@@ -92,9 +112,13 @@ export function objectFields(schema: unknown, slot: Slot, root = record(schema))
 
 // The same name can appear in the path and the body. Keep both addressable.
 export function distinct(fields: Field[]) {
-  const seen = new Set<string>();
+  const published = new Set(fields.map((f) => f.name)),
+    seen = new Set<string>();
   return fields.map((field) => {
-    const name = seen.has(field.name) ? field.in + "." + field.name : field.name;
+    let name = field.name;
+    if (seen.has(name))
+      do name = field.in + "." + name;
+      while (seen.has(name) || published.has(name));
     seen.add(name);
     return name === field.name ? field : { ...field, name, key: field.name };
   });
@@ -104,10 +128,11 @@ export function split(fields: Field[], input: Input) {
   const slots: Record<Slot, [string, InputValue][]> = { path: [], query: [], body: [] };
   for (const field of fields)
     if (Object.hasOwn(input, field.name)) slots[field.in].push([field.key ?? field.name, input[field.name]!]);
+  const whole = fields.find((f) => f.whole);
   return {
     path: Object.fromEntries(slots.path),
     query: Object.fromEntries(slots.query),
-    body: Object.fromEntries(slots.body),
+    body: whole ? input[whole.name] : Object.fromEntries(slots.body),
   };
 }
 
@@ -120,7 +145,7 @@ export function withinLength(value: string, min = 0, max = Infinity) {
 
 function checkText(value: unknown): void {
   if (typeof value === "string") {
-    publicInput(value);
+    callInput(value);
     if (!/^https?:\/\/\S+$/i.test(value)) return;
     let url: URL;
     try {
@@ -143,7 +168,7 @@ export function validate(fields: Field[], identity: string[] | undefined, input:
     if (v === undefined && !f.required) continue;
     const typed =
       f.type === "json"
-        ? v !== undefined
+        ? v !== undefined && (!f.whole || typeof v === "object")
         : f.type === "integer"
           ? Number.isSafeInteger(v)
           : f.type === "number"

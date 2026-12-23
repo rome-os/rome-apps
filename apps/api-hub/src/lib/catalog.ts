@@ -23,12 +23,9 @@ function primary(e: Endpoint) {
 export function upsert(db: DrizzleDb, entries: Endpoint[], now = Date.now()) {
   db.transaction(
     (tx) => {
-      for (const listing of entries) {
-        const { routeId, gateway } = listing;
+      for (const entry of entries) {
+        const { routeId, gateway } = entry;
         const old = tx.select().from(endpoints).where(eq(endpoints.routeId, routeId)).get();
-        // fal listings omit the submission path. Pending jobs still need the one from inspection.
-        const upstreamPath = listing.upstreamPath ?? old?.entry.upstreamPath;
-        const entry = upstreamPath ? { ...listing, upstreamPath } : listing;
         const same = old && JSON.stringify(old.entry) === JSON.stringify(entry);
         const { rowid } = tx
           .insert(endpoints)
@@ -272,9 +269,10 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
   ranked.forEach((row, index) => {
     // Several gateways can resell one provider's endpoint. The provider and its
     // own path identify it without comparing the gateways' descriptions.
-    if (!row.supported || row.priceUsd === null || !row.upstreamPath) return;
+    // Reading and deleting one resource share a path, so the method must be known too.
+    if (!row.supported || row.priceUsd === null || !row.upstreamPath || !row.method) return;
     if (["dynamic", "unknown"].includes(row.provider)) return;
-    const contract = JSON.stringify([row.provider.toLowerCase(), row.upstreamPath, row.unit]);
+    const contract = JSON.stringify([row.provider.toLowerCase(), row.method, row.upstreamPath, row.unit]);
     const indices = slots.get(contract) ?? [];
     indices.push(index);
     slots.set(contract, indices);
@@ -437,7 +435,10 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   // Read the live contract and account price of the visible page only.
   async function enrich(e: Candidate) {
     const key = account(db, e.gateway)?.encrypted;
-    if (e.detailed || !e.supported || !args.details || !key) return e;
+    if (e.detailed || !e.supported || !key) return e;
+    // Public Monid listings never confirm who bills. Under a budget limit they all look
+    // blocked, so check those even when the caller skips details.
+    if (!args.details && !(e.gateway === "monid" && e.availability === "blocked")) return e;
     try {
       // fal rates for the page are fetched together below.
       const live = (

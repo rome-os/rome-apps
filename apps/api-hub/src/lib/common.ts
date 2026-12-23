@@ -26,6 +26,15 @@ export function publicInput(raw: string) {
   }
 }
 
+// Prompts and messages can mention a secret or a session. Refuse only what looks like a
+// credential itself: a labelled value, long and with a digit, or a known key format.
+export function callInput(raw: string) {
+  const labelled =
+    /(?:bearer\s+|(?:^|[?&;\s])(?:cookie|password|authorization|api[_-]?key|(?:access[_-]?)?token|session(?:id)?|signature|secret)\s*[:=]\s*)(?!https?:)(?=\S*\d)[\w.~+\/=%-]{12,}/i;
+  if (labelled.test(raw) || /monid_(live|test)_|treg_[a-z0-9]{12,}/i.test(raw))
+    throw new RequestError("Credentials are not accepted in queries or parameters.");
+}
+
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
 export const dollars = z
   .number()
