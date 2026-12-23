@@ -29,7 +29,8 @@ import {
   DialogTitle,
 } from "@rome-os/ui/dialog";
 import { ClipboardCheck, Activity, Network, Search, Wallet, RefreshCw } from "lucide-react";
-import { api, ApiError, useLanguage } from "./helpers";
+import { api, useLanguage } from "./helpers";
+import { ApiError } from "./submit";
 import { Explore } from "./Explore";
 import { ApprovalCard } from "./ApprovalCard";
 import { billerText, brandLabel, gatewayName, providerText, statusLabel } from "./labels";

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchAppApi, getBootstrap } from "@rome-os/app-web-sdk";
+import { ApiError } from "./submit";
 
 export type Translate = (zh: string, en: string) => string;
 
@@ -12,15 +13,6 @@ export function useLanguage(): Translate {
     return () => observer.disconnect();
   }, []);
   return (zh, en) => (lang.startsWith("zh") ? zh : en);
-}
-
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
 export async function api<T>(path: string, args?: unknown): Promise<T> {

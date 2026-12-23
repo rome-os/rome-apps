@@ -129,6 +129,7 @@ export function Pager({
   return (
     <nav className="flex items-center justify-center gap-3" aria-label={t("翻页", "Pagination")}>
       <Button
+        type="button"
         variant="outline"
         size="sm"
         disabled={disabled || !offset}
@@ -140,6 +141,7 @@ export function Pager({
         {t(`第 ${page} / ${pages} 页`, `Page ${page} of ${pages}`)}
       </span>
       <Button
+        type="button"
         variant="outline"
         size="sm"
         disabled={disabled || page >= pages}

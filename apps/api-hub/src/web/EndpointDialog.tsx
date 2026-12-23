@@ -16,10 +16,11 @@ import { LoaderCircle, Play } from "lucide-react";
 import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
 import type { Field, Input as Params } from "../lib/types";
-import { api, ApiError, useLanguage } from "./helpers";
+import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { exampleInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
+import { ApiError, refused, submitOrder } from "./submit";
 import {
   decisionText,
   dialogClass,
@@ -34,9 +35,15 @@ import {
 
 type Preview = Extract<Awaited<ReturnType<typeof call>>, { status: "preview" }>;
 // Keep one request ID per order, so pressing the button again after a lost response checks the same request instead of placing a second one.
-type Order = { preview: Preview; requestId: string; approvalOnly: boolean };
-// A server error can follow a request that already went out. Only a 4xx is a definite refusal.
-const refused = (error: unknown) => error instanceof ApiError && error.status < 500;
+type Order = {
+  routeId: string;
+  requestId: string;
+  input: Params;
+  quote: string;
+  approvalOnly: boolean;
+  maxCostUsd?: number | null;
+};
+type Detail = Awaited<ReturnType<typeof inspect>> & { quote: string };
 
 export function EndpointDialog({
   item: e,
@@ -49,27 +56,28 @@ export function EndpointDialog({
 }) {
   const t = useLanguage(),
     task = useTask();
-  const [detail, setDetail] = useState<Awaited<ReturnType<typeof inspect>>>(),
+  const [detail, setDetail] = useState<Detail>(),
     [detailError, setDetailError] = useState(false),
     [input, setInput] = useState<Params>({}),
-    [quoted, setQuoted] = useState<Preview["entry"]>(),
     [order, setOrder] = useState<Order>(),
     [run, setRun] = useState<RunView>(),
     [followError, setFollowError] = useState(false);
   const open = useRef(true),
     outcome = useRef<HTMLDivElement>(null);
   const { container, target } = useFirstField();
-  const entry = quoted ?? detail?.entry ?? e;
+  const entry = detail?.entry ?? e;
   const { title, subtitle } = headings(e);
   const status = access(e, t);
   const runnable = entry.supported && e.availability !== "catalog_only";
+  // Nothing can run until its current price and terms are on screen.
+  const loading = !detail && !detailError;
   const missing =
     entry.fields.some((f) => f.required && input[f.name] === undefined) ||
     (!!entry.identity?.length && !entry.identity.some((k) => input[k] !== undefined));
 
   useEffect(() => {
     open.current = true;
-    api<Awaited<ReturnType<typeof inspect>>>("inspect", { routeId: e.routeId }).then(
+    api<Detail>("inspect", { routeId: e.routeId }).then(
       (value) => open.current && setDetail(value),
       () => open.current && setDetailError(true),
     );
@@ -93,29 +101,12 @@ export function EndpointDialog({
       return next;
     });
   }
-  async function submit({ preview, requestId, approvalOnly }: Order) {
-    let result = await api<RunView>("call", {
-      routeId: e.routeId,
-      requestId,
-      input,
-      dryRun: false,
-      approvalOnly,
-      ...(preview.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
-    });
-    if (result.status === "approval") {
-      const { runId } = result;
-      // The guardian ran the request with this exact price on screen.
-      // The server still rechecks the key, policy, budget and price here.
-      try {
-        result = await api<RunView>("resolve", { runId, approve: true });
-      } catch (error) {
-        // A refused approval must not linger. Rejecting never affects a request that was sent.
-        if (refused(error)) await api("resolve", { runId, approve: false }).catch(() => undefined);
-        throw error;
-      }
-    }
+  // Show the current terms again. Until they are on screen, no order can match them.
+  async function refresh() {
+    setDetail(await api<Detail>("inspect", { routeId: e.routeId }));
+  }
+  async function follow(result: RunView) {
     setRun(result);
-    setOrder(undefined);
     try {
       // Follow a queued job for about two minutes. Activity can pick it up afterwards.
       for (let i = 0; ["submitting", "pending"].includes(result.status) && i < 40 && open.current; i++) {
@@ -133,19 +124,22 @@ export function EndpointDialog({
     }
   }
   async function place(next: Order) {
+    let result: RunView;
     try {
-      await submit(next);
+      result = await submitOrder(api, next);
     } catch (error) {
       // An explicit refusal needs a fresh quote. A lost response keeps the same request ID.
       if (refused(error)) setOrder(undefined);
-      if (error instanceof ApiError && error.status === 409)
+      if (error instanceof ApiError && error.status === 409) {
+        await refresh().catch(() => undefined);
         throw new Error(
           t(
-            "价格或设置刚刚有变化，这次没有提交。请核对后再运行一次。",
-            "The price or your settings just changed, so nothing was sent. Check them and run again.",
+            "价格、接口定义或设置刚刚有变化，这次没有提交。请核对后再运行一次。",
+            "The price, endpoint or your settings just changed, so nothing was sent. Check them and run again.",
           ),
         );
-      if (error instanceof ApiError) throw error;
+      }
+      if (refused(error)) throw error;
       throw new Error(
         t(
           "连接中断，不确定是否已提交。再次点击只会查询同一笔请求，不会重复下单。",
@@ -153,12 +147,24 @@ export function EndpointDialog({
         ),
       );
     }
+    setOrder(undefined);
+    await follow(result);
   }
   function start() {
     setRun(undefined);
     setFollowError(false);
     return task.run(async () => {
       const preview = await api<Preview>("call", { routeId: e.routeId, input, dryRun: true });
+      // Only submit the terms that were on screen. The server checks the same quote again.
+      if (preview.quote !== detail?.quote) {
+        await refresh();
+        throw new Error(
+          t(
+            "价格或接口定义刚刚更新，这次没有提交。请核对后再运行。",
+            "The price or endpoint was just updated and nothing was sent. Check it and run again.",
+          ),
+        );
+      }
       if (!preview.decision.allowed)
         throw new Error(
           decisionText(preview.decision.reason, t) +
@@ -167,17 +173,14 @@ export function EndpointDialog({
               " Adjust it in Budget or check charges in Activity.",
             ),
         );
-      // Only submit at the price that was on screen.
-      if (preview.entry.priceUsd !== entry.priceUsd || preview.entry.unit !== entry.unit) {
-        setQuoted(preview.entry);
-        throw new Error(
-          t(
-            "价格刚刚更新，这次没有提交。请核对新价格后再运行。",
-            "The price was just updated and nothing was sent. Check the new price and run again.",
-          ),
-        );
-      }
-      const next = { preview, requestId: crypto.randomUUID(), approvalOnly: !preview.decision.auto };
+      const next: Order = {
+        routeId: e.routeId,
+        requestId: crypto.randomUUID(),
+        input,
+        quote: preview.quote,
+        approvalOnly: !preview.decision.auto,
+        ...(preview.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
+      };
       setOrder(next);
       await place(next);
     });
@@ -192,6 +195,8 @@ export function EndpointDialog({
         <DialogDescription className="break-words">{subtitle || entry.description}</DialogDescription>
       </DialogHeader>
       <Tabs
+        // The Run tab disappears if the live contract turns out to be unusable.
+        key={String(runnable)}
         ref={container}
         activationMode="manual"
         defaultValue={runnable ? "run" : "about"}
@@ -206,7 +211,7 @@ export function EndpointDialog({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (task.busy || missing || e.availability === "connect") return;
+                if (task.busy || loading || missing || e.availability === "connect") return;
                 void (order ? task.run(() => place(order)) : start());
               }}
             >
@@ -259,7 +264,7 @@ export function EndpointDialog({
                     <Button
                       type="submit"
                       variant={run && !order ? "outline" : "default"}
-                      disabled={task.busy || missing}
+                      disabled={task.busy || loading || missing}
                     >
                       {task.busy ? <LoaderCircle className="animate-spin" /> : <Play />}
                       {task.busy
