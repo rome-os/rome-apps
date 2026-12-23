@@ -1,0 +1,35 @@
+formatVersion: 2
+id: competitor-research
+name: Competitor Research
+version: 0.1.0
+description: >-
+  Hands-on competitor research with illustrated reports. A Research agent (competitor-research:research) tests a
+  product's promise by really using it, takes its own screenshots, and writes an illustrated report that it designs
+  itself for each question, with the judgements first and its own screenshots as evidence.
+  The app keeps each research in its own folder, lists running and finished work, opens reports, exports PDF, and
+  can analyse several reports together. Start a research with startChat and agentName competitor-research:research.
+  The save_research action creates a research, reports its progress, and saves the finished report.
+tagline: Walk competing products as a new user and get an illustrated report
+icon: assets/icon.svg
+appRoot: dist
+includeSource: true
+
+web:
+  manifest: web/manifest.json
+  displayName: Competitor Research
+  navLabel: Competitor Research
+
+api:
+  entry: api/index
+
+actions:
+  - actions/save-research
+
+agents:
+  - agents/research.yaml
+
+skills:
+  - skills/analysis-method
+  - skills/access-product
+  - skills/product-walkthrough
+  - skills/illustrated-report
