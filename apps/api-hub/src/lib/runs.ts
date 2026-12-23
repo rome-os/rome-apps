@@ -33,7 +33,9 @@ export const callSchema = routeSchema.extend({
     .describe("Require approval even if the current price qualifies for automatic execution."),
   maxCostUsd: dollars.optional(),
 });
-type Call = z.infer<typeof callSchema>;
+// The dashboard sends back the quote it displayed, so nothing else can be submitted.
+export const dashboardCallSchema = callSchema.extend({ quote: z.string().length(64).optional() });
+type Call = z.infer<typeof dashboardCallSchema>;
 export const approvalTtl = 15 * 60000;
 // A lost response and an abandoned submission both leave the charge unknown.
 const interruptedSubmission = {
@@ -183,6 +185,30 @@ export async function resolveApproval(db: DrizzleDb, runId: string, approve: boo
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
+// Identifies the terms a guardian sees: price, inputs and who runs and bills the call.
+export function quoteOf(e: Endpoint, pricing: unknown) {
+  return fingerprint([
+    e.routeId,
+    e.operation,
+    e.model,
+    e.version,
+    e.provider,
+    e.biller,
+    e.method,
+    e.priceUsd,
+    e.unit,
+    ...(e.priceBasis ? [e.priceBasis] : []),
+    // Property and choice order are not part of the approved contract.
+    e.fields.map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() })).sort((a, b) => a.name.localeCompare(b.name)),
+    e.identity,
+    e.effect,
+    // The full published pricing rule, including parts the displayed price leaves out.
+    pricing,
+    e.fixed,
+    e.platformBillingConfirmed,
+    e.limitations,
+  ]);
+}
 function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
   if (previous && previous.digest !== digest)
@@ -213,6 +239,9 @@ export async function call(
   const revision = account(db, route.gateway)?.revision;
   const key = credential(db, route.gateway, !dryRun, revision);
   const { entry: e, pricing } = await inspect(db, routeId);
+  const terms = quoteOf(e, pricing);
+  if (!dryRun && args.quote !== undefined && args.quote !== terms)
+    throw new RequestError("The price or terms changed. Review them before running.", 409);
   if (!e.supported) throw new RequestError("This endpoint cannot run here.");
   if (!e.detailed) throw new RequestError("Connect " + e.gateway + " to load its inputs.");
   validate(e.fields, e.identity, input);
@@ -224,6 +253,7 @@ export async function call(
     return {
       status: "preview" as const,
       entry: e,
+      quote: terms,
       decision: exceeds ? { ...initial, allowed: false, auto: false, reason } : initial,
       configured: !!key,
     };
@@ -239,30 +269,7 @@ export async function call(
         throw new RequestError("Connection changed. Preview again.");
       const state = budget(db);
       const decision = check(e, state, args.approvalOnly);
-      const quote = fingerprint([
-        e.routeId,
-        e.operation,
-        e.model,
-        e.version,
-        e.provider,
-        e.biller,
-        e.method,
-        e.priceUsd,
-        e.unit,
-        ...(e.priceBasis ? [e.priceBasis] : []),
-        // Property and choice order are not part of the approved contract.
-        e.fields
-          .map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() }))
-          .sort((a, b) => a.name.localeCompare(b.name)),
-        e.identity,
-        e.effect,
-        // The full published pricing rule, including parts the displayed price leaves out.
-        pricing,
-        e.fixed,
-        e.platformBillingConfirmed,
-        e.limitations,
-        state.policy,
-      ]);
+      const quote = fingerprint([terms, state.policy]);
       if (!decision.allowed) throw new RequestError(decision.reason);
       const now = Date.now();
       if (approvalId) {

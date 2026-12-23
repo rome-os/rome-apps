@@ -41,6 +41,7 @@ export function ResultView({ run }: { run: RunView }) {
               )}
             </span>
             <Button
+              type="button"
               size="sm"
               variant="outline"
               onClick={() =>

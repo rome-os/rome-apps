@@ -30,20 +30,23 @@ export function upsert(db: DrizzleDb, entries: Endpoint[], now = Date.now()) {
         const upstreamPath = listing.upstreamPath ?? old?.entry.upstreamPath;
         const entry = upstreamPath ? { ...listing, upstreamPath } : listing;
         const same = old && JSON.stringify(old.entry) === JSON.stringify(entry);
-        if (same) {
-          tx.update(endpoints).set({ updated: now }).where(eq(endpoints.routeId, routeId)).run();
-          continue;
-        }
         const { rowid } = tx
           .insert(endpoints)
           .values({ routeId, gateway, entry, updated: now })
-          .onConflictDoUpdate({ target: endpoints.routeId, set: { entry, updated: now } })
+          .onConflictDoUpdate({
+            target: endpoints.routeId,
+            set: same ? { updated: now } : { entry, updated: now },
+          })
           .returning({ rowid: endpoints.rowid })
           .get();
-        const terms = (e: Endpoint) => [...primary(e), ...words(e.description)].join(" ");
-        if (old && terms(old.entry) === terms(entry)) continue;
+        const terms = [...primary(entry), ...words(entry.description)].join(" ");
+        // Compare what is stored. An update to this app can index the same listing differently.
+        const indexed = tx.get<{ terms: string }>(
+          sql`select terms from api_hub__search where rowid=${rowid}`,
+        );
+        if (indexed?.terms === terms) continue;
         tx.run(sql`delete from api_hub__search where rowid=${rowid}`);
-        tx.run(sql`insert into api_hub__search(rowid,terms) values(${rowid},${terms(entry)})`);
+        tx.run(sql`insert into api_hub__search(rowid,terms) values(${rowid},${terms})`);
       }
     },
     { behavior: "immediate" },
@@ -345,6 +348,7 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     const matches = tokens.filter(
       (t) => direct(all, t) || alternatives(t).some((other) => all.includes(other)),
     ).length;
+    const allDirect = tokens.every((t) => direct(all, t));
     const primaryHits = tokens.filter((t) => direct(core, t)).length;
     const relatedPlatform =
       alternate && core.includes(alternate) && !core.includes(alternate === "tiktok" ? "douyin" : "tiktok")
@@ -352,7 +356,7 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
         : undefined;
     const subjects = tokens.filter((t) => subjectNames.includes(t));
     if (subjects.length && !subjects.some((s) => core.includes(s)) && !relatedPlatform) return [];
-    return [{ entry: e, uses, updated, primaryHits, matches, relatedPlatform }];
+    return [{ entry: e, uses, updated, primaryHits, matches, allDirect, relatedPlatform }];
   });
   return { items, limited };
 }
@@ -387,9 +391,8 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         if ((args.filters?.gateway && g !== args.filters.gateway) || account(db, g)?.enabled === false)
           return;
         if (
-          rows.items.some(
-            (r) => r.entry.gateway === g && r.matches === tokens.length && Date.now() - r.updated < day,
-          )
+          // A synonym hit does not show that the words typed were ever looked up.
+          rows.items.some((r) => r.entry.gateway === g && r.allDirect && Date.now() - r.updated < day)
         )
           return;
         const family = subjects.find((s) => /^(seedance|seedream|whisper)$/.test(s));

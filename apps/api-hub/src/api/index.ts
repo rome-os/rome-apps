@@ -5,7 +5,8 @@ import { search, searchSchema, connections, inspect, synchronize } from "../lib/
 import { RequestError, id, message, dollars } from "../lib/common.js";
 import {
   call,
-  callSchema,
+  dashboardCallSchema,
+  quoteOf,
   routeSchema,
   getRun,
   history,
@@ -51,10 +52,12 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
         switch (route) {
           case "search":
             return Response.json(await search(db, searchSchema.parse(args), decisions(db)));
-          case "inspect":
-            return Response.json(await inspect(db, routeSchema.parse(args).routeId));
+          case "inspect": {
+            const found = await inspect(db, routeSchema.parse(args).routeId);
+            return Response.json({ ...found, quote: quoteOf(found.entry, found.pricing) });
+          }
           case "call":
-            return Response.json(await call(db, callSchema.parse(args), "ui"));
+            return Response.json(await call(db, dashboardCallSchema.parse(args), "ui"));
           case "get_run":
             return Response.json(await getRun(db, z.strictObject({ runId: id }).parse(args).runId));
           case "connection": {
