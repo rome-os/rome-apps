@@ -191,7 +191,7 @@ export function sanitizeForPrint(src: string): string {
       const m = close.exec(rest);
       const content = m ? rest.slice(0, m.index) : rest;
       if (tag.name === "style") css.push(cleanCss(content));
-      if (tag.name === "title" && !title) title = content.replace(/<[^>]*>/g, "").replaceAll("<", "&lt;").trim().slice(0, 300);
+      if (tag.name === "title" && !title) title = content.trim().slice(0, 300).replaceAll("<", "&lt;"); // a title holds text only
       if (!m) {
         i = n;
       } else {

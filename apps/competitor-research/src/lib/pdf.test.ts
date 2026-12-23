@@ -47,6 +47,11 @@ describe("sanitizeForPrint", () => {
     // the only meta that remains is ours
     assert.equal((out.match(/<meta\b/g) ?? []).length, 2);
   });
+  it("keeps markup in the title as text", () => {
+    const out = sanitizeForPrint("<title><scr<b>ipt>alert(1)</title><p>x</p>");
+    assert.match(out, /<title>&lt;scr&lt;b>ipt>alert\(1\)<\/title>/);
+    assert.doesNotMatch(out, /<script/i);
+  });
   it("keeps what a designed report needs", () => {
     const png = "data:image/png;base64," + noisePng(8, 8).toString("base64");
     const svgImg = "data:image/svg+xml;base64," + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>').toString("base64");

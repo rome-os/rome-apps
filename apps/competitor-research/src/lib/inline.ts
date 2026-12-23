@@ -39,7 +39,8 @@ function decodeBase64Length(dataUri: string): number {
 }
 
 function unescapeAttr(s: string): string {
-  return s.replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&#39;", "'");
+  // In one pass, so text that decodes to an entity is not decoded a second time.
+  return s.replace(/&(amp|quot|#39);/g, (_all, name: string) => (name === "amp" ? "&" : name === "quot" ? '"' : "'"));
 }
 
 /** Reads one local image, which must sit inside the research folder (symlinks included). */

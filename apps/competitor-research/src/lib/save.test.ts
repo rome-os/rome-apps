@@ -140,6 +140,12 @@ describe("save_research: done", () => {
 });
 
 describe("inlineImages", () => {
+  it("decodes entities in a src once, not twice", () => {
+    const { folder } = start();
+    writeFileSync(join(folder, "shots", "a&quot;b&c.png"), noisePng());
+    const r = inlineImages('<img src="shots/a&amp;quot;b&amp;c.png">', folder);
+    assert.equal(r.images, 1);
+  });
   it("embeds local images, keeps data URIs, handles quotes and url encoding", () => {
     const { folder } = start();
     writeFileSync(join(folder, "shots", "with space.png"), noisePng());
