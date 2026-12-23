@@ -51,6 +51,19 @@ const ACTIVE_PR_REVIEW_STATUSES = [
   "running",
 ] as const;
 
+/** How many reviews run at once, across all repositories. Each reviewer's run
+ * counts as one. A review can run builds and tests, several GB at its peak. */
+export const MAX_RUNNING_REVIEWS = 3;
+
+/** A review that just got its slot, with what its run needs. */
+export interface WaitingReview {
+  id: string;
+  repo: string;
+  prNumber: number;
+  triggerCommentId: number | null;
+  requestNote: string | null;
+}
+
 export interface PRReviewSettings {
   id: string;
   repo: string;
@@ -326,6 +339,8 @@ export class ScanRepository {
     lensId?: string | null;
     lensName?: string | null;
     lensInstructions?: string | null;
+    triggerCommentId?: number | null;
+    requestNote?: string;
   }): PRReview {
     const id = crypto.randomUUID();
     const startedAt = new Date().toISOString();
@@ -333,7 +348,7 @@ export class ScanRepository {
     const prTitle = review.prTitle || `PR #${review.prNumber}`;
     const stageHistory = this.newStageHistory("queued");
     this.run(
-      `INSERT INTO "${this.t("pr_reviews")}" (id, repo, pr_number, pr_url, pr_title, pr_author, head_sha, lens_id, lens_name, lens_instructions, status, stage_history, review_comment, github_comment_url, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO "${this.t("pr_reviews")}" (id, repo, pr_number, pr_url, pr_title, pr_author, head_sha, lens_id, lens_name, lens_instructions, trigger_comment_id, request_note, status, stage_history, review_comment, github_comment_url, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         review.repo,
@@ -345,6 +360,8 @@ export class ScanRepository {
         review.lensId ?? null,
         review.lensName ?? null,
         review.lensInstructions ?? null,
+        review.triggerCommentId ?? null,
+        review.requestNote ?? null,
         "queued",
         stageHistory,
         null,
@@ -475,33 +492,97 @@ export class ScanRepository {
   }
 
   /**
-   * Fail every review still stuck in a non-terminal ("active") state whose start
-   * is older than maxAgeMs. A detached review cannot outlive a process restart,
-   * and a wedged claim/clone can otherwise strand a row forever with no catch to
-   * fail it — leaving a stale in-progress row that blocks a fresh review of the
-   * same commit. This sweep is the backstop; callers run it opportunistically
-   * (e.g. on each inbound webhook) so stale rows get cleared right when a new
-   * review is about to be claimed. Returns the number of rows reaped.
+   * Skip reviews of the same PR and reviewer that still wait for a slot: `id`
+   * replaces them, and a review reads the PR's head when it starts, so nothing
+   * is lost. One asked for in a comment stays, because a person waits for it.
    */
-  reapStaleActiveReviews(maxAgeMs = 30 * 60 * 1000): number {
-    const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
-    const completedAt = new Date().toISOString();
-    const placeholders = ACTIVE_PR_REVIEW_STATUSES.map(() => "?").join(", ");
+  skipReviewsReplacedBy(id: string): void {
+    const table = this.t("pr_reviews");
+    const waiting = this.all<{ id: string }>(
+      `SELECT old.id FROM "${table}" old JOIN "${table}" new ON new.id = ?
+       WHERE old.id <> new.id AND old.repo = new.repo AND old.pr_number = new.pr_number
+         AND old.lens_id IS new.lens_id AND old.status = 'queued'
+         AND old.slot_seen_at IS NULL AND old.trigger_comment_id IS NULL`,
+      [id],
+    );
+    for (const old of waiting) {
+      // Checked again: the review may have taken a slot since the read.
+      this.run(
+        `UPDATE "${table}" SET status = 'skipped', stage_history = ?, review_comment = ?, completed_at = ?
+         WHERE id = ? AND status = 'queued' AND slot_seen_at IS NULL`,
+        [
+          this.appendStageHistory(old.id, "skipped"),
+          "Replaced by a newer review of this PR before it started.",
+          new Date().toISOString(),
+          old.id,
+        ],
+      );
+    }
+  }
+
+  // --- Review slots: a row with `slot_seen_at` set holds one of MAX_RUNNING_REVIEWS ---
+
+  /** Give a free slot to the review that has waited longest. One statement, so
+   * concurrent processes cannot exceed the limit. */
+  claimNextWaitingReview(): WaitingReview | undefined {
+    const table = this.t("pr_reviews");
+    return this.get<WaitingReview>(
+      `UPDATE "${table}" SET slot_seen_at = ?
+       WHERE id = (SELECT id FROM "${table}" WHERE status = 'queued' AND slot_seen_at IS NULL ORDER BY started_at, rowid LIMIT 1)
+         AND (SELECT COUNT(*) FROM "${table}" WHERE slot_seen_at IS NOT NULL) < ${MAX_RUNNING_REVIEWS}
+       RETURNING id, repo, pr_number as prNumber, trigger_comment_id as triggerCommentId, request_note as requestNote`,
+      [new Date().toISOString()],
+    );
+  }
+
+  /** Whether this review may run now: it holds a slot already, or takes a free
+   * one. A review cancelled before it started passes, so that its run ends at
+   * the first cancel check and gives the slot back. */
+  takeReviewSlot(id: string): boolean {
+    const table = this.t("pr_reviews");
+    return !!this.get(
+      `UPDATE "${table}" SET slot_seen_at = ?
+       WHERE id = ? AND status IN ('queued', 'cancelled')
+         AND (slot_seen_at IS NOT NULL
+           OR (SELECT COUNT(*) FROM "${table}" WHERE slot_seen_at IS NOT NULL) < ${MAX_RUNNING_REVIEWS})
+       RETURNING id`,
+      [new Date().toISOString(), id],
+    );
+  }
+
+  /** Report that the review still runs. */
+  touchReviewSlot(id: string): void {
+    this.run(`UPDATE "${this.t("pr_reviews")}" SET slot_seen_at = ? WHERE id = ?`, [new Date().toISOString(), id]);
+  }
+
+  /** Give the slot back when the run is over. */
+  releaseReviewSlot(id: string): void {
+    this.endReviewSlots("id = ?", id);
+  }
+
+  /**
+   * Free the slots whose process has not reported in since `seenBefore`.
+   * Covers a run that died without cleaning up, and a dispatch Rome accepted
+   * but never started. Returns how many it freed.
+   */
+  reapDeadReviews(seenBefore: Date): number {
+    return this.endReviewSlots("slot_seen_at < ?", seenBefore.toISOString());
+  }
+
+  /** A review never outlives its slot: one that is not finished fails, so it
+   * cannot look active forever or start again. */
+  private endReviewSlots(where: string, param: string): number {
+    const active = ACTIVE_PR_REVIEW_STATUSES.map((status) => `'${status}'`).join(", ");
     const result = this.driver
       .prepare(
         `UPDATE "${this.t("pr_reviews")}"
-           SET status = 'failed',
-               review_comment = COALESCE(review_comment, ?),
-               completed_at = ?
-         WHERE status IN (${placeholders})
-           AND started_at < ?`,
+         SET slot_seen_at = NULL,
+             review_comment = CASE WHEN status IN (${active}) THEN COALESCE(review_comment, ?) ELSE review_comment END,
+             completed_at = CASE WHEN status IN (${active}) THEN ? ELSE completed_at END,
+             status = CASE WHEN status IN (${active}) THEN 'failed' ELSE status END
+         WHERE slot_seen_at IS NOT NULL AND ${where}`,
       )
-      .run(
-        "Interrupted — review did not finish and was auto-failed as stale.",
-        completedAt,
-        ...ACTIVE_PR_REVIEW_STATUSES,
-        cutoff,
-      );
+      .run("Interrupted — the review stopped before it finished.", new Date().toISOString(), param);
     return Number(result?.changes ?? 0);
   }
 

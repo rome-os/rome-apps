@@ -18,6 +18,7 @@ import {
 } from "./decision.js";
 
 import { queueReviews } from "../../lib/queue-reviews.js";
+import { startWaitingReviews } from "../../lib/review-slots.js";
 
 const log = createAppLogger("code-review_pr-webhook");
 
@@ -101,16 +102,12 @@ export function createAction(
 
       log.info("Received GitHub event", { event, action });
 
-      // Backstop: fail any review left stuck in a non-terminal state past the
-      // stale threshold (a detached run that died on a restart, or a wedged
-      // claim). Running it here — right before we may claim a new review — clears
-      // stale in-progress rows that would otherwise block a fresh review of the
-      // same commit. Best-effort; never let it break event handling.
+      // Any event also restarts a queue that a dead review was blocking.
+      // Best-effort; never let it break event handling.
       try {
-        const reaped = db.reapStaleActiveReviews();
-        if (reaped > 0) log.info("Reaped stale in-progress PR reviews", { reaped });
+        await startWaitingReviews(db, deps.appContext.runAction.bind(deps.appContext));
       } catch (err) {
-        log.warn("Stale-review reaper failed (continuing)", { error: String(err) });
+        log.warn("Could not start waiting reviews (continuing)", { error: String(err) });
       }
 
       const repoSlug = repoFromPayload(payload);

@@ -110,8 +110,8 @@ importers:
         specifier: ^1.2.11
         version: 1.2.11(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       '@rome-os/app-runtime':
-        specifier: ^0.5.8
-        version: 0.5.8(@types/better-sqlite3@7.6.13)(better-sqlite3@12.9.0)
+        specifier: ^0.11.3
+        version: 0.11.3(@types/better-sqlite3@7.6.13)(better-sqlite3@12.9.0)
       '@rome-os/app-web-sdk':
         specifier: ^0.2.9
         version: 0.2.9(@rsbuild/core@2.2.7)(@rspack/core@2.2.5(@swc/helpers@0.5.23))(typescript@5.9.3)

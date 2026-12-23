@@ -9,7 +9,8 @@ import type {
   AppActionRuntimeDeps,
   RomeSessionRef,
 } from "@rome-os/app-runtime";
-import { createScanRepository } from "../../db/repositories/repo.js";
+import type { createScanRepository } from "../../db/repositories/repo.js";
+import { withReviewSlot } from "../../lib/review-slots.js";
 import { PUBLIC_ORIGIN_SETTING, prHistoryUrl } from "../../lib/public-origin.js";
 import { execFileSync } from "child_process";
 import { mkdtempSync, rmSync } from "fs";
@@ -157,57 +158,6 @@ function throwIfReviewCancelled(
   if (db.isPRReviewCancelled(reviewId)) {
     throw new ReviewCancelledError();
   }
-}
-
-/**
- * Await a `summon` invocation's final result while polling the review's
- * cancelled flag. Resolves with the {@link SummonOutput} on success, throws
- * {@link ReviewCancelledError} if the guardian cancels first, and throws a
- * plain Error for any non-`ok` summon result. The summon keeps running in the
- * background if we bail on cancellation — safe, because GitHub posting is owned
- * by this action, so an abandoned result is never published.
- */
-async function awaitSummonWithCancellation(
-  resultPromise: Promise<ActionResult<SummonOutput>>,
-  db: ReturnType<typeof createScanRepository>,
-  reviewId: string,
-): Promise<SummonOutput> {
-  const CANCEL_POLL_MS = 2000;
-  return await new Promise<SummonOutput>((resolve, reject) => {
-    let settled = false;
-    const timer = setInterval(() => {
-      if (settled) return;
-      try {
-        if (db.isPRReviewCancelled(reviewId)) {
-          settled = true;
-          clearInterval(timer);
-          reject(new ReviewCancelledError());
-        }
-      } catch {
-        /* ignore transient poll errors — the result promise still governs */
-      }
-    }, CANCEL_POLL_MS);
-    resultPromise.then(
-      (res) => {
-        if (settled) return;
-        settled = true;
-        clearInterval(timer);
-        if (res.status !== "ok") {
-          const message =
-            res.status === "error" ? res.error : `Review agent ended with status "${res.status}".`;
-          reject(new Error(message));
-          return;
-        }
-        resolve(res.data as SummonOutput);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        clearInterval(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      },
-    );
-  });
 }
 
 function fetchPRInfo(repoSlug: string, prNumber: number): { title: string; author: string; url: string; body: string; headSha: string } {
@@ -780,9 +730,8 @@ export function createAction(
       },
       additionalProperties: false,
     },
-    execute: async (input: Record<string, unknown>): Promise<ActionResult> => {
+    execute: (input: Record<string, unknown>) => withReviewSlot(deps.appContext, async (db, takeSlot): Promise<ActionResult> => {
       const typedInput = input as unknown as PRReviewInput;
-      const db = createScanRepository(deps.appContext.db);
 
       let repoSlug: string;
       let prNumber: number;
@@ -817,6 +766,13 @@ export function createAction(
       if (!review) {
         review = db.createQueuedPRReview({ repo: repoSlug, prNumber });
         log.info("Created queued PR review from action", { reviewId: review.id, repo: repoSlug, prNumber });
+      }
+
+      if (!takeSlot(review.id)) {
+        // Waits for a slot and starts by itself, or is already over (cancelled, or failed as dead).
+        const status = db.getPRReview(review.id)?.status ?? "queued";
+        log.info("PR review did not start", { reviewId: review.id, repo: repoSlug, prNumber, status });
+        return { status: "ok", data: { reviewId: review.id, repo: repoSlug, prNumber, status } };
       }
 
       // Fetch PR info for headSha (commit-based locking) and metadata
@@ -982,11 +938,16 @@ export function createAction(
         });
         void pumpSessionEvents;
 
-        // Await the summon result while still honoring cooperative cancellation:
-        // poll the review's cancelled flag and stop waiting if the guardian
-        // cancels. This action owns the GitHub posting, so an abandoned summon
-        // result is never published.
-        const summonOutput = await awaitSummonWithCancellation(invocation.result, db, review.id);
+        // A cancelled review still waits here: its agent keeps running, so the
+        // review keeps its slot. The check below drops the result.
+        const summonResult = await invocation.result;
+        throwIfReviewCancelled(db, review.id);
+        if (summonResult.status !== "ok") {
+          throw new Error(
+            summonResult.status === "error" ? summonResult.error : `Review agent ended with status "${summonResult.status}".`,
+          );
+        }
+        const summonOutput = summonResult.data as SummonOutput;
 
         // Persist the authoritative session from the final result too, in case
         // the early event was missed.
@@ -1098,6 +1059,6 @@ export function createAction(
           }
         }
       }
-    },
+    }),
   };
 }

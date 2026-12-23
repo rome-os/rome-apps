@@ -18,6 +18,11 @@ const mocks = vi.hoisted(() => ({
     getAppSetting: vi.fn(),
     completePRReview: vi.fn(),
     setPRReviewRomeSession: vi.fn(),
+    takeReviewSlot: vi.fn(() => true),
+    touchReviewSlot: vi.fn(),
+    releaseReviewSlot: vi.fn(),
+    reapDeadReviews: vi.fn(() => 0),
+    claimNextWaitingReview: vi.fn(),
   },
 }));
 
@@ -262,6 +267,40 @@ describe("pr-review lens execution", () => {
       repo: "o/r", prNumber: 7, reviewId: "run", triggerCommentId: 99,
     });
     expect(mocks.execFileSync).toHaveBeenCalledTimes(1); // PR metadata only.
+  });
+
+  it("holds its slot after a stop until the agent ends, and posts nothing", async () => {
+    const review = { id: "run", repo: "o/r", prNumber: 7, lensId: null };
+    mocks.db.getPRReview.mockReturnValue(review);
+    mocks.db.claimQueuedPRReview.mockReturnValue(review);
+    mocks.execFileSync.mockImplementation((_command, args) =>
+      args.includes("--paginate") ? "[]" : JSON.stringify({ title: "Fix", headRefOid: "abc1234", id: 1 }));
+    let endAgent!: (result: unknown) => void;
+    const invokeAction = vi.fn(() => ({
+      events: (async function* () {})(),
+      result: new Promise((resolve) => { endAgent = resolve; }),
+    }));
+    const { createAction } = await import("./index.js");
+    const running = createAction(config, { appContext: { db: {}, invokeAction, runAction: vi.fn() } } as any)
+      .execute({ repo: "o/r", prNumber: 7, reviewId: "run" });
+    await vi.waitFor(() => expect(invokeAction).toHaveBeenCalled());
+    mocks.db.isPRReviewCancelled.mockReturnValue(true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.db.releaseReviewSlot).not.toHaveBeenCalled();
+    endAgent({ status: "ok", data: { output: { summary: "s", verdict: "APPROVE", verdict_reason: "ok", findings: [] } } });
+    expect(await running).toMatchObject({ data: { status: "cancelled" } });
+    expect(mocks.db.releaseReviewSlot).toHaveBeenCalledExactlyOnceWith("run");
+    expect(mocks.execFileSync.mock.calls.some(([, args]) => args[1]?.endsWith("/reviews") && args.includes("POST"))).toBe(false);
+  });
+
+  it("does nothing when no slot is free", async () => {
+    mocks.db.takeReviewSlot.mockReturnValueOnce(false);
+    mocks.db.getPRReview.mockReturnValue({ id: "run", repo: "o/r", prNumber: 7, lensId: null, status: "queued" });
+    const { createAction } = await import("./index.js");
+    expect(await createAction(config, { appContext: { db: {} } } as any).execute({ repo: "o/r", prNumber: 7, reviewId: "run" }))
+      .toMatchObject({ status: "ok", data: { status: "queued" } });
+    expect(mocks.execFileSync).not.toHaveBeenCalled();
+    expect(mocks.db.releaseReviewSlot).not.toHaveBeenCalled();
   });
 
   it("skips queued legacy custom runs without summoning or posting", async () => {

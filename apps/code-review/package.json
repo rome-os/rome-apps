@@ -12,7 +12,7 @@
   "dependencies": {
     "@radix-ui/react-slot": "^1.1.2",
     "@radix-ui/react-tooltip": "^1.2.11",
-    "@rome-os/app-runtime": "^0.5.8",
+    "@rome-os/app-runtime": "^0.11.3",
     "@rome-os/app-web-sdk": "^0.2.9",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

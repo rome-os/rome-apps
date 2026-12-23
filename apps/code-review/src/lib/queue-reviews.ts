@@ -1,13 +1,15 @@
 import type { RomeAppContext } from "@rome-os/app-runtime";
 import type { ScanRepository } from "../db/repositories/repo.js";
+import { startWaitingReviews } from "./review-slots.js";
 
-/** Persist all runs before detached dispatch; each action claims its own lens. */
+/** Persist all runs, then start as many as there are free slots. Each run
+ * replaces an older one of the same PR and reviewer that still waits. */
 export async function queueReviews(
   db: ScanRepository,
   runAction: RomeAppContext["runAction"],
-  input: Parameters<ScanRepository["createQueuedPRReview"]>[0] & { triggerCommentId?: number | null; requestNote?: string; reviewAgentIds?: string[] },
+  input: Parameters<ScanRepository["createQueuedPRReview"]>[0] & { reviewAgentIds?: string[] },
 ) {
-  const { triggerCommentId, requestNote, reviewAgentIds, ...metadata } = input;
+  const { reviewAgentIds, ...metadata } = input;
   const reviews = [
     ...(!reviewAgentIds || reviewAgentIds.includes("review") ? [db.createQueuedPRReview(metadata)] : []),
     ...db.listReviewLenses(input.repo).filter((lens) => lens.enabled && (!reviewAgentIds || reviewAgentIds.includes(lens.id))).map((lens) =>
@@ -19,22 +21,7 @@ export async function queueReviews(
       }),
     ),
   ];
-  await Promise.all(reviews.map(async (review) => {
-    try {
-      await runAction(
-        "code-review:code-review_pr-review",
-        {
-          repo: input.repo,
-          prNumber: input.prNumber,
-          reviewId: review.id,
-          ...(triggerCommentId ? { triggerCommentId } : {}),
-          ...(requestNote ? { requestNote } : {}),
-        },
-        { detached: true },
-      );
-    } catch (error) {
-      db.failPRReview(review.id, `Failed to dispatch review: ${String(error)}`);
-    }
-  }));
+  for (const review of reviews) db.skipReviewsReplacedBy(review.id);
+  await startWaitingReviews(db, runAction);
   return reviews;
 }

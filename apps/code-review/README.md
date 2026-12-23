@@ -13,6 +13,7 @@ Every pull request deserves a fast first pass. Code Review watches your GitHub r
 
 - Monitors GitHub repositories you add from the Rome dashboard.
 - Runs automatically when PRs open or receive new commits. Draft PRs are not reviewed automatically; marking a draft ready for review runs the review a newly opened PR would get. A review request, a PR command or a manual run still reviews a draft.
+- Runs at most three reviews at once, across all repositories, because a review can run builds and tests. Each reviewer's run counts as one. The others wait in order, and a waiting review is skipped when a newer one of the same PR and reviewer arrives, unless a person asked for it in a comment. A running review always finishes, and a stopped one keeps its place until its agent ends.
 - Supports manual runs from Rome, GitHub review requests, or a PR mention command. Text after a command is passed to the agent as a note, e.g. `@bot PTAL focus on the migration`.
 - Gives the reviewer the PR's existing reviews, inline threads and comments, so it does not repeat findings that were fixed or explained in a reply. When a newer review supersedes an older one, the older review's unanswered inline findings are deleted; findings with replies are kept.
 - Posts line-level findings plus a concise review summary and verdict.

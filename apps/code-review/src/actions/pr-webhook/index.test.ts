@@ -4,6 +4,10 @@ const mocks = vi.hoisted(() => ({
   execFileSync: vi.fn(),
   db: {
     createQueuedPRReview: vi.fn(),
+    skipReviewsReplacedBy: vi.fn(),
+    reapDeadReviews: vi.fn(() => 0),
+    claimNextWaitingReview: vi.fn(),
+    releaseReviewSlot: vi.fn(),
     listReviewLenses: vi.fn(),
     failPRReview: vi.fn(),
     getPRReviewSettings: vi.fn(),
@@ -37,6 +41,18 @@ function makeDeps() {
   } as any;
 }
 
+/** Every queued review gets a slot at once, in order. */
+function startEveryQueuedReview() {
+  let started = 0;
+  mocks.db.claimNextWaitingReview.mockImplementation(() => {
+    const { calls, results } = mocks.db.createQueuedPRReview.mock;
+    if (started === calls.length) return undefined;
+    const review = { ...calls[started][0], ...results[started].value };
+    started++;
+    return review;
+  });
+}
+
 function enableAllTriggers(overrides: Record<string, unknown> = {}) {
   mocks.db.getPRReviewSettings.mockReturnValue({
     autoReviewEnabled: true,
@@ -57,6 +73,7 @@ describe("pr-webhook action", () => {
     vi.clearAllMocks();
     mocks.db.listReviewLenses.mockReturnValue([]);
     enableAllTriggers();
+    startEveryQueuedReview();
     mocks.db.createQueuedPRReview.mockReturnValue({ id: "queued-review-id" });
     mocks.execFileSync.mockReturnValue("rome-bot\n");
   });
@@ -454,6 +471,7 @@ describe("pr-webhook lens fan-out", () => {
   it.each(["opened", "synchronize", "review_requested", "PTAL"])("routes %s through the shared queue helper", async (trigger) => {
     vi.clearAllMocks();
     enableAllTriggers();
+    startEveryQueuedReview();
     mocks.execFileSync.mockReturnValue("rome-bot");
     mocks.db.listReviewLenses.mockReturnValue([
       { id: "security", name: "Security", instructions: "Audit", enabled: true },

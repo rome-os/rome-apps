@@ -127,6 +127,13 @@
       "when": 1793232000000,
       "tag": "0017_agent_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798038000000,
+      "tag": "0018_review_slots",
+      "breakpoints": true
     }
   ]
 }

@@ -26,6 +26,10 @@ export function createAppDbSchema(tablePrefix: string = "repo_guardian") {
     githubCommentUrl: text("github_comment_url"),
     /** JSON-serialized opaque RomeSessionRef of the summoned review agent session. */
     romeSession: text("rome_session"),
+    /** When the process running this review last reported in; null = holds no slot. */
+    slotSeenAt: text("slot_seen_at"),
+    triggerCommentId: integer("trigger_comment_id"),
+    requestNote: text("request_note"),
     startedAt: integer("started_at", { mode: "timestamp" }).notNull(),
     completedAt: integer("completed_at", { mode: "timestamp" }),
   });
