@@ -222,6 +222,14 @@ function termsOf(e: Endpoint, pricing: unknown) {
   ];
 }
 export const quoteOf = (e: Endpoint, pricing: unknown) => fingerprint(termsOf(e, pricing));
+// What the dashboard shows and sends back. Another key can mean another account, so it is included.
+const displayed = (e: Endpoint, pricing: unknown, revision?: string) =>
+  fingerprint([quoteOf(e, pricing), revision]);
+export async function inspectForDashboard(db: DrizzleDb, routeId: string) {
+  const revision = account(db, current(db, routeId).gateway)?.revision;
+  const found = await inspect(db, routeId);
+  return { ...found, quote: displayed(found.entry, found.pricing, revision) };
+}
 function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
   if (previous && previous.digest !== digest)
@@ -280,7 +288,7 @@ async function submit(
   const revision = account(db, route.gateway)?.revision;
   const key = credential(db, route.gateway, !dryRun, revision);
   const { entry: e, pricing } = await inspect(db, routeId);
-  const terms = quoteOf(e, pricing);
+  const terms = displayed(e, pricing, revision);
   if (!dryRun && args.quote !== undefined && args.quote !== terms)
     throw new RequestError("The price or terms changed. Review them before running.", 409);
   if (!e.supported) throw new RequestError("This endpoint cannot run here.");
@@ -515,6 +523,7 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
+          pollUntil: outcome.retryAfter ? Date.now() + outcome.retryAfter * 1000 : undefined,
           ...outcome.monidEvidence,
           monidPollState: remainingPollState(current, outcome),
           output,
@@ -535,6 +544,18 @@ export async function getRun(db: DrizzleDb, runId: string) {
   clean(db);
   const row = find(db, runId);
   if (!row.remoteId || row.status !== "pending") return view(row);
+  if (row.gateway === "treg") {
+    // Claim the check, so that readers share one. A failed check waits this long too.
+    // recordReceipt then stores when the platform wants the next one.
+    const now = Date.now();
+    const claimed = db
+      .update(runs)
+      .set({ pollUntil: now + 30000 })
+      .where(and(eq(runs.id, runId), eq(runs.status, "pending"), lte(runs.pollUntil, now)))
+      .returning()
+      .get();
+    return claimed ? finish(db, claimed, await lookup(db, claimed)) : view(find(db, runId));
+  }
   if (row.gateway !== "monid") return finish(db, row, await lookup(db, row));
   // Both the dashboard and actions use this database. Claim one lookup per
   // run without holding a transaction over HTTP. GET times out after 10 s.

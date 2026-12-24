@@ -90,6 +90,8 @@ export type Outcome = {
   status: "pending" | "ok" | "failed" | "unknown";
   actual: number | null;
   remoteId?: string;
+  // Seconds the platform asks to wait before the next status check.
+  retryAfter?: number;
   monidEvidence?: Partial<MonidEvidence>;
   provider?: string;
   biller?: string;

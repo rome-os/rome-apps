@@ -3350,6 +3350,7 @@ test("a withheld async treg answer does not release a prior reservation", async 
     Response.json({}, { status: 202, headers: { "X-Treg-Call-Id": "pending-1" } }),
   );
   expect(run.status).toBe("pending");
+  sqlite.sqlite.exec("update api_hub__runs set poll_until=0");
   fetcher.mockResolvedValueOnce(
     Response.json(
       { error: "opted_out_answer", charged: true },

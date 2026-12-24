@@ -1,12 +1,12 @@
 import { z, type RomeAppApiHandler, type RomeAppContext } from "@rome-os/app-runtime";
 import { setAccount, testKey } from "../lib/accounts.js";
 import { budget, decisions, savePolicy } from "../lib/budget.js";
-import { search, searchSchema, connections, inspect, synchronize } from "../lib/catalog.js";
+import { search, searchSchema, connections, synchronize } from "../lib/catalog.js";
 import { RequestError, id, message, dollars } from "../lib/common.js";
 import {
   call,
   dashboardCallSchema,
-  quoteOf,
+  inspectForDashboard,
   routeSchema,
   getRun,
   history,
@@ -54,9 +54,9 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
           case "search":
             return Response.json(await search(db, searchSchema.parse(args), decisions(db)));
           case "inspect": {
-            const found = await inspect(db, routeSchema.parse(args).routeId);
+            const found = await inspectForDashboard(db, routeSchema.parse(args).routeId);
             const { availability } = decisions(db)(found.entry);
-            return Response.json({ ...found, quote: quoteOf(found.entry, found.pricing), availability });
+            return Response.json({ ...found, availability });
           }
           case "call": {
             const order = dashboardCallSchema.parse(args);

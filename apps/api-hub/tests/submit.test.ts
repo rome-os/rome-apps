@@ -99,6 +99,16 @@ test("a price that was never on screen is refused before anything is stored", as
   expect(history(db()).recent).toEqual([]);
 });
 
+test("replacing the key needs a new look at the terms", async () => {
+  const placed = await order();
+  setAccount(db(), "treg", "another-provider-test-only", true);
+  const error = await submitOrder(api, placed).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 409 });
+  expect(refused(error)).toBe(true);
+  expect(sent).toBe(0);
+  expect(await submitOrder(api, await order())).toMatchObject({ status: "ok" });
+});
+
 test("a price that rises between submission and approval is refused and withdrawn", async () => {
   const placed = await order();
   const raise = async <T>(path: string, args?: unknown) => {

@@ -255,6 +255,17 @@ const unchargedRefusals = new Map<number, string[]>([
   ],
 ]);
 
+// A check can cost money on a team's own key, so keep to the published interval.
+const delay = (seconds: unknown) =>
+  typeof seconds === "number" && seconds > 0 ? Math.min(Math.ceil(seconds), 3600) : 10;
+function interval(header: string | null) {
+  try {
+    return delay(record(JSON.parse(header ?? "")).interval);
+  } catch {
+    return delay(undefined);
+  }
+}
+
 // GET /tasks/{call_id} polls once and reads the provider's answer with the task's own
 // descriptor, so every asynchronous tool reports the same states.
 async function checkTask(key: string, remote: string): Promise<Outcome> {
@@ -262,7 +273,7 @@ async function checkTask(key: string, remote: string): Promise<Outcome> {
   if (row.call_id !== remote) throw new RequestError("Unexpected task identity.");
   const error = record(row.error);
   if (row.state === "pending" || error.retryable === true)
-    return { status: "pending", remoteId: remote, actual: null };
+    return { status: "pending", remoteId: remote, actual: null, retryAfter: delay(row.retry_after) };
   if (row.state === "succeeded") {
     const data = Object.fromEntries(
       ["result", "result_url", "fetch", "ttl_note", "response"].flatMap((name) =>
@@ -394,6 +405,7 @@ export async function runTreg(
     biller: fallback ? "treg (fallback)" : charge !== null ? "treg" : undefined,
     remoteId,
     provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,
+    ...(pending ? { retryAfter: interval(res.headers.get("X-Treg-Async")) } : {}),
     data,
   };
 }

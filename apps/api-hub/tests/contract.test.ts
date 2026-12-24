@@ -111,13 +111,18 @@ test("treg tasks are followed until the platform reports their end", async () =>
     () => reply({ id: "x" }, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}" } }),
   );
   expect(started.status).toBe("pending");
+  const due = () => sqlite.sqlite.exec("update api_hub__runs set poll_until=0");
+  due();
   reply({ call_id: "c1", state: "pending" });
   expect((await getRun(db(), runId)).status).toBe("pending");
   expect(sent().url.pathname).toBe("/tasks/c1");
+  due();
   reply({ call_id: "other", state: "succeeded" });
   await expect(getRun(db(), runId)).rejects.toThrow(/identity/);
+  due();
   reply({ call_id: "c1", state: "error", error: { retryable: true } });
   expect((await getRun(db(), runId)).status).toBe("pending");
+  due();
   reply({ call_id: "c1", state: "succeeded", result: ["https://cdn.example/v.mp4"], fetch: null });
   expect(await getRun(db(), runId)).toMatchObject({
     status: "ok",
@@ -811,4 +816,34 @@ test("a changed input definition drops the value typed for the old one", () => {
   const values = { payload: "hidden", title: "kept", gone: "x" };
   expect(keepInput(values, before, after)).toEqual({ title: "kept" });
   expect(keepInput(values, before, before)).toEqual(values);
+});
+
+test("treg task checks keep to the published interval for every reader", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { runId } = await run(
+      treg(listTool),
+      () => reply({ endpoint: listTool }),
+      { keyword: "audi" },
+      () => reply({}, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Async": '{"interval":30}' } }),
+    );
+    const checks = () => fetcher.mock.calls.filter(([url]) => String(url).includes("/tasks/")).length;
+    const wait = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
+    wait(29);
+    expect((await getRun(db(), runId)).status).toBe("pending");
+    expect(checks()).toBe(0);
+    wait(2);
+    reply({ call_id: "c1", state: "pending", retry_after: 60 });
+    const both = await Promise.all([getRun(db(), runId), getRun(db(), runId)]);
+    expect(both.map((r) => r.status)).toEqual(["pending", "pending"]);
+    expect(checks()).toBe(1);
+    wait(59);
+    await getRun(db(), runId);
+    expect(checks()).toBe(1);
+    wait(2);
+    reply({ call_id: "c1", state: "succeeded", result: "done" });
+    expect(await getRun(db(), runId)).toMatchObject({ status: "ok", data: { result: "done" } });
+  } finally {
+    vi.useRealTimers();
+  }
 });
