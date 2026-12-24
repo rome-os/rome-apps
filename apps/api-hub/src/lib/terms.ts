@@ -55,7 +55,7 @@ const shortNames = new Map([
   ["x", "twitter"],
 ]);
 const task =
-  /^(?:videos?|notes?|comments?|posts?|details?|transcripts?|profiles?|users?|search|channels?|reels?|hashtags?|followers?|images?)$/i;
+  /^(?:videos?|notes?|comments?|posts?|details?|transcripts?|profiles?|users?|search|channels?|reels?|hashtags?|followers?|images?|stats|trending|music)$/i;
 // A synonym of a task word marks a platform abbreviation just as well.
 const isTask = (word: string) => [word, ...alternatives(word.toLowerCase())].some((w) => task.test(w));
 

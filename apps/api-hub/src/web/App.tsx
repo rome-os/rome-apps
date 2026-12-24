@@ -46,6 +46,9 @@ type State = {
   history: ReturnType<typeof history>;
 };
 type Reload = () => Promise<void>;
+// A key change or toggle that is on its way, or the error of the last one.
+type Write = { busy: boolean; error?: string };
+type Save = (body: object) => Promise<void>;
 export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const t = useLanguage(),
     [path, setPath] = useState(getCurrentAppPath),
@@ -64,6 +67,20 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
     if (request !== latest.current) return;
     setState(next);
     if (next.history.pendingOffset !== pendingOffset) setPendingOffset(next.history.pendingOffset);
+  };
+  // Kept here because a write goes on after its dialog or page is closed. A later change to the
+  // same platform must wait for it, or the two could arrive in the wrong order.
+  const [writes, setWrites] = useState<Record<string, Write>>({});
+  const save = async (gateway: string, body: object) => {
+    const mark = (write: Write) => setWrites((old) => ({ ...old, [gateway]: write }));
+    mark({ busy: true });
+    try {
+      await api("connection", { gateway, ...body });
+      mark({ busy: false });
+    } catch (error) {
+      mark({ busy: false, error: error instanceof Error ? error.message : "Request failed" });
+      throw error;
+    }
   };
   useEffect(() => subscribeToAppPath(setPath), []);
   useEffect(() => {
@@ -124,7 +141,13 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
                 )}
               </p>
               {state.connections.map((c) => (
-                <Connection key={c.gateway} item={c} reload={reload} />
+                <Connection
+                  key={c.gateway}
+                  item={c}
+                  write={writes[c.gateway]}
+                  save={(body) => save(c.gateway, body)}
+                  reload={reload}
+                />
               ))}
             </>
           ) : path === "approvals" ? (
@@ -140,17 +163,24 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
     </Page>
   );
 }
-function Connection({ item: c, reload }: { item: State["connections"][number]; reload: Reload }) {
+function Connection({
+  item: c,
+  write,
+  save,
+  reload,
+}: {
+  item: State["connections"][number];
+  write?: Write;
+  save: Save;
+  reload: Reload;
+}) {
   const t = useLanguage(),
     [editing, setEditing] = useState(false),
-    // Kept here because a save goes on after its dialog is closed. A later change must wait for it,
-    // or the two could arrive in the wrong order.
-    [saving, setSaving] = useState(false),
     task = useTask();
-  const busy = task.busy || saving;
-  const send = (route: string, body: object, success: string) =>
+  const busy = task.busy || !!write?.busy;
+  const send = (request: () => Promise<unknown>, success: string) =>
     task.run(async () => {
-      await api(route, { gateway: c.gateway, ...body });
+      await request();
       await reload();
       return success;
     });
@@ -170,7 +200,9 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
             size="sm"
             variant="outline"
             disabled={!c.enabled || busy || c.busy}
-            onClick={() => send("sync", {}, t("API 列表已刷新", "API list refreshed"))}
+            onClick={() =>
+              send(() => api("sync", { gateway: c.gateway }), t("API 列表已刷新", "API list refreshed"))
+            }
           >
             {t("刷新 API 列表", "Refresh API list")}
           </Button>
@@ -178,7 +210,7 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() => send("connection", { enabled: !c.enabled }, t("已更新", "Updated"))}
+            onClick={() => send(() => save({ enabled: !c.enabled }), t("已更新", "Updated"))}
           >
             {c.enabled ? t("停用", "Disable") : t("启用", "Enable")}
           </Button>
@@ -205,21 +237,25 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
       </div>
       {c.error && <p role="alert">{c.error}</p>}
       <Notice task={task} />
-      {editing && (
-        <KeyDialog item={c} reload={reload} onSaving={setSaving} onClose={() => setEditing(false)} />
+      {/* The dialog shows its own error while it is open. */}
+      {write?.error && !editing && !task.error && (
+        <p role="alert" className="text-destructive">
+          {t("上次修改没有保存：", "The last change was not saved: ") + write.error}
+        </p>
       )}
+      {editing && <KeyDialog item={c} reload={reload} save={save} onClose={() => setEditing(false)} />}
     </section>
   );
 }
 function KeyDialog({
   item: c,
   reload,
-  onSaving,
+  save: write,
   onClose,
 }: {
   item: State["connections"][number];
   reload: Reload;
-  onSaving: (saving: boolean) => void;
+  save: Save;
   onClose: () => void;
 }) {
   const t = useLanguage(),
@@ -237,12 +273,7 @@ function KeyDialog({
   }, []);
   const save = (body: object) =>
     task.run(async () => {
-      onSaving(true);
-      try {
-        await api("connection", { gateway: c.gateway, ...body });
-      } finally {
-        onSaving(false);
-      }
+      await write(body);
       setKey("");
       await reload();
       if (open.current) onClose();
