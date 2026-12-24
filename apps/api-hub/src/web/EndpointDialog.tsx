@@ -71,6 +71,7 @@ export function EndpointDialog({
     [detailError, setDetailError] = useState(false),
     [restored] = useState(() => unresolvedOrder<Order>(e.routeId)),
     [order, setOrder] = useState(restored?.order),
+    [approved, setApproved] = useState(restored?.approved),
     [input, setInput] = useState<Params>(order?.input ?? {}),
     [run, setRun] = useState<RunView>(),
     [followError, setFollowError] = useState(false);
@@ -81,6 +82,8 @@ export function EndpointDialog({
   const { container, target } = useFirstField();
   const entry = detail?.entry ?? e;
   const { title, subtitle } = headings(entry);
+  // Checking an unconfirmed request uses the price it was approved at, not the latest one.
+  const priced = (order && approved) || entry;
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
@@ -224,7 +227,8 @@ export function EndpointDialog({
         approvalOnly: !preview.decision.auto,
         ...(preview.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
       };
-      keepOrder(next, entry.fields);
+      keepOrder(next, entry.fields, entry);
+      setApproved(entry);
       setOrder(next);
       await place(next);
     });
@@ -320,14 +324,14 @@ export function EndpointDialog({
               </DialogBody>
               <DialogFooter className="flex-wrap pt-4">
                 <span className="mr-auto text-sm">
-                  {detailError ? (
+                  {detailError && priced === entry ? (
                     t("价格待重新读取", "Price not available")
-                  ) : entry.priceUsd !== null && entry.unit === "call" ? (
+                  ) : priced.priceUsd !== null && priced.unit === "call" ? (
                     <span className="font-medium tabular-nums">
-                      {t("预计扣费 ", "Estimated cost ") + money(entry.priceUsd)}
+                      {t("预计扣费 ", "Estimated cost ") + money(priced.priceUsd)}
                     </span>
                   ) : (
-                    <Price e={entry} />
+                    <Price e={priced} />
                   )}
                 </span>
                 {availability === "connect" && !order ? (

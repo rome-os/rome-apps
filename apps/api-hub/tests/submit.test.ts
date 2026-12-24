@@ -282,6 +282,18 @@ test("an approval stored by 0.1.0 still matches unchanged terms", async () => {
   expect(quoteOf(e)).not.toBe(hash);
 });
 
+test("an unconfirmed order keeps the price it was approved at", async () => {
+  const placed = await order();
+  const approved = treg(tool());
+  keepOrder(placed, approved.fields, approved);
+  const restored = unresolvedOrder<typeof placed>(routeId)!;
+  expect(restored.approved?.priceUsd).toBe(0.002);
+  // The price is for display only. What is sent stays the same.
+  expect(restored.order).toEqual(placed);
+  settleOrder(placed, true);
+  expect(unresolvedOrder(routeId)).toBeUndefined();
+});
+
 test("a reopened dialog joins a submission that has not arrived yet", async () => {
   const placed = await order();
   let deliver = () => {};

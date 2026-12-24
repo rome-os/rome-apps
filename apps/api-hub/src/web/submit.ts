@@ -1,4 +1,4 @@
-import type { Field } from "../lib/types";
+import type { Endpoint, Field } from "../lib/types";
 import type { RunView } from "./ResultView";
 
 export class ApiError extends Error {
@@ -13,13 +13,14 @@ export class ApiError extends Error {
 }
 // Orders whose outcome is not known yet, by route. They outlive the dialog that placed them,
 // so opening the endpoint again checks the same request instead of placing another.
-// The input definitions they were filled in for are kept too.
-type Unresolved = { order: { routeId: string; requestId: string }; fields: Field[] };
+// The input definitions they were filled in for are kept too, and the endpoint as it was approved,
+// because checking the request can still submit it at that price.
+type Unresolved = { order: { routeId: string; requestId: string }; fields: Field[]; approved?: Endpoint };
 const unresolved = new Map<string, Unresolved>();
 export const unresolvedOrder = <T extends Unresolved["order"]>(routeId: string) =>
-  unresolved.get(routeId) as { order: T; fields: Field[] } | undefined;
-export function keepOrder(order: Unresolved["order"], fields: Field[]) {
-  unresolved.set(order.routeId, { order, fields });
+  unresolved.get(routeId) as { order: T; fields: Field[]; approved?: Endpoint } | undefined;
+export function keepOrder(order: Unresolved["order"], fields: Field[], approved?: Endpoint) {
+  unresolved.set(order.routeId, { order, fields, approved });
 }
 // A closed dialog cannot show the outcome, and a reopened one may be checking the same order.
 // Only an open dialog may forget it.
