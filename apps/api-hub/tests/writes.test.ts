@@ -106,7 +106,7 @@ test("a refused key says so and unlocks the row", async () => {
   const p = page();
   await expect(p.save({ key: "b", enabled: true }, refused)).rejects.toThrow("Bad key");
   await p.read();
-  expect(p.write).toMatchObject({ busy: false, key: { error: "The last change was not saved: Bad key" } });
+  expect(p.write).toMatchObject({ busy: false, refusal: "The last change was not saved: Bad key" });
   await p.save({ key: "c", enabled: true }, () => (p.server.revision = "C"));
   expect(p.write).toEqual({ busy: false });
 });
@@ -123,4 +123,16 @@ test("removing a key keeps the current enabled state, and each change says what 
   const [first, second] = p.sent;
   expect(first).toEqual({ enabled: false, id: expect.any(String), after: "0" });
   expect(second).toEqual({ key: null, enabled: false, id: expect.any(String), after: first!.id });
+});
+
+test("a lost key that arrives late does not hide that the next one was refused", async () => {
+  const p = page();
+  await expect(p.save({ key: "b", enabled: true }, dropped)).rejects.toThrow(/key change/);
+  const next = p.save({ key: "c", enabled: true }, () => {
+    p.server.change = p.sent[0]!.id;
+    throw new ApiError(409, "Changed meanwhile");
+  });
+  await expect(next).rejects.toThrow("Changed meanwhile");
+  await p.read();
+  expect(p.write).toEqual({ busy: false, refusal: "The last change was not saved: Changed meanwhile" });
 });
