@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote, laterNote, overflowNote } from "./types.js";
+import { followUpNote, laterNote, overflowNote, routeNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -236,8 +236,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // Nor does a tool only read if it also passes on an answer or a reply.
   const answers = fields.some((f) => /^(?:answer|reply)(?:_|$)/i.test(f.key ?? f.name));
   // Or if it can save its results in the account or send them to another address.
-  const forwards = fields.some((f) =>
-    /web_?hook|call_?back_?ur[il]|^save_?to|^notify/i.test(f.key ?? f.name),
+  // The option can be nested, or named only in the note of the input that holds it.
+  const forwards = /web_?hook|call_?back_?ur[il]|"save_?to|"notify/i.test(
+    JSON.stringify([input.pathParams, input.queryParams, input.body]),
   );
   const changes = r.scope === "own_account" || agent || answers || forwards || namesChange(nativeId);
   const effect =
@@ -251,6 +252,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         : kind === "action" || method !== "POST"
           ? "write"
           : "unknown";
+  // Without a suffix on its ID, a routed tool runs in this variant.
+  const route = text(record(r.route_default).note) || text(record(r.route_default).variant);
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
@@ -271,7 +274,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
     biller: upstreamBiller,
     ...rate,
-    ...(overflow !== undefined || cost.display_suffix === "+" || record(cost.display).variable === true
+    ...(overflow !== undefined ||
+    route ||
+    cost.display_suffix === "+" ||
+    record(cost.display).variable === true
       ? { startingPrice: true as const }
       : {}),
     priceBasis,
@@ -298,6 +304,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       overflow !== undefined
         ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
         : "",
+      route ? routeNote + route : "",
       followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
     ].filter(Boolean),
@@ -315,7 +322,14 @@ export async function tregPage(q: string) {
 // A routed tool can use any provider in its plan, up to a cap. Leave out their performance figures.
 function pricingOf(endpoint: Record<string, unknown>, routing: Record<string, unknown>) {
   const { overflow_price_usd: usd, overflow_price_unit: unit, overflow_via: via } = endpoint;
-  const cost = usd == null ? endpoint.cost : { ...record(endpoint.cost), overflow: { usd, unit, via } };
+  const note = record(endpoint.input).note;
+  const extra = {
+    ...(usd == null ? {} : { overflow: { usd, unit, via } }),
+    ...(endpoint.route_default == null ? {} : { route_default: endpoint.route_default }),
+    // The entry keeps only the start of a long note, and the rest can state charges.
+    ...(typeof note === "string" && note !== text(note) ? { input_note: note } : {}),
+  };
+  const cost = Object.keys(extra).length ? { ...record(endpoint.cost), ...extra } : endpoint.cost;
   if (!Array.isArray(routing.plan)) return cost;
   const offers = routing.plan
     .map(record)

@@ -159,7 +159,7 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnl
   // Only calls the platform itself describes as reads can skip approval.
   if (e.effect !== "read") return approval("Confirm a call that may change data");
   if (!bounded) return approval("Confirm uncertain final cost");
-  if (e.private) return approval("Confirm access to your own account");
+  if (e.private) return approval("Confirm possible access to your own account");
   if (!p.allowReads) return approval("Automatic public reads are disabled");
   if (cost >= micro(p.autoBelowUsd))
     return approval("Price meets or exceeds the automatic approval threshold");

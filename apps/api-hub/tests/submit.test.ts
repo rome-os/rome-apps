@@ -27,10 +27,11 @@ vi.mock("../src/lib/balance", async (orig) => ({
   readBalancesSoon: () => undefined,
 }));
 // Monid's resource list is read beside an inspection and tested on its own.
-const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined }));
+const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined, open: true }));
 vi.mock("../src/lib/resources", async (orig) => ({
   ...(await orig<typeof import("../src/lib/resources")>()),
   monidResources: async () => owned.list,
+  openToAnyone: async () => owned.open,
 }));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -438,7 +439,7 @@ test("the whole vocabulary is read only for a word nothing starts with", async (
     "fetch",
     vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
   );
-  upsert(db(), [route("/Users/swan38/projects/c18c4b5b-weather/today", "Forecast")]);
+  upsert(db(), [route("/weather/today", "Forecast")]);
   const all = vi.spyOn(db(), "all");
   const scans = async (query: string) => {
     all.mockClear();

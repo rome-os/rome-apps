@@ -15,8 +15,8 @@ import {
 } from "./common.js";
 import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
-import { monidResources, ownsResources } from "./resources.js";
-import { ongoingNote, unreadNote } from "./types.js";
+import { monidResources, openToAnyone, ownsResources } from "./resources.js";
+import { ongoingNote, paymentNote, unreadNote } from "./types.js";
 
 export const monidPlatformBiller = "Monid";
 export const workspaceKeySuffix = " (workspace key)";
@@ -229,6 +229,7 @@ export async function monidPage(q: string, cursor?: string) {
   );
   return { rows: z.array(z.unknown()).parse(row.items), cursor: text(row.cursor) || null };
 }
+const unprovenNote = "Monid does not show that this is public, so it may read from your own account.";
 const privateNote = "This works on data or resources in your own account.";
 export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   const { row } = await request("monid", "/v1/inspect", key, {
@@ -237,7 +238,10 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   });
   const entry = monid(row, true);
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
-  const resources = await monidResources(fresh);
+  const [resources, open] = await Promise.all([
+    monidResources(fresh),
+    openToAnyone(entry.provider, entry.nativeId.slice(entry.provider.length + 1)),
+  ]);
   const owned = resources?.get(entry.nativeId);
   // Some reads are missing from Monid's resource list, but their texts say whose data it is.
   const texts = [entry.description, text(row.description), text(row.summary)].join(" ");
@@ -248,11 +252,22 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   ) {
     entry.private = true;
     entry.limitations.push(privateNote);
+  } else if (!open) {
+    entry.private = true;
+    entry.limitations.push(unprovenNote);
   }
   if (owned?.changes) entry.effect = "write";
   // Without the list, nothing rules out charges beyond the call price. Reads can be metered too.
   const unread = !resources;
-  if (!owned?.ongoing.length && !unread) return { entry, schema: row.input, pricing: row.price };
+  // Cancelling a booking or paying for one moves money that Monid does not charge itself.
+  const pays =
+    !open &&
+    entry.effect !== "read" &&
+    !/(?:preview|quote|status)$/.test(entry.nativeId) &&
+    /\b(?:fees?|refund(?:s|ed)?|pay(?:s|ments?)?|paid|penalty|purchase|buy|tip|reimburse|escrows?|checkout|book(?:ed)?)\b/i.test(
+      [entry.name, texts].join(" "),
+    );
+  if (!owned?.ongoing.length && !unread && !pays) return { entry, schema: row.input, pricing: row.price };
   // The call price says nothing about what the resource costs afterwards.
   Object.assign(entry, {
     fixed: false,
@@ -260,7 +275,9 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     platformBillingConfirmed: false,
     biller: entry.biller === monidPlatformBiller ? monidMeteredBiller : entry.biller,
   });
-  entry.limitations.push(unread ? unreadNote : ongoingNote);
+  if (unread) entry.limitations.push(unreadNote);
+  else if (owned?.ongoing.length) entry.limitations.push(ongoingNote);
+  if (pays) entry.limitations.push(paymentNote);
   return { entry, schema: row.input, pricing: { price: row.price, ongoing: owned?.ongoing ?? null } };
 }
 // An omitted history is valid. A partial history can hide an upstream charge

@@ -10,7 +10,7 @@ import { inspectMonid, monid, monidBalance } from "../src/lib/monid";
 import { readResources } from "../src/lib/resources";
 import { extraCharges } from "../src/lib/types";
 import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
-import { treg } from "../src/lib/treg";
+import { inspectTreg, treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
 import { endpoints, sync } from "../src/db/schema";
 import { keepInput, parseInput } from "../src/web/result";
@@ -18,10 +18,11 @@ import { fits } from "../src/web/submit";
 import { price as approvalPrice } from "../src/lib/approval-text";
 
 // Monid's resource list is read beside an inspection and tested on its own.
-const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined }));
+const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined, open: true }));
 vi.mock("../src/lib/resources", async (orig) => ({
   ...(await orig<typeof import("../src/lib/resources")>()),
   monidResources: async () => owned.list,
+  openToAnyone: async () => owned.open,
 }));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -955,10 +956,7 @@ test("a Monid price matrix is quoted only if every variant agrees", () => {
 test("a GET that registers something is not a declared read", () => {
   const path = "/api/v1/tiktok/web/device_register";
   expect(monid({ ...metered, method: "GET", endpoint: path }, true).effect).toBe("unknown");
-  expect(
-    monid({ ...metered, method: "GET", endpoint: "/Users/swan38/projects/4ee93c66-registry/search" }, true)
-      .effect,
-  ).toBe("read");
+  expect(monid({ ...metered, method: "GET", endpoint: "/registry/search" }, true).effect).toBe("read");
   const tool = { ...listTool, method: "GET", input: {} };
   expect(treg({ ...tool, id: "acme.douyin-app-v3-register-device" }).effect).toBe("unknown");
   expect(treg({ ...tool, id: "acme.companies.registry.search" }).effect).toBe("read");
@@ -1541,7 +1539,7 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     ] as const)
       expect((await inspected(endpoint, extra)).decision).toMatchObject({
         auto: false,
-        reason: "Confirm access to your own account",
+        reason: "Confirm possible access to your own account",
       });
     const machine = await inspected("/machines", { method: "POST" });
     expect(machine.entry).toMatchObject({ effect: "write", fixed: false, startingPrice: true });
@@ -1563,12 +1561,30 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       (await inspected("/status", { provider: "other", displayDescription: "Status", summary })).decision
         .auto,
     ).toBe(false);
+    // Only the public catalog can show that a read is public.
+    owned.open = false;
+    expect(await inspected("/trips/get", { provider: "other" })).toMatchObject({
+      entry: { effect: "read" },
+      decision: { allowed: true, auto: false, bounded: true },
+    });
+    // A free call can still cancel, buy or refund something.
+    const cancel = {
+      provider: "other",
+      method: "POST",
+      summary: "Refunds the payment minus the cancellation fee.",
+    };
+    const cancelled = await inspected("/cars/cancel-commit", cancel);
+    expect(cancelled.decision).toMatchObject({ auto: false, bounded: false });
+    expect(extraCharges(cancelled.entry.limitations)).toHaveLength(1);
+    expect((await inspected("/cars/cancel-preview", cancel)).decision.bounded).toBe(true);
+    owned.open = true;
     // Without the list, nothing runs automatically and no change has a ceiling.
     owned.list = undefined;
     expect((await inspected("/posts", { provider: "other" })).decision.auto).toBe(false);
     for (const method of ["GET", "POST"])
       expect((await inspected("/machines", { method })).decision.bounded).toBe(false);
   } finally {
+    owned.open = true;
     owned.list = new Map();
   }
 });
@@ -1793,4 +1809,61 @@ test("a paid overflow price is shown where the call is confirmed", () => {
     overflow_price_usd: 0.01,
   };
   expect(extraCharges(treg(tool).limitations).join()).toContain("$0.01 / call");
+});
+
+test("a Monid endpoint is public only if the catalog lets anyone pay for it", async () => {
+  const actual = await vi.importActual<typeof import("../src/lib/resources")>("../src/lib/resources");
+  const row = { provider: "acme", endpoint: "/trips/get" };
+  const open = () => actual.openToAnyone("acme", "/trips/get");
+  reply({ ...row, supportedX402Networks: ["eip155:8453"] });
+  expect(await open()).toBe(true);
+  const asked = String(fetcher.mock.calls.at(-1)![0]);
+  expect(
+    asked.endsWith(
+      ["", "public", "v1", "providers", "acme", "endpoints", encodeURIComponent(row.endpoint)].join("/"),
+    ),
+  ).toBe(true);
+  for (const body of [
+    { ...row, supportedX402Networks: [] },
+    row,
+    { ...row, endpoint: "/other", supportedX402Networks: ["eip155:8453"] },
+  ]) {
+    reply(body);
+    expect(await open()).toBe(false);
+  }
+});
+
+test("a callback that is nested or only named in a note is not part of a read", () => {
+  const effect = (custom: object) =>
+    treg({
+      ...agentTool,
+      kind: "data",
+      method: "POST",
+      id: "acme.bulk.search",
+      input: { bodyType: "json", body: { custom: { type: "object", ...custom } } },
+    }).effect;
+  expect(effect({ note: "{webhookUrlItem, externalIds}: callbacks" })).toBe("unknown");
+  expect(effect({ properties: { webhookUrl: { type: "string" } } })).toBe("unknown");
+  expect(effect({ note: "{externalIds}" })).toBe("read");
+});
+
+test("the default route of a treg tool and all of its billing terms are part of the quote", async () => {
+  const base = { ...agentTool, id: "treg.people.find", provider: "treg", kind: "routed", method: "POST" };
+  const at = async (variant: string, fee: string) => {
+    const note = "x".repeat(700) + fee;
+    const endpoint = {
+      ...base,
+      input: { ...base.input, note },
+      route_default: { variant, note: variant + " route" },
+    };
+    reply({ endpoint, routing: { plan: [], max_cost_usd: 1 } });
+    const { entry, pricing } = await inspectTreg(treg(base));
+    expect(extraCharges(entry.limitations).join()).toContain(variant + " route");
+    expect(entry.startingPrice).toBe(true);
+    return quoteOf(entry, pricing);
+  };
+  const quote = await at("pro", "checks cost $0.01");
+  expect(await at("pro", "checks cost $0.01")).toBe(quote);
+  expect(await at("flash", "checks cost $0.01")).not.toBe(quote);
+  expect(await at("pro", "checks cost $0.02")).not.toBe(quote);
 });

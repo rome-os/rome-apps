@@ -74,3 +74,22 @@ export async function monidResources(fresh: boolean): Promise<Resources | undefi
     return undefined;
   }
 }
+
+// Whether the public catalog lets anyone pay for this call without an account. Monid withholds that
+// from anything tied to a workspace, so it is the one published sign that a read is public.
+export async function openToAnyone(provider: string, path: string) {
+  try {
+    const { row } = await request(
+      "monid",
+      "/public/v1/providers/" + encodeURIComponent(provider) + "/endpoints/" + encodeURIComponent(path),
+    );
+    return (
+      row.provider === provider &&
+      row.endpoint === path &&
+      Array.isArray(row.supportedX402Networks) &&
+      row.supportedX402Networks.length > 0
+    );
+  } catch {
+    return false;
+  }
+}

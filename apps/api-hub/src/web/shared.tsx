@@ -18,7 +18,7 @@ export function useFirstField() {
   const container = useRef<HTMLDivElement>(null);
   const [target] = useState(() => ({
     get current() {
-      return container.current?.querySelector<HTMLElement>("input, select, [role=tab]") ?? null;
+      return container.current?.querySelector<HTMLElement>("input, select, textarea, [role=tab]") ?? null;
     },
   }));
   return { container, target };

@@ -529,6 +529,12 @@ function Parameter({
 }) {
   const t = useLanguage();
   const choices = f.enum ?? (f.type === "boolean" ? [true, false] : undefined);
+  // A single-line input would drop the line breaks of a message or a file.
+  const multiline =
+    f.type === "string" &&
+    f.in === "body" &&
+    (f.maxLength ?? Infinity) > 100 &&
+    !/(?:url|uri|link|id|email|domain)s?$/i.test(f.key ?? f.name);
   const hint =
     f.default !== undefined
       ? t("默认 ", "Default ") + shown(f.default)
@@ -568,6 +574,15 @@ function Parameter({
             onDraft(text);
             onChange(text.trim() ? parseInput(text) : undefined);
           }}
+        />
+      ) : multiline ? (
+        <Textarea
+          rows={1}
+          className="min-h-[var(--control-h-md)]"
+          disabled={disabled}
+          placeholder={hint}
+          value={String(value ?? "")}
+          onChange={(ev) => onChange(ev.target.value || undefined)}
         />
       ) : (
         <Input
