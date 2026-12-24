@@ -252,8 +252,12 @@ const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.price
 const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
 // Sort equivalent offers in their own slots, preserving every other route's position.
 // Including compare in the per-contract sort prevents a swap across relevance or availability.
-function arrange(rows: Candidate[], sort: Search["sort"]) {
+function arrange(rows: Candidate[], sort: Search["sort"], found = rows) {
   const ranked = [...rows];
+  // One gateway lists a path more than once when its inputs select different operations.
+  const listing = (e: Candidate) => JSON.stringify([e.gateway, e.provider, e.method, e.upstreamPath]);
+  const listings = new Map<string, Set<string>>();
+  for (const e of found) listings.set(listing(e), (listings.get(listing(e)) ?? new Set()).add(e.nativeId));
   const slots = new Map<string, number[]>();
   ranked.forEach((row, index) => {
     // Several gateways can resell one provider's endpoint. The provider and its
@@ -261,7 +265,19 @@ function arrange(rows: Candidate[], sort: Search["sort"]) {
     // Reading and deleting one resource share a path, so the method must be known too.
     if (!row.supported || row.priceUsd === null || !row.upstreamPath || !row.method) return;
     if (["dynamic", "unknown"].includes(row.provider)) return;
-    const contract = JSON.stringify([row.provider.toLowerCase(), row.method, row.upstreamPath, row.unit]);
+    if ((listings.get(listing(row))?.size ?? 0) > 1) return;
+    // So does an input that allows a single value.
+    const pinned = row.fields
+      .filter((f) => f.required && f.enum?.length === 1)
+      .map((f) => JSON.stringify([f.key ?? f.name, f.enum]))
+      .sort();
+    const contract = JSON.stringify([
+      row.provider.toLowerCase(),
+      row.method,
+      row.upstreamPath,
+      row.unit,
+      pinned,
+    ]);
     const indices = slots.get(contract) ?? [];
     indices.push(index);
     slots.set(contract, indices);
@@ -478,7 +494,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   }
   for (let i = 0; i < results.length; i += 5)
     results.splice(i, 5, ...(await Promise.all(results.slice(i, i + 5).map(enrich))));
-  if (args.sort === "cheapest") results = arrange(results, args.sort);
+  if (args.sort === "cheapest") results = arrange(results, args.sort, items);
   // Account rates affect neither eligibility nor rank. Quote just the
   // visible page in one request, without storing account prices in the index.
   const models = results.filter((e) => e.gateway === "fal" && e.priceUsd === null);

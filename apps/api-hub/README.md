@@ -21,7 +21,7 @@ Rome retains the original tool arguments for trace and replay. The card preview 
 
 Search also matches common synonyms, and corrects a misspelled word when nothing in the catalog starts with it. `corrected` in the result shows the words used. The words you typed rank above synonyms. The dashboard shows very low prices per thousand or million units.
 
-Search prioritizes direct keyword matches, then availability and approval status as known from the catalog. Successful calls in the last 30 days break ties. **Cheapest of identical routes first** compares routes only if they resell the same provider’s endpoint. Live inspection covers the visible page. It changes the order only for that comparison, because Monid names an endpoint’s HTTP method only to a connected account. Offers on different pages, or on Monid without a key, are not compared. Related platforms such as Douyin and TikTok are labeled separately.
+Search prioritizes direct keyword matches, then availability and approval status as known from the catalog. Successful calls in the last 30 days break ties. **Cheapest of identical routes first** compares routes on different gateways only if they resell the same provider’s endpoint. A path that one gateway lists several times stands for different operations and is not compared. Live inspection covers the visible page. It changes the order only for that comparison, because Monid names an endpoint’s HTTP method only to a connected account. Offers on different pages, or on Monid without a key, are not compared. Related platforms such as Douyin and TikTok are labeled separately.
 
 Labels in **Explore** describe the route as it stands for you:
 
@@ -30,7 +30,7 @@ Labels in **Explore** describe the route as it stands for you:
 | Ready | The platform is connected and the budget allows the call. |
 | Connect … | The platform has no active key. |
 | Blocked by budget | The current spending policy refuses the call. |
-| Unavailable | The platform retired the endpoint, publishes no readable inputs, or needs a file upload. **About** says which. |
+| Unavailable | The platform retired the endpoint, publishes no inputs that API Hub can read and send, or needs a file upload. **About** says which. |
 
 A badge such as **treg & TikHub** names the gateway account first, then the service behind it when it is known and different. Hover over it to see who bills you and who provides the service. Names, descriptions and parameters come from the platform catalogs as published.
 
@@ -42,7 +42,7 @@ API Hub maintains one adapter per platform and no list of endpoints. Every endpo
 | --- | --- | --- | --- |
 | fal | OpenAPI schema of the model | Account unit price | Generates output only |
 | Monid | JSON Schema from an authenticated inspection | Published price | HTTP method. A POST stays unknown |
-| treg | Input definitions in the catalog | Published cost | Tool kind and HTTP method |
+| treg | Input definitions in the catalog | Published cost | Tool kind, scope and HTTP method |
 
 Basic types, choices, ranges and required values are checked before sending. The provider checks patterns and nested values. The dashboard asks for one extra confirmation if a call writes something or the platform does not say. Only a declared read with a fixed, capped price can run without approval. Prices come from the platforms and can differ from the final charge.
 

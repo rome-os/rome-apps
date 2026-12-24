@@ -12,7 +12,7 @@ import {
   RequestError,
   text,
 } from "./common.js";
-import { distinct, objectFields, split } from "./contract.js";
+import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
 
 export const monidPlatformBiller = "Monid";
@@ -140,7 +140,7 @@ export function monid(value: unknown, live = false): Endpoint {
     ? ("retired" as const)
     : live && text(input.bodyType) === "multipart"
       ? ("files" as const)
-      : live && (!method || slots.includes(null))
+      : live && (!method || malformed(r.input) || slots.includes(null))
         ? ("inputs" as const)
         : undefined;
   const inspection = live ? inspectBilling.safeParse(r).data : undefined;

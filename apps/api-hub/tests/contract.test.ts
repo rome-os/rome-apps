@@ -10,7 +10,7 @@ import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs
 import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
 import { endpoints, sync } from "../src/db/schema";
-import { parseInput } from "../src/web/result";
+import { keepInput, parseInput } from "../src/web/result";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -699,4 +699,116 @@ test("an input named like a credential keeps its definition, and values stay hid
     () => reply({ cookie: { value: "leaked-value" } }, { headers: { "X-Treg-Call-Id": "c1" } }),
   );
   expect(JSON.stringify(result)).not.toContain("leaked-value");
+});
+
+test("treg identity notes with an explanation still name an alternative", () => {
+  const input = (note: string) => ({ type: "string", required: false, note });
+  const search = (body: object) => treg({ ...listTool, kind: "routed", input: { bodyType: "json", body } });
+  const body = {
+    name: input("identity"),
+    industry: input("identity; a LinkedIn industry name"),
+    limit: input("identity-like text"),
+  };
+  const entry = search(body);
+  expect(entry.identity).toEqual(["name", "industry"]);
+  expect(() => validate(entry.fields, entry.identity, { industry: "Software Development" })).not.toThrow();
+  // Any one of them will do, so their order is not part of the quote. The choice itself is.
+  const quote = (e: Endpoint) => quoteOf(e, null);
+  expect(quote(search({ industry: body.industry, limit: body.limit, name: body.name }))).toBe(quote(entry));
+  expect(quote({ ...entry, identity: ["name"] })).not.toBe(quote(entry));
+});
+
+test("a treg data tool that acts on the account is not a declared read", () => {
+  const effect = (extra: object) => treg({ ...listTool, ...extra }).effect;
+  expect(effect({ id: "acme.web.monitor.resume", scope: "own_account" })).toBe("unknown");
+  expect(effect({ id: "acme.web.search", scope: "any_account" })).toBe("read");
+  expect(effect({ id: "acme.usage", scope: "own_account", method: "GET", input: {} })).toBe("read");
+});
+
+test("only a multipart body is described as a file upload", () => {
+  const reason = (bodyType: string) =>
+    treg({ ...listTool, input: { ...listTool.input, bodyType } }).unsupportedReason;
+  expect(reason("multipart")).toBe("files");
+  expect(reason("form")).toBe("inputs");
+});
+
+test("an empty list is refused where the request would lose it", async () => {
+  const tool = (queryArrayEncoding?: string) => ({
+    ...agentTool,
+    method: "DELETE",
+    input: { queryArrayEncoding, queryParams: { ids: { type: "array", required: true } } },
+  });
+  const check = (ids: unknown[], encoding?: string) => () =>
+    validate(treg(tool(encoding)).fields, undefined, { ids });
+  expect(check([])).toThrow(/ids/);
+  expect(check([], "comma")).toThrow(/ids/);
+  expect(check([], "json")).not.toThrow();
+  expect(check(["a"])).not.toThrow();
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  upsert(db(), [treg(tool())]);
+  reply({ endpoint: tool() });
+  const { routeId } = treg(tool());
+  await expect(call(db(), { routeId, input: { ids: [] }, dryRun: true }, "ui")).rejects.toThrow(/ids/);
+  // A body can carry an empty list.
+  expect(() => validate(treg(agentTool).fields, undefined, { id: "a", tags: [] })).not.toThrow();
+});
+
+test("a malformed input slot is unreadable, not empty", () => {
+  const quote = { ...metered, method: "GET" };
+  for (const input of [{ queryParams: "not-a-schema" }, { body: [] }, "none"])
+    expect(monid({ ...quote, input }, true)).toMatchObject({ supported: false, unsupportedReason: "inputs" });
+  for (const input of [undefined, null, {}, { queryParams: null }, { queryParams: {} }])
+    expect(monid({ ...quote, input }, true).supported).toBe(true);
+  expect(treg({ ...agentTool, input: { queryParams: "x" } }).unsupportedReason).toBe("inputs");
+});
+
+test("different operations on one provider path are never compared on price", () => {
+  const verify = (
+    gateway: "treg" | "monid",
+    id: string,
+    fixed: boolean | undefined,
+    priceUsd: number,
+    uses: number,
+  ) =>
+    ({
+      ...treg({
+        ...listTool,
+        id: "acme." + id,
+        input: {
+          body: {
+            email: { type: "string", required: true },
+            ...(fixed === undefined ? {} : { resolve: { type: "boolean", required: true, enum: [fixed] } }),
+          },
+        },
+      }),
+      gateway,
+      routeId: gateway + ":" + id,
+      priceUsd,
+      uses,
+      availability: "callable",
+      decisionHint: "approval",
+      matches: 1,
+      directHits: 1,
+      primaryHits: 1,
+      exact: false,
+    }) as Candidate;
+  const order = (...rows: Candidate[]) => rank(rows, "cheapest").map((e) => e.routeId);
+  const resolver = verify("treg", "resolve", true, 0.05, 9);
+  expect(order(resolver, verify("treg", "verify", false, 0.01, 1))[0]).toBe("treg:resolve");
+  expect(order(resolver, verify("monid", "verify", false, 0.01, 1))[0]).toBe("treg:resolve");
+  // The same holds if no single-value input tells the two listings apart.
+  const plain = verify("treg", "plain", undefined, 0.05, 9);
+  const other = verify("treg", "other", undefined, 0.04, 5);
+  const resale = verify("monid", "resale", undefined, 0.01, 1);
+  expect(order(plain, other, resale)[0]).toBe("treg:plain");
+  expect(order(plain, resale)[0]).toBe("monid:resale");
+});
+
+test("a changed input definition drops the value typed for the old one", () => {
+  const field = (name: string, type: string, extra = {}) => readField(name, { type, ...extra }, "body", true);
+  const before = [field("payload", "string"), field("title", "string"), field("gone", "string")];
+  const after = [field("payload", "object"), field("title", "string", { description: "New text" })];
+  const values = { payload: "hidden", title: "kept", gone: "x" };
+  expect(keepInput(values, before, after)).toEqual({ title: "kept" });
+  expect(keepInput(values, before, before)).toEqual(values);
 });

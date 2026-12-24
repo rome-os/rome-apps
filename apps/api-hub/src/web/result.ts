@@ -1,3 +1,5 @@
+import type { Field } from "../lib/types";
+
 // Nested inputs are typed as JSON. Anything else is sent as plain text, including whole
 // numbers too long for JavaScript, which would silently become a different ID.
 export function parseInput(text: string) {
@@ -19,6 +21,20 @@ export function parseInput(text: string) {
   } catch {
     return text;
   }
+}
+// Values that still belong to the same input after the endpoint's definition changed.
+// Anything else would be sent without being visible in the new form.
+export function keepInput<T>(values: Record<string, T>, before: Field[], after: Field[]) {
+  const shape = (fields: Field[], name: string) => {
+    const field = fields.find((f) => f.name === name);
+    return field && JSON.stringify({ ...field, description: undefined, example: undefined });
+  };
+  return Object.fromEntries(
+    Object.entries(values).filter(([name]) => {
+      const now = shape(after, name);
+      return now !== undefined && now === shape(before, name);
+    }),
+  );
 }
 // Split text so that web addresses can be shown as links, whatever the provider or field.
 // Provider content is untrusted: only http and https addresses match, and quotes end them.

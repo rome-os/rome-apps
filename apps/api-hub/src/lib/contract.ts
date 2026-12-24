@@ -94,8 +94,12 @@ export function readField(
   return field;
 }
 
+// Something is published here, but it is not a definition.
+export const malformed = (raw: unknown) => raw != null && (typeof raw !== "object" || Array.isArray(raw));
+
 // JSON Schema object: { type: "object", properties, required }.
 export function objectFields(schema: unknown, slot: Slot, root = record(schema)): Field[] | null {
+  if (malformed(schema)) return null;
   const spec = follow(schema, root);
   // An absent slot takes no input. A definition that cannot be read is not the same thing.
   if (!Object.keys(spec).length) return Object.keys(record(schema)).length ? null : [];
@@ -178,6 +182,7 @@ export function validate(fields: Field[], identity: string[] | undefined, input:
     if (
       !typed ||
       (f.required && v === "") ||
+      (f.nonEmpty && Array.isArray(v) && !v.length) ||
       (f.enum && !f.enum.includes(v as string)) ||
       (typeof v === "number" && (v < (f.minimum ?? -Infinity) || v > (f.maximum ?? Infinity))) ||
       (typeof v === "string" && f.type === "string" && !withinLength(v, f.minLength, f.maxLength))

@@ -1,7 +1,7 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import { dollars, id, modelInfo, money, makeRoute, operation, record, RequestError, text } from "./common.js";
-import { distinct, readField, split } from "./contract.js";
+import { distinct, malformed, readField, split } from "./contract.js";
 import { request, query } from "./http.js";
 
 // Even a per_call listing can settle by usage. Only these exact terms count as a
@@ -114,26 +114,38 @@ export function treg(value: unknown): Endpoint {
               whole: true as const,
             },
           ];
-  const path = slot(input.pathParams, "path"),
-    queryFields = slot(input.queryParams, "query");
+  const encoding = text(input.queryArrayEncoding);
+  const unknownEncoding = !!encoding && encoding !== "comma" && encoding !== "json";
+  // Without items, a repeated or comma-separated list would vanish from the address.
+  const address = (raw: unknown, where: "path" | "query") =>
+    slot(raw, where).map((f) =>
+      f.type === "json" && encoding !== "json" ? { ...f, nonEmpty: true as const } : f,
+    );
+  const path = address(input.pathParams, "path"),
+    queryFields = address(input.queryParams, "query");
   const fields = distinct([...path, ...queryFields, ...bodyFields]);
   // treg reads path values from the query string, so one name cannot carry two values.
   const ambiguous = path.some((p) => queryFields.some((q) => q.name === p.name));
   const unsendable = method === "GET" && bodyFields.length > 0;
   // API Hub sends no custom headers, so a tool that needs one cannot run.
   const needsHeader = Object.values(record(input.headers)).some((h) => record(h).required === true);
-  const encoding = text(input.queryArrayEncoding);
-  const unknownEncoding = !!encoding && encoding !== "comma" && encoding !== "json";
-  // Routed tools mark interchangeable ways to name the subject.
-  const named = fields.filter((f) => !f.required && f.description === "identity").map((f) => f.name);
+  const unreadable = [r.input, input.pathParams, input.queryParams, input.body, input.headers].some(
+    malformed,
+  );
+  // Routed tools mark interchangeable ways to name the subject, sometimes with an explanation.
+  const named = fields
+    .filter((f) => !f.required && /^identity(?:;|$)/.test(f.description ?? ""))
+    .map((f) => f.name);
   const identity = named.length ? named : undefined;
   const bodyType = text(input.bodyType);
   const unsupportedReason =
     text(r.status) || r.superseded_by
       ? ("retired" as const)
-      : bodyType && bodyType !== "json"
+      : bodyType === "multipart"
         ? ("files" as const)
         : !method ||
+            (bodyType && bodyType !== "json") ||
+            unreadable ||
             needsHeader ||
             unknownEncoding ||
             ambiguous ||
@@ -142,8 +154,10 @@ export function treg(value: unknown): Endpoint {
           ? ("inputs" as const)
           : undefined;
   // treg labels every tool. Actions and account changes write. Data tools read, except that
-  // some create or change records in the account. Their names say so, but their kind does not.
-  const changes = /(?:^|[._-])(?:create|update|upsert|delete|remove|add|send)(?:[._-]|$)/.test(nativeId);
+  // some create or change records in the account. Their scope or name says so, but their kind does not.
+  const changes =
+    r.scope === "own_account" ||
+    /(?:^|[._-])(?:create|update|upsert|delete|remove|add|send)(?:[._-]|$)/.test(nativeId);
   const effect =
     kind === "data" && method === "POST" && changes
       ? "unknown"

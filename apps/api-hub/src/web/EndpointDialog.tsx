@@ -19,7 +19,7 @@ import type { call } from "../lib/runs";
 import type { Field, Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
-import { parseInput } from "./result";
+import { keepInput, parseInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import { ApiError, refused, submitOrder } from "./submit";
 import {
@@ -123,7 +123,10 @@ export function EndpointDialog({
   // Show the current terms again. Until they are on screen, no order can match them.
   async function refresh() {
     setAccepted(false);
-    setDetail(await api<Detail>("inspect", { routeId: e.routeId }));
+    const next = await api<Detail>("inspect", { routeId: e.routeId });
+    setInput((old) => keepInput(old, entry.fields, next.entry.fields));
+    setDrafts((old) => keepInput(old, entry.fields, next.entry.fields));
+    setDetail(next);
   }
   async function follow(result: RunView) {
     setRun(result);
@@ -253,8 +256,8 @@ export function EndpointDialog({
                       value={input[f.name]}
                       draft={drafts[f.name] ?? ""}
                       onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
-                      // An unconfirmed request can only be checked, not changed.
-                      disabled={task.busy || !!order}
+                      // Wait for the live definition. An unconfirmed request can only be checked.
+                      disabled={task.busy || loading || !!order}
                       onChange={(value) => update(f.name, value)}
                     />
                   ))}
@@ -288,7 +291,7 @@ export function EndpointDialog({
                     type="checkbox"
                     className="mt-1"
                     checked={accepted}
-                    disabled={task.busy || !!order}
+                    disabled={task.busy || loading || !!order}
                     onChange={(event) => setAccepted(event.target.checked)}
                   />
                   <span>

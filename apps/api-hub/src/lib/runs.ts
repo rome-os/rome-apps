@@ -212,7 +212,7 @@ function termsOf(e: Endpoint, pricing: unknown) {
     e.fields
       .map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    e.identity,
+    e.identity && [...e.identity].sort(),
     e.effect,
     // The full published pricing rule, including parts the displayed price leaves out.
     pricing,
