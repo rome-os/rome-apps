@@ -47,6 +47,18 @@ export function micro(usd: number) {
   return Math.round(usd * 1e6);
 }
 export const money = (value: unknown) => (dollars.safeParse(value).success ? (value as number) : null);
+// Quotes a rate below one microdollar for a whole block of units, and only if that is exact.
+export function blockRate(usd: number, unit: string, blocks: number[]) {
+  for (const block of blocks) {
+    const total = usd * block;
+    const amount = Number(total.toFixed(6));
+    if (amount > 0 && Math.abs(total - amount) <= total * Number.EPSILON && money(amount) !== null) {
+      const plural = unit.endsWith("s") ? unit : unit + "s";
+      return { priceUsd: amount, unit: block.toLocaleString("en-US") + " " + plural };
+    }
+  }
+  return { priceUsd: null, unit };
+}
 export const makeRoute = (gateway: Gateway, nativeId: string) => gateway + ":" + nativeId;
 export const text = (val: unknown) => (typeof val === "string" ? val.trim().slice(0, 600) : "");
 export const object = z.record(z.string(), z.unknown());

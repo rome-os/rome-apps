@@ -1,5 +1,15 @@
 import { z } from "@rome-os/app-runtime";
-import { dollars, id, modelInfo, makeRoute, operation, record, RequestError, text } from "./common.js";
+import {
+  blockRate,
+  id,
+  modelInfo,
+  makeRoute,
+  money,
+  operation,
+  record,
+  RequestError,
+  text,
+} from "./common.js";
 import { expand, objectFields, split } from "./contract.js";
 import type { Endpoint, Input, Outcome } from "./types.js";
 import { query, request, UpstreamError } from "./http.js";
@@ -63,19 +73,30 @@ export async function falPage(q: string, cursor?: string) {
 }
 const rate = z.object({
   endpoint_id: z.string(),
-  unit_price: dollars,
+  unit_price: z.number().min(0),
   unit: z.string().trim().min(1).max(100),
   currency: z.literal("USD"),
 });
+// The quote can be for a block of units. `published` is the rate exactly as fal states it.
+type FalPrice = {
+  quote: { priceUsd: number | null; unit: string };
+  published: { usd: number; unit: string };
+};
 export async function falPrices(nativeIds: string[], key: string) {
   const params = new URLSearchParams();
   for (const nativeId of nativeIds) params.append("endpoint_id", nativeId);
   const { row } = await request("fal", "/v1/models/pricing?" + params, key);
-  const prices = new Map<string, { priceUsd: number; unit: string }>();
+  const prices = new Map<string, FalPrice>();
   // A partial or out-of-order reply must not move a quote to a different model.
   for (const raw of z.array(z.unknown()).parse(row.prices)) {
     const price = rate.safeParse(raw).data;
-    if (price) prices.set(price.endpoint_id, { priceUsd: price.unit_price, unit: price.unit });
+    if (!price) continue;
+    const { unit_price: usd, unit } = price;
+    const priceUsd = money(usd);
+    prices.set(price.endpoint_id, {
+      quote: priceUsd === null ? blockRate(usd, unit, [1000, 1000000, 1000000000]) : { priceUsd, unit },
+      published: { usd, unit },
+    });
   }
   return prices;
 }
@@ -114,16 +135,20 @@ export async function inspectFal(e: Endpoint, key?: string, priced = true) {
   entry.fields = fields ?? [];
   if (!fields && !entry.unsupportedReason)
     Object.assign(entry, { supported: false, unsupportedReason: "inputs" });
+  let pricing: FalPrice["published"] | null = null;
   if (key && priced) {
     const prices = await falPrices([e.nativeId], key).catch(() => null);
     const price = prices?.get(e.nativeId);
-    if (price) Object.assign(entry, price);
+    if (price) {
+      Object.assign(entry, price.quote);
+      pricing = price.published;
+    }
   }
   const name = text(schema.$ref).split("/").at(-1);
   return {
     entry,
     schema: expand(name ? record(record(open.components).schemas)[name] : schema, open),
-    pricing: { usd: entry.priceUsd, unit: entry.unit },
+    pricing,
   };
 }
 // Jobs live under the app itself: owner/app, without the model's variant path.

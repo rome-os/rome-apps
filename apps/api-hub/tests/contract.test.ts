@@ -900,3 +900,23 @@ test.each([
   );
   expect(result).toMatchObject({ status: expected, actualUsd: 0.001 });
 });
+
+test("a fal rate below one microdollar is quoted per block and stays part of the approval", async () => {
+  setAccount(db(), "fal", "mock-provider-test-only", true);
+  const listing = fal(alias("/one/model"));
+  upsert(db(), [listing]);
+  const at = async (unit_price: number) => {
+    reply({ models: [alias("/one/model")] });
+    reply({ prices: [{ endpoint_id: "acme/alias", unit_price, unit: "token", currency: "USD" }] });
+    const { entry, pricing } = await inspect(db(), listing.routeId);
+    return { price: [entry.priceUsd, entry.unit], pricing, quote: quoteOf(entry, pricing) };
+  };
+  const low = await at(0.0000001);
+  expect(low).toMatchObject({ price: [0.0001, "1,000 tokens"], pricing: { usd: 0.0000001, unit: "token" } });
+  expect((await at(0.0000009)).quote).not.toBe(low.quote);
+  // Too fine for any block. The estimate stays open, but the published rate still counts.
+  const fine = await at(1.23456789e-12);
+  expect(fine.price).toEqual([null, "token"]);
+  expect((await at(1.33456789e-12)).quote).not.toBe(fine.quote);
+  expect((await at(0.04)).price).toEqual([0.04, "token"]);
+});

@@ -21,7 +21,15 @@ import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { keepInput, parseInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
-import { ApiError, keepOrder, refused, settleOrder, submitOrder, unresolvedOrder } from "./submit";
+import {
+  ApiError,
+  keepOrder,
+  previewOrder,
+  refused,
+  settleOrder,
+  submitOrder,
+  unresolvedOrder,
+} from "./submit";
 import {
   decisionText,
   dialogClass,
@@ -100,7 +108,14 @@ export function EndpointDialog({
   useEffect(() => {
     open.current = true;
     api<Detail>("inspect", { routeId: e.routeId }).then(
-      (value) => open.current && setDetail(value),
+      (value) => {
+        if (!open.current) return;
+        // Only a restored order has values yet. Its own copy stays as it was sent.
+        const { fields } = value.entry;
+        setInput((old) => keepInput(old, fields, fields));
+        setDrafts((old) => keepInput(old, fields, fields));
+        setDetail(value);
+      },
       () => open.current && setDetailError(true),
     );
     return () => {
@@ -188,11 +203,14 @@ export function EndpointDialog({
     setFollowError(false);
     return task.run(async () => {
       const quote = detail?.quote;
-      const preview = await api<Preview>("call", { routeId: e.routeId, input, dryRun: true, quote }).catch(
-        async (error: unknown) => {
-          throw error instanceof ApiError && error.status === 409 ? await outdated() : error;
-        },
-      );
+      const preview = await previewOrder<Preview>(
+        api,
+        { routeId: e.routeId, input, quote },
+        () => open.current,
+      ).catch(async (error: unknown) => {
+        throw error instanceof ApiError && error.status === 409 ? await outdated() : error;
+      });
+      if (!preview) return;
       // Only submit the terms that were on screen. The server checks the same quote again.
       if (preview.quote !== quote) throw await outdated();
       if (!preview.decision.allowed)
@@ -223,7 +241,7 @@ export function EndpointDialog({
           <DialogTitle className="break-words">{title}</DialogTitle>
           <RouteBadge route={entry} />
         </div>
-        {/* About shows the full text. A long one must not push Run off a small screen. */}
+        {/* About shows the full text. */}
         <DialogDescription className="line-clamp-3 break-words">
           {subtitle || entry.description}
         </DialogDescription>
@@ -250,7 +268,7 @@ export function EndpointDialog({
                 else if (!loading && !blocked && availability !== "connect") void start();
               }}
             >
-              <DialogBody className="grid max-h-[min(55vh,calc(100dvh-24rem))] min-w-0 gap-4 pt-1 text-sm">
+              <DialogBody className="grid max-h-[55vh] min-w-0 gap-4 pt-1 text-sm">
                 {entry.identity && entry.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}

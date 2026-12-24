@@ -519,7 +519,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
           models.map((e) => e.nativeId),
           key,
         );
-        for (const e of models) Object.assign(e, prices.get(e.nativeId));
+        for (const e of models) Object.assign(e, prices.get(e.nativeId)?.quote);
       }
     } catch {
       issues.push("fal pricing");

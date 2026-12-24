@@ -1,6 +1,17 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { dollars, id, modelInfo, money, makeRoute, operation, record, RequestError, text } from "./common.js";
+import {
+  blockRate,
+  dollars,
+  id,
+  modelInfo,
+  money,
+  makeRoute,
+  operation,
+  record,
+  RequestError,
+  text,
+} from "./common.js";
 import { distinct, malformed, readField, split } from "./contract.js";
 import { request, query } from "./http.js";
 
@@ -47,15 +58,7 @@ function discoveryRate(cost: Record<string, unknown>) {
     return { priceUsd, unit };
   const blocks = cost.type === "per_result" ? [1000, 1000000, 1000000000] : [];
   if (typeof per === "number" && Number.isSafeInteger(per) && per > 1) blocks.unshift(per);
-  for (const block of blocks) {
-    const total = usd * block;
-    const amount = Number(total.toFixed(6));
-    if (amount > 0 && Math.abs(total - amount) <= total * Number.EPSILON && money(amount) !== null) {
-      const plural = unit.endsWith("s") ? unit : unit + "s";
-      return { priceUsd: amount, unit: block.toLocaleString("en-US") + " " + plural };
-    }
-  }
-  return { priceUsd, unit };
+  return blockRate(usd, unit, blocks);
 }
 
 function listBody(body: Record<string, unknown>, example: unknown): Field {

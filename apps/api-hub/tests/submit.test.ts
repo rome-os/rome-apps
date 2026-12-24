@@ -8,7 +8,17 @@ import { decisions } from "../src/lib/budget";
 import { monid } from "../src/lib/monid";
 import { find, history } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
-import { ApiError, keepOrder, refused, settleOrder, submitOrder, unresolvedOrder } from "../src/web/submit";
+import {
+  ApiError,
+  keepOrder,
+  previewOrder,
+  refused,
+  settleOrder,
+  submitOrder,
+  unresolvedOrder,
+} from "../src/web/submit";
+import { keepInput } from "../src/web/result";
+import type { Field } from "../src/lib/types";
 import { testDb } from "./sqlite";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
@@ -120,6 +130,21 @@ test("a preview reports changed terms before it checks the inputs", async () => 
   const preview = { routeId, input: { unknown: "x" }, dryRun: true };
   await expect(api("call", { ...preview, quote })).rejects.toMatchObject({ status: 409 });
   await expect(api("call", preview)).rejects.toMatchObject({ status: 400 });
+});
+
+test("a preview that returns to a closed dialog goes no further", async () => {
+  const { quote } = await order();
+  let open = true;
+  let proceed = () => {};
+  const held = new Promise<void>((resolve) => (proceed = resolve));
+  onInspect = () => held;
+  const preview = previewOrder(api, { routeId, input, quote }, () => open);
+  open = false;
+  proceed();
+  expect(await preview).toBeUndefined();
+  open = true;
+  expect(await previewOrder(api, { routeId, input, quote }, () => open)).toMatchObject({ status: "preview" });
+  expect(history(db()).recent).toEqual([]);
 });
 
 test("an unconfirmed order outlives the dialog until it is settled", () => {
@@ -364,4 +389,14 @@ test("the whole vocabulary is read only for a word nothing starts with", async (
   expect(await scans("douyin video detail")).toBe(0);
   expect(await scans("weath")).toBe(0);
   expect(await scans("waether")).toBe(1);
+});
+
+test("a changed input definition drops the value typed for the old one", () => {
+  const field = (name: string, type: string, extra = {}) =>
+    ({ name, in: "body", type, required: true, ...extra }) as Field;
+  const before = [field("payload", "string"), field("title", "string"), field("cursor", "string")];
+  const after = [field("payload", "integer"), field("title", "string", { description: "New text" })];
+  const values = { payload: "hidden", title: "kept", cursor: "x" };
+  expect(keepInput(values, before, after)).toEqual({ title: "kept" });
+  expect(keepInput(values, before, before)).toEqual(values);
 });
