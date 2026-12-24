@@ -26,7 +26,7 @@ import {
 } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
-import { keepInput, parseInput } from "./result";
+import { keepInput, parseInput, sameInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import {
   ApiError,
@@ -89,6 +89,8 @@ export function EndpointDialog({
     ),
     [accepted, setAccepted] = useState(false),
     [run, setRun] = useState<RunView>(),
+    // What the response on screen was requested with.
+    [sent, setSent] = useState<Params>(),
     [followError, setFollowError] = useState(false);
   // The definitions the current values were typed for.
   const typedFor = useRef<Field[]>(restored?.fields ?? []);
@@ -97,8 +99,9 @@ export function EndpointDialog({
   const { container, target } = useFirstField();
   const entry = detail?.entry ?? e;
   const { title, subtitle } = headings(entry);
-  // Checking an unconfirmed request uses the price it was approved at, not the latest one.
+  // Checking an unconfirmed request uses the price and inputs it was approved with, not the latest.
   const priced = (order && approved) || entry;
+  const values = order?.input ?? input;
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
@@ -117,7 +120,7 @@ export function EndpointDialog({
     (f) => f.type === "json" && typeof input[f.name] === "string" && /^\s*[[{]/.test(String(input[f.name])),
   );
   // Inputs the call cannot go without come first. The rest keep their published order.
-  const rankField = (f: Field) => Number(f.required || !!entry.identity?.flat().includes(f.name));
+  const rankField = (f: Field) => Number(f.required || !!priced.identity?.flat().includes(f.name));
   // Nothing can run until its current price and terms are on screen.
   const blocked = missing || unfinished || !detail || !entry.detailed || !usable || (risky && !accepted);
 
@@ -225,6 +228,7 @@ export function EndpointDialog({
       throw error;
     }
     settle(next);
+    setSent(next.input);
     await follow(result);
   }
   function start() {
@@ -317,20 +321,20 @@ export function EndpointDialog({
               }}
             >
               <DialogBody className="grid max-h-[55vh] min-w-0 gap-4 pt-1 text-sm">
-                {entry.identity && entry.identity.length > 1 && (
+                {priced.identity && priced.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}
-                    {identityNames(entry.identity).join(t("、", ", "))}
+                    {identityNames(priced.identity).join(t("、", ", "))}
                   </p>
                 )}
-                {[...entry.fields]
+                {[...priced.fields]
                   .sort((a, b) => rankField(b) - rankField(a))
                   .map((f) => (
                     <Parameter
                       key={f.name}
                       field={f}
-                      value={input[f.name]}
-                      draft={drafts[f.name] ?? ""}
+                      value={values[f.name]}
+                      draft={(order ? shown(values[f.name]) : drafts[f.name]) ?? ""}
                       onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
                       // Wait for the live definition. An unconfirmed request can only be checked.
                       disabled={task.busy || !detail || !!order}
@@ -365,6 +369,14 @@ export function EndpointDialog({
                         "The last submission is still unconfirmed. Press Check this request. It will not place another.",
                       )}
                     </p>
+                  )}
+                  {run && sent && !sameInput(sent, input) && (
+                    <div className="grid min-w-0 gap-2">
+                      <span className="font-medium">
+                        {t("这次结果对应的参数", "Inputs of this response")}
+                      </span>
+                      <Json data={sent} />
+                    </div>
                   )}
                   {run && <ResultView run={run} />}
                   {followError && (

@@ -36,6 +36,11 @@ export function keepInput<T>(values: Record<string, T>, before: Field[], after: 
     }),
   );
 }
+export function sameInput(a: Record<string, unknown>, b: Record<string, unknown>) {
+  const sorted = (input: Record<string, unknown>) =>
+    JSON.stringify(Object.entries(input).sort(([x], [y]) => (x < y ? -1 : 1)));
+  return sorted(a) === sorted(b);
+}
 // Split text so that web addresses can be shown as links, whatever the provider or field.
 // Provider content is untrusted: only http and https addresses match, and quotes end them.
 export function splitLinks(text: string) {
