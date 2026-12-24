@@ -1525,7 +1525,7 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       const price = { type: "PER_CALL", amount: { value: 0, currency: "USD" } };
       const contract = { ...metered, method: "GET", input: {}, price, endpoint, ...extra };
       reply(contract);
-      const { entry, pricing } = await inspectMonid(monid(contract), "k");
+      const { entry, pricing } = await inspectMonid(monid(contract), "mock-provider-test-only");
       return { entry, pricing, decision: check(entry, budget(db())) };
     };
     expect((await inspected("/posts")).decision.auto).toBe(true);
@@ -1545,10 +1545,42 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       effect: "write",
       fixed: true,
     });
-    // Without the list, nothing runs automatically.
+    // Reads beside a listed resource, or described as the workspace's own, are private too.
+    expect((await inspected("/machines/{id}")).decision.auto).toBe(false);
+    const summary = "Status of a monitor in this workspace.";
+    expect((await inspected("/status", { displayDescription: "Status", summary })).decision.auto).toBe(false);
+    // Without the list, nothing runs automatically and no change has a ceiling.
     owned.list = undefined;
     expect((await inspected("/posts")).decision.auto).toBe(false);
+    expect((await inspected("/machines", { method: "POST" })).decision.bounded).toBe(false);
   } finally {
     owned.list = new Map();
   }
+});
+
+test("stopping a resource starts no new charges, and submissions read current rates", async () => {
+  const actual = await vi.importActual<typeof import("../src/lib/resources")>("../src/lib/resources");
+  const items = (rate: number) => [
+    {
+      provider: "acme",
+      displayName: "Machine",
+      pricing: { rent: null, rateCard: [{ label: "uptime", ratePerUnit: rate, per: "hour" }] },
+      endpoints: [
+        { endpoint: "/machines/{id}/start", effects: ["read", "update"] },
+        { endpoint: "/machines/{id}/stop", effects: ["read", "update"] },
+      ],
+    },
+  ];
+  const listed = actual.readResources(items(1));
+  expect(listed.get("acme:/machines/{id}/stop")).toEqual({ changes: true, ongoing: [] });
+  expect(listed.get("acme:/machines/{id}/start")!.ongoing).toHaveLength(1);
+  const rate = async (fresh: boolean) =>
+    JSON.stringify((await actual.monidResources(fresh))?.get("acme:/machines/{id}/start"));
+  reply({ items: items(1) });
+  const first = await rate(true);
+  expect(await rate(false)).toBe(first);
+  reply({ items: items(2) });
+  expect(await rate(true)).not.toBe(first);
+  // A failed fresh read never falls back to the old rates.
+  expect(await actual.monidResources(true)).toBeUndefined();
 });

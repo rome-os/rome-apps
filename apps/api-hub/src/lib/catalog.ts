@@ -55,13 +55,13 @@ export function current(db: DrizzleDb, routeId: string) {
   if (account(db, entry.gateway)?.enabled === false) throw new RequestError("Connection disabled.");
   return entry;
 }
-export async function inspect(db: DrizzleDb, routeId: string) {
+export async function inspect(db: DrizzleDb, routeId: string, fresh = true) {
   const e = current(db, routeId);
   if (e.gateway === "treg") return inspectTreg(e);
   const key = credential(db, e.gateway);
   if (e.gateway === "fal") return inspectFal(e, key);
   if (!key) return { entry: e, schema: null, pricing: null };
-  return inspectMonid(e, key);
+  return inspectMonid(e, key, fresh);
 }
 
 async function load(db: DrizzleDb, gateway: Gateway, q = "", cursor?: string) {
@@ -519,7 +519,9 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     try {
       // fal rates for the page are fetched together below.
       const live = (
-        e.gateway === "fal" ? await inspectFal(e, credential(db, "fal"), false) : await inspect(db, e.routeId)
+        e.gateway === "fal"
+          ? await inspectFal(e, credential(db, "fal"), false)
+          : await inspect(db, e.routeId, false)
       ).entry;
       return { ...candidate(e, live), exact: e.exact };
     } catch {

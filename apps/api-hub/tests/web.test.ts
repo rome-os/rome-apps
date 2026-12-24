@@ -70,6 +70,8 @@ describe("search words", () => {
     expect(words("yt subtitles")).toEqual(["youtube", "subtitles"]);
     expect(words("ig account")).toEqual(["instagram", "account"]);
     expect(words("x ray")).toEqual(["x", "ray"]);
+    for (const verb of ["search", "find", "lookup"])
+      expect(words(verb + " yt subtitles")).toEqual([verb, "youtube", "subtitles"]);
   });
   it("knows general synonyms but never swaps platforms", () => {
     expect(alternatives("profile")).toContain("user");

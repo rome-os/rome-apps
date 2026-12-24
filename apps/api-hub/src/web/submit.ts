@@ -47,7 +47,19 @@ export const fits = (order: Record<string, unknown>) =>
 // Submits one order and approves it, because pressing Run is the guardian's approval.
 // Throws a refusal only when nothing was sent. After any other error the outcome is
 // unknown, and calling this again with the same request ID checks the same request.
-export async function submitOrder(api: Api, order: { requestId: string } & Record<string, unknown>) {
+// A reopened dialog joins an attempt that is still under way. A second one could overtake it, be
+// refused as never sent, and free the inputs for another order while the first still arrives.
+const sending = new Map<string, Promise<RunView>>();
+type Submission = { requestId: string } & Record<string, unknown>;
+export function submitOrder(api: Api, order: Submission) {
+  const { requestId } = order;
+  const active = sending.get(requestId);
+  if (active) return active;
+  const attempt = send(api, order).finally(() => sending.delete(requestId));
+  sending.set(requestId, attempt);
+  return attempt;
+}
+async function send(api: Api, order: Submission) {
   const result = await api<RunView>("call", { ...order, dryRun: false });
   if (result.status !== "approval") return result;
   const { runId } = result;

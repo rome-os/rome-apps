@@ -18,7 +18,11 @@ export function readResources(items: unknown): Resources {
       const owned = found.get(key) ?? { changes: false, ongoing: [] };
       if (effects.some((effect) => effect !== "read")) owned.changes = true;
       // Creating something, or starting it again, can begin charges that no call price covers.
-      if (costs && effects.some((effect) => effect === "create" || effect === "update"))
+      // An update that is named as an end only lowers them.
+      const ends = /\/(?:stop|pause|suspend|cancel|close|release|delete)(?:[-/]|$)/.test(
+        text(endpoint.endpoint),
+      );
+      if (costs && (effects.includes("create") || (effects.includes("update") && !ends)))
         owned.ongoing.push({
           resource: text(item.displayName) || text(item.resource),
           rent: pricing.rent ?? null,
@@ -30,10 +34,17 @@ export function readResources(items: unknown): Resources {
   return found;
 }
 
+// Reading one of these things can be missing from the list, while its siblings are on it.
+export function sharesResource(resources: Resources, nativeId: string) {
+  const group = (id: string) => id.split("/").slice(0, 2).join("/");
+  return [...resources.keys()].some((id) => group(id) === group(nativeId));
+}
+
 let cached: { at: number; value: Resources } | undefined;
 // Undefined when the list cannot be read. Nothing may run automatically then.
-export async function monidResources(): Promise<Resources | undefined> {
-  if (cached && Date.now() - cached.at < 3600000) return cached.value;
+// Search can use a recent copy. Anything that leads to a submission needs the current rates.
+export async function monidResources(fresh: boolean): Promise<Resources | undefined> {
+  if (!fresh && cached && Date.now() - cached.at < 3600000) return cached.value;
   try {
     const { row } = await request("monid", "/public/v1/resources");
     if (!Array.isArray(row.items)) return undefined;
