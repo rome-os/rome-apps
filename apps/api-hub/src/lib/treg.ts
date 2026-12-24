@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote, laterNote, overflowNote, routeNote } from "./types.js";
+import { followUpNote, laterNote, overflowNote, routeNote, usageNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -254,13 +254,22 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
           : "unknown";
   // Without a suffix on its ID, a routed tool runs in this variant.
   const route = text(record(r.route_default).note) || text(record(r.route_default).variant);
+  // Some prices are only a first unit or a base case. The real one is settled after the call.
+  const { settle, value: base, worst_case: worst, usd } = cost;
+  const above = typeof worst === "number" && typeof base === "number" && base > 0 && worst > base;
+  const usage = settle === "usage" || above;
+  const highest = above ? Number(usd) * (worst / base) : cost.fallback !== undefined ? Number(usd) : 0;
+  const most = highest > 0 ? ", up to $" + Number(highest.toFixed(6)) : "";
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
+  // So is something that keeps running or keeps its storage.
   const later =
     effect !== "read" &&
-    /\b(?:ticks?|checks|renewals?|recurring)\b/i.test(text(cost.note)) &&
-    /\b(?:billable|billed|charged|credits?|paid|costs?)\b|\$/i.test(text(cost.note));
+    /\b(?:ticks?|checks|renewals?|recurring|hourly|storage|(?:per|an?|each) (?:hour|day|week|month))\b/i.test(
+      text(cost.note),
+    ) &&
+    /\b(?:pays?|billable|billed|charged|credits?|paid|costs?)\b|\$/i.test(text(cost.note));
   return {
     ...modelInfo(text(r.name), nativeId),
     upstreamPath: text(r.path),
@@ -276,6 +285,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     ...rate,
     ...(overflow !== undefined ||
     route ||
+    usage ||
     cost.display_suffix === "+" ||
     record(cost.display).variable === true
       ? { startingPrice: true as const }
@@ -292,7 +302,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     fields,
     identity,
     limitations: [
-      (later ? laterNote : "") + text(cost.note),
+      usage ? (usageNote + most + ". " + text(cost.note)).trim() : (later ? laterNote : "") + text(cost.note),
       text(input.note),
       // treg refuses these on its own key before anything is charged.
       r.platform_blocked || r.platform_eligible === false

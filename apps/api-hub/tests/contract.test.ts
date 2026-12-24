@@ -1597,6 +1597,7 @@ test("stopping a resource starts no new charges, and submissions read current ra
       displayName: "Machine",
       pricing: { rent: null, rateCard: [{ label: "uptime", ratePerUnit: rate, per: "hour" }] },
       endpoints: [
+        { endpoint: "/machines", effects: ["create"] },
         { endpoint: "/machines/{id}/start", effects: ["read", "update"] },
         { endpoint: "/machines/{id}/stop", effects: ["read", "update"] },
       ],
@@ -1633,6 +1634,12 @@ test("incomplete resource prices are not read as free", async () => {
   expect(actual.readResources([])).toBeUndefined();
   expect(read({ endpoints: [], pricing: { rent: null, rateCard: [{ label: "uptime" }] } })).toBeUndefined();
   expect(read({ endpoints: [], pricing: { rent: null, rateCard: [] } })).toBeDefined();
+  // The same goes if only the call that starts them is missing.
+  const release = [{ endpoint: "/inboxes/release", effects: ["delete"] }];
+  expect(
+    read({ endpoints: release, pricing: { rent: null, rateCard: [{ label: "uptime" }] } }),
+  ).toBeUndefined();
+  expect(read({ endpoints: release, pricing: { rent: null, rateCard: [] } })).toBeDefined();
   for (const effects of [[], ["other"]])
     expect(read({ endpoints: [{ endpoint: "/inboxes", effects }] })).toBeUndefined();
   expect(read({ endpoints: [{ effects: ["create"] }] })).toBeUndefined();
@@ -1918,4 +1925,40 @@ test("exclusive bounds apply to numbers that are not integers", () => {
   const check = (guidance_scale: number) => () => validate(fields, undefined, { guidance_scale });
   for (const value of [0, 1, 10, 11]) expect(check(value)).toThrow(/guidance_scale/);
   for (const value of [1.5, 9.99]) expect(check(value)).not.toThrow();
+});
+
+test("a treg price that can be exceeded says so where the call is confirmed", () => {
+  const priced = (cost: object) => {
+    const entry = treg({
+      ...agentTool,
+      cost: { type: "per_success", unit: "call", currency: "USD", ...cost },
+    });
+    return { from: entry.startingPrice, notes: extraCharges(entry.limitations) };
+  };
+  const call = priced({ value: 0.12, usd: 0.12, worst_case: 0.6, settle: "usage", note: "$0.12 a minute." });
+  expect(call).toEqual({
+    from: true,
+    notes: ["This can cost more than the price shown, up to $0.6. $0.12 a minute."],
+  });
+  // The published maximum can be in credits.
+  expect(priced({ value: 5, usd: 0.05, currency: "credit", worst_case: 15 }).notes).toEqual([
+    "This can cost more than the price shown, up to $0.15.",
+  ]);
+  expect(priced({ value: 0.1, usd: 0.1, settle: "usage" }).notes).toEqual([
+    "This can cost more than the price shown.",
+  ]);
+  expect(priced({ value: 3, usd: 0.15, worst_case: 3 })).toEqual({ from: undefined, notes: [] });
+});
+
+test("ongoing storage and hourly charges of a treg tool are shown at confirmation", () => {
+  const notes = (note: string, kind = "action") =>
+    extraCharges(
+      treg({ ...agentTool, kind, method: "POST", cost: { type: "per_success", note } }).limitations,
+    );
+  // Resuming and pausing a sandbox.
+  expect(notes("Your account pays the storage used while it was paused, then its hourly rate.")).toHaveLength(
+    1,
+  );
+  expect(notes("Your account pays storage while it is paused.")).toHaveLength(1);
+  expect(notes("no per-call charge; billed against the API's daily quota")).toEqual([]);
 });

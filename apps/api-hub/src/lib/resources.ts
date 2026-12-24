@@ -18,8 +18,12 @@ export function readResources(items: unknown): Resources | undefined {
       return undefined;
     const metered = pricing.rateCard.length > 0;
     const costs = !!pricing.rent || metered;
-    // Prices that belong to no call would be lost. Some free resources really have no calls.
-    if (costs && !item.endpoints.length) return undefined;
+    // Without the call that starts them, these prices would be lost. Free resources can leave it out.
+    const starts = (raw: unknown) => {
+      const { effects } = record(raw);
+      return Array.isArray(effects) && effects.includes("create");
+    };
+    if (costs && !item.endpoints.some(starts)) return undefined;
     for (const raw of item.endpoints) {
       const endpoint = record(raw);
       const { effects } = endpoint;

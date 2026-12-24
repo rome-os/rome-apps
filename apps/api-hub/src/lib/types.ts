@@ -87,6 +87,7 @@ export const ongoingNote = "This can add rent or usage charges that the call pri
 export const unreadNote = "Monid's resource prices could not be read, so later charges are unknown.";
 export const paymentNote = "This involves a payment, refund or fee that the call price leaves out.";
 export const routeNote = "treg's default route can add checks or lookups, each at its own price: ";
+export const usageNote = "This can cost more than the price shown";
 export const laterNote = "The platform says this about later charges: ";
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
 export const extraCharges = (limitations: string[]) =>
@@ -95,6 +96,7 @@ export const extraCharges = (limitations: string[]) =>
       note === ongoingNote ||
       note === unreadNote ||
       note === paymentNote ||
+      note.startsWith(usageNote) ||
       note.startsWith(routeNote) ||
       note.startsWith(laterNote) ||
       note.startsWith(overflowNote),
