@@ -1019,3 +1019,23 @@ test("fal results are always requested as links", async () => {
   expect(() => validate(forced.fields, undefined, { sync_mode: true })).toThrow(/sync_mode/);
   expect(() => validate(forced.fields, undefined, { sync_mode: false })).not.toThrow();
 });
+
+test("a Monid tier that differs from the default leaves the price open", () => {
+  const per = (value: number, unit = "page") => ({
+    type: "PER_UNIT",
+    amount: { value, currency: "USD" },
+    per: 1,
+    unit,
+  });
+  const quoted = (rule: object) => {
+    const price = { type: "TIERED", amount: { value: 0.001, currency: "USD" }, ...rule };
+    const { priceUsd, unit } = monid({ ...metered, price }, true);
+    return [priceUsd, unit];
+  };
+  const json = { label: "JSON", when: { json: true }, price: per(0.004) };
+  expect(quoted({ default: per(0.001), tiers: [json] })).toEqual([null, "call"]);
+  expect(quoted({ default: per(0.001), tiers: [{ ...json, price: per(0.001) }] })).toEqual([0.001, "page"]);
+  expect(quoted({ default: per(0.001) })).toEqual([0.001, "page"]);
+  // These add up: a start fee plus a rate per result.
+  expect(quoted({ tiers: [{ price: per(0.001) }, { price: per(0.001) }] })).toEqual([null, "call"]);
+});

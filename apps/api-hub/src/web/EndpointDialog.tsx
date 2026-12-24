@@ -90,9 +90,9 @@ export function EndpointDialog({
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
-  // An unconfirmed request can always be checked.
-  const runnable = !!order || availability !== "catalog_only";
-  // Nothing can run until its current price and terms are on screen.
+  const usable = entry.supported && availability !== "catalog_only";
+  // An unconfirmed request can always be checked, and its answer stays readable afterwards.
+  const runnable = usable || !!order || !!run || task.busy || !!task.error;
   const loading = !detail && !detailError;
   // The platform may change something for good, or leaves open whether it does.
   const risky = entry.detailed && entry.effect !== "read";
@@ -105,10 +105,11 @@ export function EndpointDialog({
   );
   // Inputs the call cannot go without come first. The rest keep their published order.
   const rankField = (f: Field) => Number(f.required || !!entry.identity?.includes(f.name));
-  const blocked = missing || unfinished || !entry.detailed || !entry.supported || (risky && !accepted);
+  // Nothing can run until its current price and terms are on screen.
+  const blocked = missing || unfinished || !detail || !entry.detailed || !usable || (risky && !accepted);
 
-  useEffect(() => {
-    open.current = true;
+  function load() {
+    setDetailError(false);
     api<Detail>("inspect", { routeId: e.routeId }).then(
       (value) => {
         if (!open.current) return;
@@ -120,6 +121,10 @@ export function EndpointDialog({
       },
       () => open.current && setDetailError(true),
     );
+  }
+  useEffect(() => {
+    open.current = true;
+    load();
     return () => {
       open.current = false;
     };
@@ -271,7 +276,7 @@ export function EndpointDialog({
                 event.preventDefault();
                 if (task.busy) return;
                 if (order) void task.run(() => place(order));
-                else if (!loading && !blocked && availability !== "connect") void start();
+                else if (!blocked && availability !== "connect") void start();
               }}
             >
               <DialogBody className="grid max-h-[55vh] min-w-0 gap-4 pt-1 text-sm">
@@ -291,16 +296,14 @@ export function EndpointDialog({
                       draft={drafts[f.name] ?? ""}
                       onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
                       // Wait for the live definition. An unconfirmed request can only be checked.
-                      disabled={task.busy || loading || !!order}
+                      disabled={task.busy || !detail || !!order}
                       onChange={(value) => update(f.name, value)}
                     />
                   ))}
                 {loading && <p className="text-muted-foreground">{t("正在读取参数…", "Loading inputs…")}</p>}
-                {!loading && !entry.detailed && (
+                {!loading && !entry.detailed && availability === "connect" && (
                   <p className="text-muted-foreground">
-                    {availability === "connect"
-                      ? t("接入平台后才能读取参数。", "Connect the platform to load its inputs.")
-                      : t("暂时读不到参数，请稍后重新打开。", "Inputs are unavailable. Reopen this later.")}
+                    {t("接入平台后才能读取参数。", "Connect the platform to load its inputs.")}
                   </p>
                 )}
                 {entry.detailed && entry.supported && !entry.fields.length && (
@@ -308,6 +311,19 @@ export function EndpointDialog({
                 )}
                 <div ref={outcome} className="grid min-w-0 gap-4 empty:hidden">
                   <Notice task={task} />
+                  {detailError && availability !== "connect" && (
+                    <div role="alert" className="flex flex-wrap items-center gap-3">
+                      <span>
+                        {t(
+                          "读不到这个接口的最新参数和价格，暂时不能运行。",
+                          "The current inputs and price could not be read, so this cannot run yet.",
+                        )}
+                      </span>
+                      <Button type="button" size="sm" variant="outline" onClick={load}>
+                        {t("重试", "Retry")}
+                      </Button>
+                    </div>
+                  )}
                   {order && !task.busy && !task.error && (
                     <p role="status">
                       {t(
@@ -333,7 +349,7 @@ export function EndpointDialog({
                     type="checkbox"
                     className="mt-1"
                     checked={accepted}
-                    disabled={task.busy || loading || !!order}
+                    disabled={task.busy || !detail || !!order}
                     onChange={(event) => setAccepted(event.target.checked)}
                   />
                   <span>
@@ -368,7 +384,7 @@ export function EndpointDialog({
                     <Button
                       type="submit"
                       variant={run && !order ? "outline" : "default"}
-                      disabled={task.busy || (!order && (loading || blocked))}
+                      disabled={task.busy || (!order && blocked)}
                     >
                       {task.busy ? <LoaderCircle className="animate-spin" /> : <Play />}
                       {task.busy
@@ -387,10 +403,13 @@ export function EndpointDialog({
         )}
         <TabsContent value="about">
           <DialogBody className="grid max-h-[62vh] min-w-0 gap-4 pt-1 pb-6 text-sm">
-            <p>
-              <Badge variant={status.variant}>{status.label}</Badge>{" "}
-              <span className="text-muted-foreground">{status.hint}</span>
-            </p>
+            {/* Without a live inspection, the search result cannot vouch for this. */}
+            {(detail || availability === "connect") && (
+              <p>
+                <Badge variant={status.variant}>{status.label}</Badge>{" "}
+                <span className="text-muted-foreground">{status.hint}</span>
+              </p>
+            )}
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
               <Fact label={t("功能", "Purpose")}>{entry.description}</Fact>
               {entry.outputSummary && entry.outputSummary !== entry.description && (

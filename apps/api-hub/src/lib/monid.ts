@@ -95,7 +95,6 @@ const simplePrice = z.strictObject({
 // can add to it, so the result is never treated as fixed.
 function quote(raw: unknown, depth = 0): { priceUsd: number | null; unit: string } {
   const p = record(raw);
-  if (depth < 2 && p.default !== undefined && p.flatFee === undefined) return quote(p.default, depth + 1);
   const amount = p.amount;
   const priceUsd = typeof amount === "number" ? (p.currency === "USD" ? money(amount) : null) : usd(amount);
   const kind = text(p.type);
@@ -112,10 +111,13 @@ function quote(raw: unknown, depth = 0): { priceUsd: number | null; unit: string
     const name = text(every.unit).toLowerCase();
     return { priceUsd, unit: every.count === 1 ? name : every.count + " " + name + "s" };
   }
-  // Variants often differ in price or unit. Quote them only if they all agree.
-  if (depth < 2 && Array.isArray(p.variants) && p.variants.length) {
-    const [first, ...others] = p.variants.map((v) => quote(record(v).price, depth + 1));
-    if (others.every((q) => q.priceUsd === first!.priceUsd && q.unit === first!.unit)) return first!;
+  // Variants and tiers often differ from the default. Quote one rate only if they all agree.
+  // Tiers without a default can add up, so they have no single rate at all.
+  const list = (raw: unknown) => (Array.isArray(raw) ? raw.map((v) => record(v).price) : []);
+  if (depth < 2 && (p.default !== undefined || !Array.isArray(p.tiers))) {
+    const rates = [...(p.default === undefined ? [] : [p.default]), ...list(p.variants), ...list(p.tiers)];
+    const [first, ...others] = rates.map((rate) => quote(rate, depth + 1));
+    if (first && others.every((q) => q.priceUsd === first.priceUsd && q.unit === first.unit)) return first;
   }
   // An amount without a known unit is not the price of a call.
   return { priceUsd: null, unit: "call" };
