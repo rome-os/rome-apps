@@ -73,6 +73,9 @@ describe("search words", () => {
     expect(words("ig粉丝")).toEqual(["instagram", "followers"]);
     expect(words("ig fans")).toEqual(["instagram", "fans"]);
     expect(words("ig photos")).toEqual(["instagram", "photos"]);
+    expect(words("ig analytics")).toEqual(words("instagram analytics"));
+    expect(words("yt 热门")).toEqual(words("youtube 热门"));
+    expect(words("tt songs")).toEqual(words("tiktok songs"));
     for (const verb of ["search", "find", "lookup"])
       expect(words(verb + " yt subtitles")).toEqual([verb, "youtube", "subtitles"]);
   });
