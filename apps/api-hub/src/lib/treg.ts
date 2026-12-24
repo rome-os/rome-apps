@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote, laterNote, overflowNote, routeNote, usageNote } from "./types.js";
+import { followUpNote, laterNote, overflowNote, priceNote, routeNote, usageNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -213,6 +213,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         : // Only the summary or the result note says that a tool answers with a file, or with one encoded inside JSON.
           // API Hub keeps the first part of a large result, which would leave a broken file.
           /\bbinary\b/i.test(text(r.summary)) ||
+            // It downloads the file itself, not a link to it or a table of results.
+            /^(?:[\w.]+ — )?downloads?\b(?![^.]*\b(?:urls?|links?)\b)[^.]*\b(?:captions?|subtitles?|media|files?|images?|videos?|audio)\b/i.test(
+              text(r.summary),
+            ) ||
             (!linked && /\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary))) ||
             /\binline\b|\bb64|\bbase64\b/i.test(text(result.ttl_note)) ||
             // API Hub never follows a redirect, because it could carry the key to another host.
@@ -237,7 +241,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const answers = fields.some((f) => /^(?:answer|reply)(?:_|$)/i.test(f.key ?? f.name));
   // Or if it can save its results in the account or send them to another address.
   // The option can be nested, or named only in the note of the input that holds it.
-  const forwards = /web_?hook|call_?back_?ur[il]|"save_?to|"notify/i.test(
+  const forwards = /web_?hook|call_?back_?ur[il]|"save_?to|"notify|"mcp_?servers?"/i.test(
     JSON.stringify([input.pathParams, input.queryParams, input.body]),
   );
   const changes = r.scope === "own_account" || agent || answers || forwards || namesChange(nativeId);
@@ -260,6 +264,15 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const usage = settle === "usage" || above;
   const highest = above ? Number(usd) * (worst / base) : cost.fallback !== undefined ? Number(usd) : 0;
   const most = highest > 0 ? ", up to $" + Number(highest.toFixed(6)) : "";
+  // The final charge comes with the answer, the price is unknown, or the note adds something to it.
+  const open =
+    !!text(cost.note) &&
+    cost.type !== "free" &&
+    (rate.priceUsd === null ||
+      cost.reported_charge !== undefined ||
+      /\bplus\b|\bup to (?:about )?\$|\ba floor\b|\balso (?:charge|cost|pay)s?\b|\bno cap\b/i.test(
+        text(cost.note),
+      ));
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
@@ -302,7 +315,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     fields,
     identity,
     limitations: [
-      usage ? (usageNote + most + ". " + text(cost.note)).trim() : (later ? laterNote : "") + text(cost.note),
+      usage
+        ? (usageNote + most + ". " + text(cost.note)).trim()
+        : (later ? laterNote : open ? priceNote : "") + text(cost.note),
       text(input.note),
       // treg refuses these on its own key before anything is charged.
       r.platform_blocked || r.platform_eligible === false

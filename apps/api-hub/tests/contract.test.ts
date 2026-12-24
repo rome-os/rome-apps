@@ -1953,7 +1953,12 @@ test("a treg price that can be exceeded says so where the call is confirmed", ()
 test("ongoing storage and hourly charges of a treg tool are shown at confirmation", () => {
   const notes = (note: string, kind = "action") =>
     extraCharges(
-      treg({ ...agentTool, kind, method: "POST", cost: { type: "per_success", note } }).limitations,
+      treg({
+        ...agentTool,
+        kind,
+        method: "POST",
+        cost: { type: "per_success", currency: "USD", usd: 0, note },
+      }).limitations,
     );
   // Resuming and pausing a sandbox.
   expect(notes("Your account pays the storage used while it was paused, then its hourly rate.")).toHaveLength(
@@ -1961,4 +1966,54 @@ test("ongoing storage and hourly charges of a treg tool are shown at confirmatio
   );
   expect(notes("Your account pays storage while it is paused.")).toHaveLength(1);
   expect(notes("no per-call charge; billed against the API's daily quota")).toEqual([]);
+});
+
+test("a cost note is shown at confirmation when the price can vary or is unknown", () => {
+  const notes = (cost: object) =>
+    extraCharges(
+      treg({
+        ...agentTool,
+        kind: "data",
+        method: "POST",
+        cost: { type: "per_call", currency: "USD", ...cost },
+      }).limitations,
+    );
+  const retry = "A failed attempt retries on the next, up to $0.036.";
+  expect(notes({ usd: 0.0012, note: retry })).toEqual(["The platform says this about the price: " + retry]);
+  expect(notes({ usd: 0.006, note: "A floor: every call pays for tokens with no cap." })).toHaveLength(1);
+  expect(notes({ usd: 0.01, reported_charge: { path: "cost" }, note: "The answer states it." })).toHaveLength(
+    1,
+  );
+  expect(notes({ usd: null, note: "Set by the provider." })).toHaveLength(1);
+  expect(notes({ usd: 0.01, note: "One credit per call." })).toEqual([]);
+  expect(notes({ type: "free", usd: 0, note: "Free, plus nothing else." })).toEqual([]);
+});
+
+test("a treg tool that downloads a file itself is unavailable", () => {
+  const reason = (summary: string) => treg({ ...agentTool, summary }).unsupportedReason;
+  expect(reason("captions.download — Downloads a caption track.")).toBe("output");
+  expect(reason("Download DM Media")).toBe("output");
+  expect(reason("Download bulk enrichment results as JSON or CSV")).toBeUndefined();
+  expect(reason("Download a video as a temporary URL")).toBeUndefined();
+});
+
+test("a fal model that can run remote tools is not a plain read", async () => {
+  const effect = async (tools: object) => {
+    const id = "acme/voice";
+    const ref = (name: string) => ({ $ref: ["#", "components", "schemas", name].join("/") });
+    const schemas = {
+      In: { type: "object", properties: { prompt: { type: "string" }, tools: ref("Tools") } },
+      Tools: { type: "object", properties: tools },
+    };
+    const post = { requestBody: { content: { "application/json": { schema: ref("In") } } } };
+    const raw = {
+      endpoint_id: id,
+      metadata: { display_name: "Voice", category: "speech-to-speech", status: "active" },
+      openapi: { paths: { ["/" + id]: { post } }, components: { schemas } },
+    };
+    reply({ models: [raw] });
+    return (await inspectFal(fal(raw))).entry.effect;
+  };
+  expect(await effect({ mcp_servers: { type: "array" } })).toBe("unknown");
+  expect(await effect({ web_search: { type: "boolean" } })).toBe("read");
 });

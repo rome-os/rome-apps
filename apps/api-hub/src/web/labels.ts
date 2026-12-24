@@ -1,4 +1,12 @@
-import { followUpNote, laterNote, overflowNote, paymentNote, routeNote, usageNote } from "../lib/types";
+import {
+  followUpNote,
+  laterNote,
+  overflowNote,
+  paymentNote,
+  priceNote,
+  routeNote,
+  usageNote,
+} from "../lib/types";
 import type { Candidate } from "../lib/catalog";
 import type { Translate } from "./helpers";
 
@@ -101,6 +109,7 @@ const notes: Record<string, string> = {
 };
 // These notes end with a value from the catalog.
 const openNotes = [
+  [priceNote, "平台对价格的说明："],
   [laterNote, "平台对后续扣费的说明："],
   [usageNote + ", up to ", "实际费用可能高于标价，最高 "],
   [usageNote + ".", "实际费用可能高于标价。"],

@@ -10,7 +10,7 @@ import {
   RequestError,
   text,
 } from "./common.js";
-import { expand, objectFields, split } from "./contract.js";
+import { definitions, expand, objectFields, split } from "./contract.js";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import { query, request, UpstreamError } from "./http.js";
 
@@ -147,6 +147,9 @@ export async function inspectFal(e: Endpoint, key?: string, priced = true) {
   entry.detailed = true;
   entry.upstreamPath = post?.path;
   entry.fields = linked(fields ?? []);
+  // A model that can use the caller's own tools, or call an address back, can do more than read.
+  const contract = JSON.stringify([schema, definitions(schema, open)]);
+  if (/"(?:mcp_?servers?|\w*web_?hook\w*|call_?back_?ur[il])"/i.test(contract)) entry.effect = "unknown";
   if (!fields && !entry.unsupportedReason)
     Object.assign(entry, { supported: false, unsupportedReason: "inputs" });
   let pricing: FalPrice["published"] | null = null;

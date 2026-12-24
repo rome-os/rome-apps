@@ -57,7 +57,7 @@ export function expand(raw: unknown, root: Record<string, unknown>) {
 }
 
 // Every definition that a value refers to, directly or through another one.
-function definitions(raw: unknown, root: Record<string, unknown>) {
+export function definitions(raw: unknown, root: Record<string, unknown>) {
   const found: Record<string, unknown> = {};
   const open = [raw];
   while (open.length) {
