@@ -2184,3 +2184,44 @@ test("streams that never end and two-step purchases are unavailable", () => {
   expect(reason(["purchase"], "Without it, answers 409 with requiresConfirmation")).toBe("output");
   expect(reason(["purchase"], "A finished job answers 409")).toBeUndefined();
 });
+
+test("a free launch of a paid job has no price and says so", () => {
+  const note = "starting a run costs nothing; the run itself bills per result";
+  const job = treg({
+    ...agentTool,
+    cost: { type: "free", usd: 0, value: 0, currency: "USD", unit: "call", note },
+  });
+  expect(job.priceUsd).toBeNull();
+  expect(extraCharges(job.limitations)).toEqual(["The platform says this about the price: " + note]);
+  const status = { type: "free", usd: 0, currency: "USD", unit: "call", note: "Polling is not billed." };
+  expect(treg({ ...agentTool, cost: status }).priceUsd).toBe(0);
+});
+
+test("a body that only the note describes is supplied as a whole", async () => {
+  const input = { bodyType: "json", note: "the whole request body IS the actor's input object" };
+  const tool = { ...listTool, input };
+  const entry = treg(tool);
+  expect(entry).toMatchObject({ supported: true, fields: [{ name: "body", whole: true, required: true }] });
+  const body = { search: "phone case", limit: 1 };
+  await run(
+    entry,
+    () => reply({ endpoint: tool }),
+    { body },
+    () => reply({ ok: true }, { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(sent().body).toEqual(body);
+});
+
+test("an input that raises the price is named at confirmation", () => {
+  const priced = (note: string) => {
+    const input = { bodyType: "json", body: { state: { type: "string", note } } };
+    const cost = { type: "per_success", unit: "call", currency: "USD", usd: 0.0016 };
+    const entry = treg({ ...listTool, input, cost });
+    return { from: entry.startingPrice, notes: extraCharges(entry.limitations) };
+  };
+  expect(priced("US state code; adds 2 credits")).toEqual({
+    from: true,
+    notes: ["The platform says this input can cost more: state (US state code; adds 2 credits)"],
+  });
+  expect(priced("US state code; no extra credits")).toEqual({ from: undefined, notes: [] });
+});

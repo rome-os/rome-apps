@@ -4,6 +4,7 @@ import {
   overflowNote,
   paymentNote,
   feeNote,
+  inputNote,
   priceNote,
   routeNote,
   usageNote,
@@ -110,6 +111,7 @@ const notes: Record<string, string> = {
 };
 // These notes end with a value from the catalog.
 const openNotes = [
+  [inputNote, "平台说明，填写这个参数可能加价："],
   [feeNote, "每次调用另收固定费用："],
   [priceNote, "平台对价格的说明："],
   [laterNote, "平台对后续扣费的说明："],

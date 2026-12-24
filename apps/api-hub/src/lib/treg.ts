@@ -1,6 +1,15 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote, laterNote, overflowNote, feeNote, priceNote, routeNote, usageNote } from "./types.js";
+import {
+  followUpNote,
+  laterNote,
+  overflowNote,
+  feeNote,
+  inputNote,
+  priceNote,
+  routeNote,
+  usageNote,
+} from "./types.js";
 import {
   blockRate,
   dollars,
@@ -106,11 +115,18 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const priceBasis = callRate.safeParse({ unit: "call", per: 1, ...cost }).data;
   // Routed tools publish 0 if their providers' prices were never summarized. That is not free.
   const unstated = cost.varies === true && !cost.usd;
-  const rate = unstated
-    ? { priceUsd: null, unit: "call" }
-    : priceBasis
-      ? { priceUsd: money(cost.usd), unit: priceBasis.unit }
-      : discoveryRate(cost);
+  // Only the start of a background job is free here. What the job itself costs is not published.
+  const launch =
+    cost.type === "free" &&
+    /\bitself\b[^.;]*\b(?:bills?|billed|charges?|costs?)\b|\b(?:starting|launching) (?:a|the) (?:run|job)\b/i.test(
+      text(cost.note),
+    );
+  const rate =
+    unstated || launch
+      ? { priceUsd: null, unit: "call" }
+      : priceBasis
+        ? { priceUsd: money(cost.usd), unit: priceBasis.unit }
+        : discoveryRate(cost);
   const fixed = priceBasis?.type === "per_call" && !priceBasis.varies;
   // With its own account full, treg can relay a call through another service at that service's price.
   const relayed = r.overflow_price_usd;
@@ -133,20 +149,27 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     Object.keys(body).length > 0 &&
     !single &&
     (Array.isArray(example) || /\bbody is a JSON array\b/i.test(text(input.note)));
-  const bodyFields = listed
-    ? [listBody(body, example)]
-    : !single
-      ? slot(body, "body")
-      : body.type === "object" && Object.keys(properties).length
-        ? slot(properties, "body").map((f) => (required.includes(f.name) ? { ...f, required: true } : f))
-        : // Without named inputs, the caller supplies the body itself.
-          [
-            {
-              ...readField("body", body, "body", body.required === true),
-              type: "json",
-              whole: true as const,
-            },
-          ];
+  // Some only say in the note that the body is an object of the caller's own making.
+  const free =
+    input.body === undefined &&
+    text(input.bodyType) === "json" &&
+    /\b(?:whole|entire) (?:request )?body is\b/i.test(text(input.note));
+  const bodyFields = free
+    ? [{ ...readField("body", { type: "object", example }, "body", true), whole: true as const }]
+    : listed
+      ? [listBody(body, example)]
+      : !single
+        ? slot(body, "body")
+        : body.type === "object" && Object.keys(properties).length
+          ? slot(properties, "body").map((f) => (required.includes(f.name) ? { ...f, required: true } : f))
+          : // Without named inputs, the caller supplies the body itself.
+            [
+              {
+                ...readField("body", body, "body", body.required === true),
+                type: "json",
+                whole: true as const,
+              },
+            ];
   const encoding = text(input.queryArrayEncoding);
   const unknownEncoding = !!encoding && encoding !== "comma" && encoding !== "json";
   // Without items, a repeated or comma-separated list would vanish from the address.
@@ -288,7 +311,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // The final charge comes with the answer, the price is unknown, or the note adds something to it.
   const open =
     !!text(cost.note) &&
-    cost.type !== "free" &&
+    (cost.type !== "free" || launch) &&
     (rate.priceUsd === null ||
       cost.reported_charge !== undefined ||
       additive ||
@@ -304,6 +327,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // Charged once per call on top of the rate, in the same currency.
   const fee =
     typeof cost.call_fee === "number" && Number(base) > 0 ? cost.call_fee * (Number(usd) / Number(base)) : 0;
+  const dearer = fields.filter((f) =>
+    /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i.test(f.description ?? ""),
+  );
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
@@ -330,6 +356,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     ...(overflow !== undefined ||
     route ||
     additive ||
+    dearer.length > 0 ||
     cost.display_suffix === "+" ||
     record(cost.display).variable === true
       ? { startingPrice: true as const }
@@ -361,6 +388,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
         : "",
       fee > 0 ? feeNote + "$" + Number(fee.toFixed(6)) : "",
+      ...dearer.map((f) => inputNote + f.name + " (" + f.description!.slice(0, 200) + ")"),
       route ? routeNote + route : "",
       followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
