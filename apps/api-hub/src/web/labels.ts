@@ -31,6 +31,11 @@ export function headings(e: Pick<Candidate, "name" | "description" | "operation"
 export function unsupportedText(e: Pick<Candidate, "unsupportedReason">, t: Translate) {
   if (e.unsupportedReason === "retired")
     return t("平台已停用或下架这个接口。", "The platform has retired or disabled this endpoint.");
+  if (e.unsupportedReason === "output")
+    return t(
+      "这个接口直接返回文件内容，目前不支持。",
+      "This endpoint returns a file instead of JSON, which is not supported.",
+    );
   if (e.unsupportedReason === "files")
     return t(
       "这个接口需要上传文件，目前不支持。",

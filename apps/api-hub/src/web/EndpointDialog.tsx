@@ -23,6 +23,7 @@ import { keepInput, parseInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import {
   ApiError,
+  fits,
   keepOrder,
   previewOrder,
   refused,
@@ -229,6 +230,10 @@ export function EndpointDialog({
         approvalOnly: !preview.decision.auto,
         ...(preview.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
       };
+      if (!fits(next))
+        throw new Error(
+          t("参数内容过长，请缩短后再运行。", "The inputs are too large. Shorten them and run again."),
+        );
       keepOrder(next);
       setOrder(next);
       await place(next);

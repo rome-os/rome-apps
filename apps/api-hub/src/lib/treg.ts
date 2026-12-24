@@ -11,6 +11,7 @@ import {
   record,
   RequestError,
   text,
+  namesChange,
 } from "./common.js";
 import { distinct, malformed, readField, split } from "./contract.js";
 import { request, query } from "./http.js";
@@ -148,25 +149,27 @@ export function treg(value: unknown): Endpoint {
       ? ("retired" as const)
       : bodyType === "multipart"
         ? ("files" as const)
-        : !method ||
-            (bodyType && bodyType !== "json") ||
-            unreadable ||
-            needsHeader ||
-            unknownEncoding ||
-            ambiguous ||
-            unsendable ||
-            unfilled ||
-            (method !== "GET" && !Object.keys(input).length)
-          ? ("inputs" as const)
-          : undefined;
+        : // Only the summary says that a tool answers with a file instead of JSON.
+          /\bbinary\b/i.test(text(r.summary))
+          ? ("output" as const)
+          : !method ||
+              (bodyType && bodyType !== "json") ||
+              unreadable ||
+              needsHeader ||
+              unknownEncoding ||
+              ambiguous ||
+              unsendable ||
+              unfilled ||
+              (method !== "GET" && !Object.keys(input).length)
+            ? ("inputs" as const)
+            : undefined;
   // treg labels every tool. Actions and account changes write. Data tools read, except that
   // some create or change records in the account. Their scope or name says so, but their kind does not.
-  const changes =
-    r.scope === "own_account" ||
-    /(?:^|[._-])(?:create|update|upsert|delete|remove|add|send)(?:[._-]|$)/.test(nativeId);
+  const changes = r.scope === "own_account" || namesChange(nativeId);
   const effect =
     // An account tool can delete or restart something through a GET parameter.
-    (kind === "data" && method === "POST" && changes) || (kind === "account" && method === "GET")
+    (kind === "data" && method === "POST" && changes) ||
+    (method === "GET" && (kind === "account" || (kind !== "action" && namesChange(nativeId))))
       ? "unknown"
       : (kind !== "action" && method === "GET") ||
           (method === "POST" && (kind === "data" || kind === "routed"))
@@ -333,6 +336,8 @@ export async function runTreg(
   const pending =
     res.headers.has("X-Treg-Async") ||
     (res.status === 202 && (res.headers.has("X-Treg-Reserved-Micro") || e.provider === "dynamic"));
+  // On a pending job both headers state the amount treg holds, not a charge.
+  const held = pending ? Number(header("Reserved-Micro") ?? cost) : 0;
   const failed =
     res.headers.has("X-Treg-Upstream-Failed") ||
     header("Result-State") === "empty" ||
@@ -413,6 +418,7 @@ export async function runTreg(
     biller: fallback ? "treg (fallback)" : charge !== null ? "treg" : undefined,
     remoteId,
     provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,
+    ...(Number.isSafeInteger(held) && held > 0 ? { reserved: held } : {}),
     ...(pending ? { retryAfter: interval(res.headers.get("X-Treg-Async")) } : {}),
     data,
   };

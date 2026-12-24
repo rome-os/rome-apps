@@ -11,6 +11,7 @@ import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
 import { endpoints, sync } from "../src/db/schema";
 import { keepInput, parseInput } from "../src/web/result";
+import { fits } from "../src/web/submit";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -919,4 +920,62 @@ test("a fal rate below one microdollar is quoted per block and stays part of the
   expect(fine.price).toEqual([null, "token"]);
   expect((await at(1.33456789e-12)).quote).not.toBe(fine.quote);
   expect((await at(0.04)).price).toEqual([0.04, "token"]);
+});
+
+test("a Monid price matrix is quoted only if every variant agrees", () => {
+  const per = (value: number, unit: string) => ({
+    price: { type: "PER_UNIT", amount: { value, currency: "USD" }, per: 1, unit },
+  });
+  const quoted = (...variants: object[]) => {
+    const amount = { value: 0.042, currency: "USD" };
+    const { priceUsd, unit, fixed } = monid(
+      { ...metered, price: { type: "PER_UNIT_MATRIX", amount, selectors: [], variants } },
+      true,
+    );
+    expect(fixed).toBe(false);
+    return [priceUsd, unit];
+  };
+  expect(quoted(per(0.042, "second"), per(0.14, "second"))).toEqual([null, "call"]);
+  expect(quoted(per(0.042, "second"), per(0.042, "second"))).toEqual([0.042, "second"]);
+  expect(quoted()).toEqual([null, "call"]);
+});
+
+test("a GET that registers something is not a declared read", () => {
+  const path = "/api/v1/tiktok/web/device_register";
+  expect(monid({ ...metered, method: "GET", endpoint: path }, true).effect).toBe("unknown");
+  expect(
+    monid({ ...metered, method: "GET", endpoint: "/Users/swan38/projects/4ee93c66-registry/search" }, true)
+      .effect,
+  ).toBe("read");
+  const tool = { ...listTool, method: "GET", input: {} };
+  expect(treg({ ...tool, id: "acme.douyin-app-v3-register-device" }).effect).toBe("unknown");
+  expect(treg({ ...tool, id: "acme.companies.registry.search" }).effect).toBe("read");
+  expect(treg({ ...tool, id: "acme.app-to-send-message", kind: "action" }).effect).toBe("write");
+});
+
+test("a pending treg job holds the amount treg reserved", async () => {
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () =>
+      reply(
+        {},
+        { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}", "X-Treg-Reserved-Micro": "100000" } },
+      ),
+  );
+  expect(result).toMatchObject({ status: "pending", estimateUsd: 0.1, actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.1, spentUsd: 0 });
+});
+
+test("a treg tool that answers with a file says so", () => {
+  const summary = "Retrieve the generated binary video content after a task completes.";
+  expect(treg({ ...listTool, summary }).unsupportedReason).toBe("output");
+});
+
+test("an order that outgrows the request limit is caught before it is sent", () => {
+  const order = (size: number) => ({ requestId: "r", input: { text: "x".repeat(size) } });
+  expect(fits(order(60000))).toBe(true);
+  expect(fits(order(65520))).toBe(false);
+  expect(fits({ input: { text: "汉".repeat(30000) } })).toBe(false);
 });

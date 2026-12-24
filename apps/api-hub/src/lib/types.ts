@@ -47,7 +47,7 @@ export type Endpoint = {
   // What the platform says the call does. Anything it leaves open stays unknown.
   effect: "read" | "write" | "unknown";
   supported: boolean;
-  unsupportedReason?: "retired" | "inputs" | "files";
+  unsupportedReason?: "retired" | "inputs" | "files" | "output";
   priceUsd: number | null;
   priceBasis?: { type: "per_call" | "per_success"; unit: "call"; per: 1; varies?: boolean };
   unit: string;
@@ -59,6 +59,8 @@ export type Endpoint = {
   arrayEncoding?: "comma" | "json";
   upstreamPath?: string;
 };
+// The largest request the dashboard API accepts.
+export const maxRequestBytes = 65536;
 export type Policy = {
   dailyUsd: number | null;
   weeklyUsd: number | null;
@@ -92,6 +94,8 @@ export type Outcome = {
   remoteId?: string;
   // Seconds the platform asks to wait before the next status check.
   retryAfter?: number;
+  // Microdollars the platform holds for a pending job. This is not a charge.
+  reserved?: number;
   monidEvidence?: Partial<MonidEvidence>;
   provider?: string;
   biller?: string;

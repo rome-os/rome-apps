@@ -30,7 +30,7 @@ Labels in **Explore** describe the route as it stands for you:
 | Ready | The platform is connected and the budget allows the call. |
 | Connect … | The platform has no active key. |
 | Blocked by budget | The current spending policy refuses the call. |
-| Unavailable | The platform retired the endpoint, publishes no inputs that API Hub can read and send, or needs a file upload. **About** says which. |
+| Unavailable | The platform retired the endpoint, publishes no inputs that API Hub can read and send, needs a file upload, or returns a file instead of JSON. **About** says which. |
 
 A badge such as **treg & TikHub** names the gateway account first, then the service behind it when it is known and different. Hover over it to see who bills you and who provides the service. Names, descriptions and parameters come from the platform catalogs as published.
 
@@ -41,7 +41,7 @@ API Hub maintains one adapter per platform and no list of endpoints. Every endpo
 | Platform | Inputs | Price | Effect |
 | --- | --- | --- | --- |
 | fal | OpenAPI schema of the model | Account unit price | Generates output only |
-| Monid | JSON Schema from an authenticated inspection | Published price | HTTP method. A POST stays unknown |
+| Monid | JSON Schema from an authenticated inspection | Published price, if it is a single rate | HTTP method and name. A POST stays unknown |
 | treg | Input definitions in the catalog | Published cost | Tool kind, scope and HTTP method |
 
 Basic types, choices, ranges and required values are checked before sending. The provider checks patterns and nested values. The dashboard asks for one extra confirmation if a call writes something or the platform does not say. Only a declared read with a fixed, capped price can run without approval. Prices come from the platforms and can differ from the final charge.

@@ -11,6 +11,7 @@ import {
   record,
   RequestError,
   text,
+  namesChange,
 } from "./common.js";
 import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
@@ -111,7 +112,13 @@ function quote(raw: unknown, depth = 0): { priceUsd: number | null; unit: string
     const name = text(every.unit).toLowerCase();
     return { priceUsd, unit: every.count === 1 ? name : every.count + " " + name + "s" };
   }
-  return { priceUsd, unit: "call" };
+  // Variants often differ in price or unit. Quote them only if they all agree.
+  if (depth < 2 && Array.isArray(p.variants) && p.variants.length) {
+    const [first, ...others] = p.variants.map((v) => quote(record(v).price, depth + 1));
+    if (others.every((q) => q.priceUsd === first!.priceUsd && q.unit === first!.unit)) return first!;
+  }
+  // An amount without a known unit is not the price of a call.
+  return { priceUsd: null, unit: "call" };
 }
 export function monid(value: unknown, live = false): Endpoint {
   const r = record(value),
@@ -187,7 +194,14 @@ export function monid(value: unknown, live = false): Endpoint {
     fields,
     detailed: live,
     // Monid publishes the HTTP method but not whether a POST changes anything.
-    effect: method === "GET" ? "read" : ["PUT", "PATCH", "DELETE"].includes(method) ? "write" : "unknown",
+    effect:
+      method === "GET"
+        ? namesChange(path)
+          ? "unknown"
+          : "read"
+        : ["PUT", "PATCH", "DELETE"].includes(method)
+          ? "write"
+          : "unknown",
     supported: !unsupportedReason,
     unsupportedReason,
     limitations,

@@ -524,6 +524,7 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
+          reserved: outcome.reserved ?? current.reserved,
           pollUntil: outcome.retryAfter ? Date.now() + outcome.retryAfter * 1000 : undefined,
           ...outcome.monidEvidence,
           monidPollState: remainingPollState(current, outcome),

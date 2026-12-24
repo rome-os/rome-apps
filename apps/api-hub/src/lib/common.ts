@@ -59,6 +59,9 @@ export function blockRate(usd: number, unit: string, blocks: number[]) {
   }
   return { priceUsd: null, unit };
 }
+// Verbs in a published name that say a call changes something, whatever its HTTP method.
+export const namesChange = (name: string) =>
+  /(?:^|[./_-])(?:create|update|upsert|delete|remove|add|send|register)(?:[./_-]|$)/i.test(name);
 export const makeRoute = (gateway: Gateway, nativeId: string) => gateway + ":" + nativeId;
 export const text = (val: unknown) => (typeof val === "string" ? val.trim().slice(0, 600) : "");
 export const object = z.record(z.string(), z.unknown());

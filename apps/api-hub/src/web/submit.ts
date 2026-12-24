@@ -1,3 +1,4 @@
+import { maxRequestBytes } from "../lib/types";
 import type { RunView } from "./ResultView";
 
 export class ApiError extends Error {
@@ -34,6 +35,10 @@ export async function previewOrder<T>(api: Api, order: Record<string, unknown>, 
   const preview = await api<T>("call", { ...order, dryRun: true });
   return isOpen() ? preview : undefined;
 }
+
+// The order is a little larger than its preview. Check it while the inputs can still be edited.
+export const fits = (order: Record<string, unknown>) =>
+  new TextEncoder().encode(JSON.stringify({ ...order, dryRun: false })).length <= maxRequestBytes;
 
 // Submits one order and approves it, because pressing Run is the guardian's approval.
 // Throws a refusal only when nothing was sent. After any other error the outcome is

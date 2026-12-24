@@ -16,7 +16,7 @@ import {
   unsent,
 } from "../lib/runs.js";
 import { waitingForRome } from "../lib/approvals.js";
-import { gateways } from "../lib/types.js";
+import { gateways, maxRequestBytes } from "../lib/types.js";
 
 const gateway = z.enum(gateways);
 const secret = z
@@ -48,7 +48,7 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
         )?.[1];
         if (req.method !== "POST" || contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
           throw new RequestError("Use JSON POST.", 415);
-        if ((req.body?.byteLength ?? 0) > 65536) throw new RequestError("Input too large.", 413);
+        if ((req.body?.byteLength ?? 0) > maxRequestBytes) throw new RequestError("Input too large.", 413);
         const args: unknown = JSON.parse(new TextDecoder().decode(req.body));
         switch (route) {
           case "search":
