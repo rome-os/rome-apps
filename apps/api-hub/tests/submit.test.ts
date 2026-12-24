@@ -26,6 +26,12 @@ vi.mock("../src/lib/balance", async (orig) => ({
   ...(await orig<typeof import("../src/lib/balance")>()),
   readBalancesSoon: () => undefined,
 }));
+// Monid's resource list is read beside an inspection and tested on its own.
+const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined }));
+vi.mock("../src/lib/resources", async (orig) => ({
+  ...(await orig<typeof import("../src/lib/resources")>()),
+  monidResources: async () => owned.list,
+}));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
   masterKey: () => Buffer.alloc(32, 1),
@@ -420,4 +426,17 @@ test("a changed input definition drops the value typed for the old one", () => {
   expect(keepInput(values, before, before)).toEqual(values);
   const choice = [field("title", "string", { enum: ["a", "b"] })];
   expect(keepInput(values, before, choice)).toEqual({});
+});
+
+test("a corrected query finds the same routes as the correct one", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
+  );
+  upsert(db(), [route("/douyin/a", "subtitles"), route("/youtube/b", "subtitles")]);
+  const find = (query: string) => search(db(), searchSchema.parse({ query }), decisions(db()));
+  const typo = await find("yt subtitels");
+  expect(typo.corrected).toBe("youtube subtitles");
+  expect(typo.results.map((r) => r.name)).toEqual(["/youtube/b"]);
+  expect((await find("yt subtitles")).results.map((r) => r.name)).toEqual(["/youtube/b"]);
 });

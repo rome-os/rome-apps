@@ -12,6 +12,7 @@ export function decisionText(reason: string, t: Translate) {
     "Price meets or exceeds the automatic approval threshold": "价格达到或超过免确认阈值",
     "Confirm a call that may change data": "可能会修改数据，需要确认",
     "This endpoint cannot run here.": "这个接口不能在这里运行",
+    "Confirm access to your own account": "会访问你自己账户里的内容，需要确认",
     "Confirm uncertain final cost": "最终费用不确定，需要确认",
     "Within spending policy": "符合自动调用条件",
     "Insufficient remaining budget.": "剩余预算不足",

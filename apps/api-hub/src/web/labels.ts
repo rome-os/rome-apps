@@ -89,6 +89,9 @@ const notes: Record<string, string> = {
   "Paid fallback to Monid is disabled.": "已关闭 Monid 付费回退。",
   "The listed rate covers Monid only. A workspace key may bill the upstream account separately.":
     "标价只含 Monid 的费用。使用工作区密钥时，上游账户可能另行扣费。",
+  "This works on data or resources in your own account.": "这个接口会访问你自己账户里的数据或资源。",
+  "What this creates or starts keeps costing money until you release it.":
+    "创建或启动的资源会持续计费，直到你释放它。",
   "Listing unavailable at last check.": "上次检查时该接口已不可用。",
 };
 export const noteText = (note: string, t: Translate) =>

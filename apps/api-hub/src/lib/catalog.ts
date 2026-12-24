@@ -425,11 +425,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
       !lookupWord.test(word) &&
       !db.get(sql`select 1 from api_hub__search where api_hub__search match ${'"' + word + '"*'} limit 1`);
     let dictionary: Map<string, number> | undefined;
-    return [
-      ...new Set(
-        typed.map((word) => (unknown(word) ? correct(word, (dictionary ??= vocabulary(db))) : word)),
-      ),
-    ];
+    const fixed = typed.map((word) =>
+      unknown(word) ? correct(word, (dictionary ??= vocabulary(db))) : word,
+    );
+    // A corrected word can show that the word before it abbreviates a platform.
+    return fixed.join(" ") === typed.join(" ") ? typed : words(fixed.join(" "));
   }
   let tokens = effective();
   let rows = browsing ? { items: [], limited: false } : local(db, tokens, args);

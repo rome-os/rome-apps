@@ -50,6 +50,8 @@ export type Endpoint = {
   detailed: boolean;
   // What the platform says the call does. Anything it leaves open stays unknown.
   effect: "read" | "write" | "unknown";
+  // It works on something the connected account owns, so it is not a public read.
+  private?: true;
   supported: boolean;
   unsupportedReason?: "retired" | "inputs" | "files" | "output";
   priceUsd: number | null;

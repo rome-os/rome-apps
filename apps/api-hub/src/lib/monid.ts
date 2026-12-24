@@ -15,6 +15,7 @@ import {
 } from "./common.js";
 import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
+import { monidResources } from "./resources.js";
 
 export const monidPlatformBiller = "Monid";
 export const workspaceKeySuffix = " (workspace key)";
@@ -219,6 +220,8 @@ export async function monidPage(q: string, cursor?: string) {
   );
   return { rows: z.array(z.unknown()).parse(row.items), cursor: text(row.cursor) || null };
 }
+const privateNote = "This works on data or resources in your own account.";
+const ongoingNote = "What this creates or starts keeps costing money until you release it.";
 export async function inspectMonid(e: Endpoint, key: string) {
   const { row } = await request("monid", "/v1/inspect", key, {
     provider: e.provider,
@@ -226,7 +229,24 @@ export async function inspectMonid(e: Endpoint, key: string) {
   });
   const entry = monid(row, true);
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
-  return { entry, schema: row.input, pricing: row.price };
+  const resources = await monidResources();
+  const owned = resources?.get(entry.nativeId);
+  // Some account lists are missing from Monid's resource list, but their description says whose they are.
+  if (!resources || owned || /\b(?:you own|your)\b/i.test(entry.description)) {
+    entry.private = true;
+    entry.limitations.push(privateNote);
+  }
+  if (owned?.changes) entry.effect = "write";
+  if (!owned?.ongoing.length) return { entry, schema: row.input, pricing: row.price };
+  // The call price says nothing about what the resource costs afterwards.
+  Object.assign(entry, {
+    fixed: false,
+    startingPrice: true,
+    platformBillingConfirmed: false,
+    biller: entry.biller === monidPlatformBiller ? monidMeteredBiller : entry.biller,
+  });
+  entry.limitations.push(ongoingNote);
+  return { entry, schema: row.input, pricing: { price: row.price, ongoing: owned.ongoing } };
 }
 // An omitted history is valid. A partial history can hide an upstream charge
 // even when the last attempt clearly used Monid's key.

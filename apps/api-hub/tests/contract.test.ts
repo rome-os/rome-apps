@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applyMigration, testDb } from "./sqlite";
 import { setAccount } from "../src/lib/accounts";
-import { budget, decisions } from "../src/lib/budget";
+import { budget, check, decisions } from "../src/lib/budget";
 import { inspect, rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
 import { distinct, objectFields, readField, split, validate } from "../src/lib/contract";
 import { balanceView, readBalance } from "../src/lib/balance";
 import { fal, falBalance, inspectFal } from "../src/lib/fal";
-import { monid, monidBalance } from "../src/lib/monid";
+import { inspectMonid, monid, monidBalance } from "../src/lib/monid";
+import { readResources } from "../src/lib/resources";
 import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
@@ -15,6 +16,12 @@ import { keepInput, parseInput } from "../src/web/result";
 import { fits } from "../src/web/submit";
 import { price as approvalPrice } from "../src/lib/approval-text";
 
+// Monid's resource list is read beside an inspection and tested on its own.
+const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined }));
+vi.mock("../src/lib/resources", async (orig) => ({
+  ...(await orig<typeof import("../src/lib/resources")>()),
+  monidResources: async () => owned.list,
+}));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
   masterKey: () => Buffer.alloc(32, 1),
@@ -1475,4 +1482,54 @@ test.each([
   );
   expect(result).toMatchObject({ status: "ok" });
   expect((result as { data?: unknown }).data).toEqual(data);
+});
+
+test("Monid endpoints on owned resources are not public reads and show ongoing costs", async () => {
+  const resource = (name: string, pricing: object, endpoints: [string, string[]][]) => ({
+    provider: "acme",
+    displayName: name,
+    pricing,
+    endpoints: endpoints.map(([endpoint, effects]) => ({ endpoint, effects })),
+  });
+  owned.list = readResources([
+    resource("Machine", { rent: null, rateCard: [{ label: "disk", ratePerUnit: 0.1, per: "GB" }] }, [
+      ["/machines", ["create"]],
+      ["/list-messages", ["read"]],
+    ]),
+    resource("Voice", { rent: null, rateCard: [] }, [["/voices", ["create"]]]),
+  ]);
+  try {
+    setAccount(db(), "monid", "mock-provider-test-only", true);
+    const policy = { ...budget(db()).policy, allowReads: true, autoBelowUsd: 1 };
+    sqlite.sqlite.prepare("insert into api_hub__settings(id,policy) values(1,?)").run(JSON.stringify(policy));
+    const inspected = async (endpoint: string, extra: object = {}) => {
+      const price = { type: "PER_CALL", amount: { value: 0, currency: "USD" } };
+      const contract = { ...metered, method: "GET", input: {}, price, endpoint, ...extra };
+      reply(contract);
+      const { entry, pricing } = await inspectMonid(monid(contract), "k");
+      return { entry, pricing, decision: check(entry, budget(db())) };
+    };
+    expect((await inspected("/posts")).decision.auto).toBe(true);
+    for (const [endpoint, extra] of [
+      ["/list-messages", {}],
+      ["/list-inboxes", { description: "List the inboxes you own." }],
+    ] as const)
+      expect((await inspected(endpoint, extra)).decision).toMatchObject({
+        auto: false,
+        reason: "Confirm access to your own account",
+      });
+    const machine = await inspected("/machines", { method: "POST" });
+    expect(machine.entry).toMatchObject({ effect: "write", fixed: false, startingPrice: true });
+    expect(machine.decision.bounded).toBe(false);
+    expect(machine.pricing).toMatchObject({ ongoing: [{ resource: "Machine" }] });
+    expect((await inspected("/voices", { method: "POST" })).entry).toMatchObject({
+      effect: "write",
+      fixed: true,
+    });
+    // Without the list, nothing runs automatically.
+    owned.list = undefined;
+    expect((await inspected("/posts")).decision.auto).toBe(false);
+  } finally {
+    owned.list = new Map();
+  }
 });
