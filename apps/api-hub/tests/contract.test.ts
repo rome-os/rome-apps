@@ -2757,6 +2757,20 @@ test("paid checks stay counted when a failed treg task is refunded", async () =>
     countedUsd: 0.102,
   });
   expect(budget(db()).daily.heldUsd).toBe(0.102);
+  // Checks of this job cost money, so they stop while spending is paused or a limit is reached.
+  const policy = budget(db()).policy;
+  const use = (change: object) =>
+    sqlite.sqlite
+      .prepare("insert or replace into api_hub__settings(id, policy) values(1, ?)")
+      .run(JSON.stringify({ ...policy, ...change }));
+  for (const change of [{ paused: true }, { dailyUsd: 0 }]) {
+    use(change);
+    sqlite.sqlite.exec("update api_hub__runs set poll_until = 0");
+    const before = fetcher.mock.calls.length;
+    expect(await getRun(db(), runId)).toMatchObject({ status: "pending" });
+    expect(fetcher.mock.calls.length).toBe(before);
+  }
+  use({});
   expect(await check({ state: "failed", billed: false, response: { cost_micro: 500 } })).toMatchObject({
     status: "failed",
     actualUsd: 0.0025,
@@ -2785,4 +2799,18 @@ test("a large task result is read, and one that is too large ends the checks", a
   };
   expect(await finished(1500000)).toMatchObject({ status: "ok", data: { truncated: true } });
   expect(await finished(9000000)).toMatchObject({ status: "unknown", remoteId: "c1", countedUsd: 0.1 });
+});
+
+test("the delay from reading a first treg answer is used before the first check", async () => {
+  const { runId } = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => {
+      reply({ id: "x" }, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}" } });
+      reply({ call_id: "c1", state: "pending", retry_after: 60 });
+    },
+  );
+  const row = sqlite.sqlite.prepare("select poll_until - submitted as wait from api_hub__runs where id = ?");
+  expect(Number((row.all(runId)[0] as { wait: number }).wait)).toBeGreaterThanOrEqual(60000);
 });

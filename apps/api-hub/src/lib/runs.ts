@@ -580,6 +580,14 @@ export async function getRun(db: DrizzleDb, runId: string) {
   const row = find(db, runId);
   if (!row.remoteId || row.status !== "pending") return view(row);
   if (row.gateway === "treg") {
+    // Checks are normally free. Once one of this job was charged, more of them follow the spending rules.
+    if (row.pollCost) {
+      const { policy, daily, weekly } = budget(db);
+      const spent = [daily, weekly].some(
+        (period) => period.limitUsd !== null && period.spentUsd + period.heldUsd >= period.limitUsd,
+      );
+      if (policy.paused || spent) return view(row);
+    }
     // Claim the check, so that readers share one. A failed check waits this long too.
     // recordReceipt then stores when the platform wants the next one.
     const now = Date.now();

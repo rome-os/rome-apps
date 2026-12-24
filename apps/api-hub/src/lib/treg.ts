@@ -695,7 +695,9 @@ async function checkTask(e: Endpoint, key: string, remote: string): Promise<Outc
 async function firstAnswer(key: string, remote: string, raw: string) {
   try {
     const { row } = await request("treg", "/tasks/" + remote, key, new RawBody(raw));
-    return row.call_id === remote ? { state: text(row.state), unbilled: unbilled(row.billed) } : undefined;
+    return row.call_id === remote
+      ? { state: text(row.state), unbilled: unbilled(row.billed), retryAfter: row.retry_after }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -840,7 +842,15 @@ export async function runTreg(
     remoteId,
     provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,
     ...(Number.isSafeInteger(held) && held > 0 ? { reserved: held } : {}),
-    ...(pending ? { retryAfter: interval(res.headers.get("X-Treg-Async")) } : {}),
+    ...(pending
+      ? {
+          // A routed answer states the delay only when its first answer is read.
+          retryAfter:
+            typeof first?.retryAfter === "number"
+              ? delay(first.retryAfter)
+              : interval(res.headers.get("X-Treg-Async")),
+        }
+      : {}),
     data: receipt ?? data,
   };
 }
