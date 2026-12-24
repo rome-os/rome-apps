@@ -33,6 +33,7 @@ const tool = () => ({
 const routeId = treg(tool()).routeId;
 const db = () => sqlite.db.connection;
 
+let signedIn = true;
 async function api<T>(path: string, args?: unknown): Promise<T> {
   const ctx = { db: sqlite.db, runAction: vi.fn() } as unknown as RomeAppContext;
   const res = (await createApiHandler(ctx).handle({
@@ -40,11 +41,11 @@ async function api<T>(path: string, args?: unknown): Promise<T> {
     method: "POST",
     headers: { "content-type": "application/json" },
     query: new URLSearchParams(),
-    caller: { kind: "guardian", via: "cookie" },
+    caller: signedIn ? { kind: "guardian", via: "cookie" } : undefined,
     body: Buffer.from(JSON.stringify(args)),
   } as unknown as RomeAppApiRequest)) as Response;
   const value = await res.json();
-  if (!res.ok) throw new ApiError(res.status, value.error);
+  if (!res.ok) throw new ApiError(res.status, value.error, value.unsent === true);
   return value as T;
 }
 const input = { video_id: "7448118827402972455" };
@@ -55,6 +56,7 @@ async function order() {
 beforeEach(() => {
   sqlite = testDb();
   usd = 0.002;
+  signedIn = true;
   sent = 0;
   onInspect = undefined;
   setAccount(db(), "treg", "mock-provider-test-only", true);
@@ -206,6 +208,37 @@ test("an approval stored by 0.1.0 still matches unchanged terms", async () => {
   expect(quoteOf(e)).not.toBe(hash);
 });
 
+test("a retry refused before the lookup keeps the request open", async () => {
+  const placed = await order();
+  // The charge went through, but its response was lost.
+  await submitOrder(api, placed);
+  signedIn = false;
+  const error = await submitOrder(api, placed).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 403 });
+  expect(refused(error)).toBe(false);
+  signedIn = true;
+  expect(await submitOrder(api, placed)).toMatchObject({ status: "ok", actualUsd: 0.002 });
+  const reused = await submitOrder(api, { ...placed, input: { video_id: "1" } }).catch((e: unknown) => e);
+  expect(refused(reused)).toBe(false);
+  expect(sent).toBe(1);
+});
+
+test("a failed price check is known not to have sent anything", async () => {
+  const placed = await order();
+  onInspect = () => Promise.reject(new TypeError("offline"));
+  const error = await submitOrder(api, placed).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 502 });
+  expect(refused(error)).toBe(true);
+});
+
+test("inspection reports the current availability", async () => {
+  const availability = async () => (await api<{ availability: string }>("inspect", { routeId })).availability;
+  upsert(db(), [{ ...treg(tool()), supported: false }]);
+  expect(await availability()).toBe("callable");
+  setAccount(db(), "treg", null, true);
+  expect(await availability()).toBe("connect");
+});
+
 test("an unreadable status after a conflict stays unknown", async () => {
   const conflict = async <T>(path: string) => {
     if (path === "call") return { runId: "r", status: "approval" } as T;
@@ -271,4 +304,39 @@ test("the words typed rank above their synonyms in descriptions", async () => {
     "subtitles",
   ]);
   expect((await find("youtube subtitles")).results[0]?.description).toBe("subtitles");
+});
+
+test("synonyms never crowd out the words typed", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
+  );
+  const many = (make: (i: number) => string) => Array.from({ length: 500 }, (_, i) => route(make(i), "x"));
+  upsert(db(), [...many((i) => "/profile/aa/bb/cc/r" + i), ...many((i) => "/users/accounts/creator/r" + i)]);
+  const query = searchSchema.parse({ query: "profile", limit: 15 });
+  const { results, limited } = await search(db(), query, decisions(db()));
+  expect(results.every((r) => r.operation.includes("profile"))).toBe(true);
+  expect(limited).toBe(true);
+});
+
+test("both pages use the correction that new listings allow", async () => {
+  const listings = [
+    { provider: "acme", endpoint: "/youtube/a", description: "Channel", price: {}, input: {} },
+    { provider: "acme", endpoint: "/youtube/b", description: "Subtitles", price: {}, input: {} },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json({ items: String(url).includes("monid") ? listings : [], results: [], models: [] }),
+    ),
+  );
+  const page = (offset: number) =>
+    search(
+      db(),
+      searchSchema.parse({ query: "youtube subtitels", limit: 1, offset, filters: { gateway: "monid" } }),
+      decisions(db()),
+    );
+  const pages = [await page(0), await page(1)];
+  expect(pages.map((p) => p.corrected)).toEqual(["youtube subtitles", "youtube subtitles"]);
+  expect(pages.map((p) => p.results[0]?.name)).toEqual(["/youtube/b", "/youtube/a"]);
 });

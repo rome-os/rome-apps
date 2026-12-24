@@ -13,6 +13,7 @@ import {
   resolveApproval,
   retire,
   settle,
+  unsent,
 } from "../lib/runs.js";
 import { waitingForRome } from "../lib/approvals.js";
 import { gateways } from "../lib/types.js";
@@ -54,10 +55,19 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
             return Response.json(await search(db, searchSchema.parse(args), decisions(db)));
           case "inspect": {
             const found = await inspect(db, routeSchema.parse(args).routeId);
-            return Response.json({ ...found, quote: quoteOf(found.entry) });
+            const { availability } = decisions(db)(found.entry);
+            return Response.json({ ...found, quote: quoteOf(found.entry), availability });
           }
-          case "call":
-            return Response.json(await call(db, dashboardCallSchema.parse(args), "ui"));
+          case "call": {
+            const order = dashboardCallSchema.parse(args);
+            try {
+              return Response.json(await call(db, order, "ui"));
+            } catch (e) {
+              if (!order.requestId || !unsent(db, order.requestId)) throw e;
+              const status = e instanceof RequestError ? e.status : 500;
+              return Response.json({ error: message(e), unsent: true }, { status });
+            }
+          }
           case "get_run":
             return Response.json(await getRun(db, z.strictObject({ runId: id }).parse(args).runId));
           case "connection": {
