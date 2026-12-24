@@ -1,4 +1,5 @@
 import {
+  filled,
   identified,
   identityNames,
   type Field,
@@ -195,7 +196,7 @@ export function validate(fields: Field[], identity: Identity | undefined, input:
     if (
       !typed ||
       (f.required && v === "") ||
-      (f.nonEmpty && Array.isArray(v) && !v.length) ||
+      (f.nonEmpty && !filled(v)) ||
       (f.enum && !f.enum.includes(v as string)) ||
       (typeof v === "number" && (v < (f.minimum ?? -Infinity) || v > (f.maximum ?? Infinity))) ||
       (typeof v === "string" && f.type === "string" && !withinLength(v, f.minLength, f.maxLength))

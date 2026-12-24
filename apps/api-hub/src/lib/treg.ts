@@ -89,6 +89,8 @@ function listBody(body: Record<string, unknown>, example: unknown): Field {
   return { ...field, type: "json", whole: true, schema: field.schema ?? { type: "array" } };
 }
 
+// Until a receipt says otherwise, either account can pay.
+const upstreamBiller = "treg / upstream key";
 // `routing` lists the input combinations a routed tool accepts. Only a live inspection has it.
 export function treg(value: unknown, routing?: unknown): Endpoint {
   const r = record(value),
@@ -185,7 +187,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     Array.isArray(routing) && routing.length && routing.every(known) ? routing : named.map((n) => [n]);
   // Whatever every alternative needs is simply a required input.
   const always = (groups[0] ?? []).filter((name) => groups.every((group) => group.includes(name)));
-  for (const f of fields) if (always.includes(f.name)) f.required = true;
+  for (const f of fields) if (always.includes(f.name)) Object.assign(f, { required: true, nonEmpty: true });
   const identity = groups.some((group) => group.every((name) => always.includes(name)))
     ? undefined
     : groups.length
@@ -245,7 +247,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     description: text(r.summary) || text(r.capability_description) || "No summary supplied by treg.",
     provider: r.kind === "routed" ? "dynamic" : provider,
     providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
-    biller: "treg / upstream key",
+    biller: upstreamBiller,
     ...rate,
     ...(cost.display_suffix === "+" || record(cost.display).variable === true
       ? { startingPrice: true as const }
@@ -354,7 +356,7 @@ function interval(header: string | null) {
 
 // GET /tasks/{call_id} polls once and reads the provider's answer with the task's own
 // descriptor, so every asynchronous tool reports the same states.
-async function checkTask(key: string, remote: string): Promise<Outcome> {
+async function checkTask(e: Endpoint, key: string, remote: string): Promise<Outcome> {
   const { row } = await request("treg", "/tasks/" + id.parse(remote), key);
   if (row.call_id !== remote) throw new RequestError("Unexpected task identity.");
   const error = record(row.error);
@@ -368,7 +370,11 @@ async function checkTask(key: string, remote: string): Promise<Outcome> {
     );
     return { status: "ok", remoteId: remote, actual: null, data };
   }
-  return { status: row.state === "failed" ? "failed" : "unknown", remoteId: remote, actual: null };
+  const failed = row.state === "failed";
+  // treg refunds its own reservation if a task fails, unless it says that the failure was billed.
+  // An upstream key can still have been charged.
+  const refunded = failed && row.billed == null && e.biller !== upstreamBiller;
+  return { status: failed ? "failed" : "unknown", remoteId: remote, actual: refunded ? 0 : null };
 }
 
 export async function runTreg(
@@ -378,7 +384,7 @@ export async function runTreg(
   runId: string,
   remote?: string,
 ): Promise<Outcome> {
-  if (remote) return checkTask(key, remote);
+  if (remote) return checkTask(e, key, remote);
   const parts = split(e.fields, input);
   // treg fills path placeholders from the query string.
   const qs = new URLSearchParams();
@@ -491,7 +497,7 @@ export async function runTreg(
             ? "unknown"
             : "ok",
     actual: charge,
-    biller: fallback ? "treg (fallback)" : charge !== null ? "treg" : undefined,
+    biller: fallback ? "treg (fallback)" : charge !== null || held > 0 ? "treg" : undefined,
     remoteId,
     provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,
     ...(Number.isSafeInteger(held) && held > 0 ? { reserved: held } : {}),

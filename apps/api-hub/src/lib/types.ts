@@ -10,7 +10,7 @@ export type Field = {
   // string, integer, number, boolean, or json for nested and mixed values.
   type: string;
   required: boolean;
-  // The request cannot express an empty list here.
+  // An empty text or list would be lost here, or would not name anything.
   nonEmpty?: true;
   description?: string;
   example?: unknown;

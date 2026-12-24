@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rome-os/ui/tabs";
 import { LoaderCircle, Play } from "lucide-react";
 import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
-import { identified, identityNames, type Field, type Input as Params } from "../lib/types";
+import { filled, identified, identityNames, type Field, type Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { keepInput, parseInput } from "./result";
@@ -99,7 +99,9 @@ export function EndpointDialog({
   // The platform may change something for good, or leaves open whether it does.
   const risky = entry.detailed && entry.effect !== "read";
   const missing =
-    entry.fields.some((f) => f.required && input[f.name] === undefined) || !identified(entry.identity, input);
+    entry.fields.some(
+      (f) => f.required && (f.nonEmpty ? !filled(input[f.name]) : input[f.name] === undefined),
+    ) || !identified(entry.identity, input);
 
   const unfinished = entry.fields.some(
     (f) => f.type === "json" && typeof input[f.name] === "string" && /^\s*[[{]/.test(String(input[f.name])),

@@ -1373,7 +1373,7 @@ test.each([
   expect(run).toMatchObject({ status: "pending", remoteId: done.runId, actualUsd: null });
   expect(await call(db(), args, "agent")).toMatchObject({ runId: run.runId, status: "pending" });
   for (const period of [budget(db()).daily, budget(db()).weekly])
-    expect(period).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: 0.004 });
+    expect(period).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: "price" in change ? 0.004 : 0.009 });
   reply(contract);
   await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown|paused/);
   expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
@@ -1503,7 +1503,7 @@ test.each([
   expect(paused.policy.paused).toBe(true);
   expect(paused.policyRevision).toBeGreaterThan(before.policyRevision);
   for (const period of [paused.daily, paused.weekly]) {
-    expect(period).toMatchObject({ spentUsd: 0, heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+    expect(period).toMatchObject({ spentUsd: 0, heldUsd: 0.009, unconfirmed: 1, remainingUsd: 0 });
   }
   reply(contract);
   await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/paused/);
@@ -1540,7 +1540,7 @@ test.each([0.004, 0.004001])("Monid compares a 202 charge of %s with the origina
   expect(budget(db()).daily.remainingUsd).toBe(cost > 0.004 ? 0 : 0.004);
   reply({ ...done, billing: undefined, cost: price(0).amount });
   expect(await getRun(db(), run.runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily.spentUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(cost);
 });
 
 test.each([{ cost: price(0.009).amount }, { price: usageQuote }])(
@@ -1555,11 +1555,19 @@ test.each([{ cost: price(0.009).amount }, { price: usageQuote }])(
     reply({ ...inFlight, ...change });
     expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
     expect(policy(db()).paused).toBe(true);
-    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+    expect(budget(db()).daily).toMatchObject({
+      heldUsd: "cost" in change ? 0.009 : 0.004,
+      remainingUsd: 0,
+      unconfirmed: 1,
+    });
     sqlite.sqlite.exec("DROP TRIGGER fail_pause");
     reply(inFlight);
     expect(await getRun(db(), runId)).toMatchObject({ status: "pending", actualUsd: null });
-    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+    expect(budget(db()).daily).toMatchObject({
+      heldUsd: "cost" in change ? 0.009 : 0.004,
+      remainingUsd: 0,
+      unconfirmed: 1,
+    });
   },
 );
 test.each([
@@ -1654,7 +1662,7 @@ test("a Monid poll revealing a workspace key pauses spending before the next aut
   });
   expect(policy(db()).paused).toBe(true);
   for (const period of [budget(db()).daily, budget(db()).weekly]) {
-    expect(period).toMatchObject({ heldUsd: 0.004, spentUsd: 0, unconfirmed: 1, remainingUsd: 0 });
+    expect(period).toMatchObject({ heldUsd: 0.01, spentUsd: 0, unconfirmed: 1, remainingUsd: 0 });
   }
   reply(contract);
   await expect(call(db(), { ...args, requestId: "second" }, "agent")).rejects.toThrow(/paused/);
@@ -1667,7 +1675,7 @@ test("a Monid poll revealing a workspace key pauses spending before the next aut
   });
   reply({ ...done, billing: undefined, cost: price(0).amount });
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.004, unconfirmed: 0 });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.01, unconfirmed: 0 });
   expect((await api("settle", { runId, actualUsd: 0.006 })).status).toBe(200);
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.006, remainingUsd: 0.002 });
 });
@@ -1825,7 +1833,12 @@ test.each([
     canSettle: true,
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
+  expect(budget(db()).daily).toMatchObject({
+    // An amount that was already reported replaces a lower estimate.
+    spentUsd: "vendorReportedCost" in evidence ? 0.009 : 0.004,
+    heldUsd: 0,
+    unconfirmed: 0,
+  });
   expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009 });
 });
@@ -1857,7 +1870,10 @@ test.each([
   expect(find(db(), runId).monidVendorMax).toBe(bound);
   reply({ ...done, ...workspace, billing: undefined, vendorReportedCost: price(total).amount });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: expected, canSettle: expected === null });
-  expect(budget(db()).daily.spentUsd).toBe(expected ?? 0.004);
+  expect(budget(db()).daily.spentUsd).toBe(
+    // An impossible amount does not replace the estimate.
+    expected ?? (pending > 1000000 ? 0.004 : Math.max(0.004, bound / 1e6)),
+  );
 });
 
 test.each([
@@ -1873,7 +1889,7 @@ test.each([
   expect(policy(db()).paused).toBe(true);
   reply({ ...done, billing: undefined, cost: price(0.004).amount });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily.spentUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004001);
 });
 
 test.each([0, 0.009])("a final workspace charge of %s must account for the pending charge", async (total) => {
@@ -2432,7 +2448,12 @@ test.each([
     canSettle: true,
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
+  expect(budget(db()).daily).toMatchObject({
+    // An amount that was already reported replaces a lower estimate.
+    spentUsd: "vendorReportedCost" in evidence ? 0.009 : 0.004,
+    heldUsd: 0,
+    unconfirmed: 0,
+  });
 });
 test("a selected workspace key alone does not imply dispatch before a Monid block", async () => {
   setup();

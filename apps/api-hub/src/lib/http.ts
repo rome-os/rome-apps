@@ -37,19 +37,24 @@ async function readJson(res: Response, key: string | undefined, definitions: boo
     }
     return value;
   };
+  const type = res.headers.get("Content-Type") ?? "";
+  const byLine = () =>
+    raw
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .map((line): unknown => JSON.parse(line, redact));
   let data: unknown;
-  try {
-    data = JSON.parse(raw, redact);
-  } catch (error) {
-    if (definitions) throw error;
-    const lines = raw.split(/\r?\n/).filter((line) => line.trim());
-    // Tables and documents stay plain text.
-    if (/^text\/(?:csv|tab-separated-values|markdown)\b/i.test(res.headers.get("Content-Type") ?? ""))
-      data = redact("", raw);
-    // Some tools stream NDJSON. Accept it only if every line is complete.
-    else if (lines.length > 1) data = lines.map((line) => JSON.parse(line, redact));
-    else throw error;
-  }
+  // Tables and documents stay plain text. One row of NDJSON is still a list.
+  if (!definitions && /^text\/(?:csv|tab-separated-values|markdown)\b/i.test(type)) data = redact("", raw);
+  else if (!definitions && /^application\/(?:x-)?(?:ndjson|jsonl)\b/i.test(type)) data = byLine();
+  else
+    try {
+      data = JSON.parse(raw, redact);
+    } catch (error) {
+      // Some tools stream NDJSON without saying so. Accept it only if every line is complete.
+      if (definitions || raw.trim().split(/\r?\n/).length < 2) throw error;
+      data = byLine();
+    }
   // Check decoded keys too. Never return an echoed credential even via JSON escapes.
   if (key && JSON.stringify(data).includes(key)) throw new Error();
   return data;

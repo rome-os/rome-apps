@@ -102,6 +102,10 @@ export function periods(now: number, timeZone: string) {
   return { daily: midnight(date), weekly: midnight(date - ((new Date(date).getUTCDay() + 6) % 7) * day) };
 }
 const open = sql`(actual is null and status in ('submitting', 'pending'))`;
+// Without a final receipt, a higher amount that Monid already reported replaces the estimate.
+// Ignore an amount beyond the largest one API Hub accepts anywhere. It cannot be a real charge.
+const reported = sql`max(monid_gateway_max, monid_vendor_max)`;
+const estimate = sql`(case when ${reported} <= 1000000000000 then max(reserved, ${reported}) else reserved end)`;
 export function budget(db: DrizzleDb, now = Date.now()) {
   const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);
@@ -112,8 +116,8 @@ export function budget(db: DrizzleDb, now = Date.now()) {
       spent: number;
       held: number;
       unconfirmed: number;
-    }>(sql`select coalesce(sum(case when ${open} then 0 else coalesce(actual,reserved) end),0) spent,
- coalesce(sum(case when ${open} then reserved else 0 end),0) held,
+    }>(sql`select coalesce(sum(case when ${open} then 0 else coalesce(actual,${estimate}) end),0) spent,
+ coalesce(sum(case when ${open} then ${estimate} else 0 end),0) held,
  count(*) filter(where ${open} and (gateway!='monid' or biller!=${monidPlatformBiller}
    or status='submitting' or monid_poll_state is not null or monid_ceiling_lost
    or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed

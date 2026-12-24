@@ -1416,3 +1416,63 @@ test("a whole body keeps its declared outer type", () => {
   expect(check("array", [1])).not.toThrow();
   expect(check(undefined, [1])).not.toThrow();
 });
+
+test("a higher amount that Monid reported replaces the estimate", () => {
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  const now = Date.now();
+  sqlite.sqlite
+    .prepare(
+      `insert into api_hub__runs(id,request_id,digest,route_id,operation,gateway,provider,biller,revision,created,submitted,status,source,reserved,monid_gateway_max)
+       values('r','r','d','monid:a:/b','a.b','monid','a','Monid','v',?,?,'ok','agent',4000,9000)`,
+    )
+    .run(now, now);
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.009, heldUsd: 0, unconfirmed: 0 });
+});
+
+test.each([
+  ["100000", {}, 0],
+  ["100000", { billed: "partial" }, null],
+  [undefined, {}, null],
+])("a failed treg task with reservation %s and %j costs %s", async (reserved, extra, actualUsd) => {
+  const headers = { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}" };
+  const { runId } = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => reply({}, { headers: reserved ? { ...headers, "X-Treg-Reserved-Micro": reserved } : headers }),
+  );
+  sqlite.sqlite.exec("update api_hub__runs set poll_until=0");
+  reply({ call_id: "c1", state: "failed", ...extra });
+  expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd });
+});
+
+test("an identity that is always required cannot be blank", () => {
+  const field = { type: "string", required: false, note: "identity" };
+  const tool = {
+    ...listTool,
+    kind: "routed",
+    input: { body: { q: field, ai: { ...field, type: "boolean" } } },
+  };
+  const { fields, identity } = treg(tool, [["q"], ["ai", "q"]]);
+  const check = (q: string) => () => validate(fields, identity, { q });
+  expect(check("  ")).toThrow(/parameter q/);
+  expect(check("audi")).not.toThrow();
+});
+
+test.each([
+  ["application/x-ndjson", '{"a":1}\n', [{ a: 1 }]],
+  ["text/csv", "42", "42"],
+  ["application/json", '{"a":1}', { a: 1 }],
+])("a declared %s reply keeps its shape", async (type, body, data) => {
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () =>
+      fetcher.mockImplementationOnce(
+        async () => new Response(body, { headers: { "X-Treg-Call-Id": "c1", "Content-Type": type } }),
+      ),
+  );
+  expect(result).toMatchObject({ status: "ok" });
+  expect((result as { data?: unknown }).data).toEqual(data);
+});
