@@ -293,6 +293,16 @@ test("a route that matches every word through a synonym is not cut off by partia
     expect(page.results[0]?.routeId).toBe(wanted.routeId);
   }
 });
+test("a related platform does not cut off the one that was asked for", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
+  const others = Array.from({ length: 501 }, (_, i) => listing("tiktok-video-detail-" + i));
+  const wanted = listing("douyin-video-comments");
+  upsert(db(), [...others, wanted]);
+  const page = await search(db(), searchSchema.parse({ query: "douyin video detail" }), decisions(db()));
+  expect(page.results[0]?.routeId).toBe(wanted.routeId);
+  expect(page.results.length).toBeGreaterThan(1);
+});
 test.each(["ig直播", "ig live"])("a known task word is not corrected to another word (%s)", async (query) => {
   fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
   const listing = (name: string) =>
