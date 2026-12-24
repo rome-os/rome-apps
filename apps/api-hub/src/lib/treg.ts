@@ -465,3 +465,10 @@ export async function checkTreg(key: string) {
   const { row } = await request("treg", "/auth/me", key);
   if (!row.org_id) throw new RequestError("No active treg team.");
 }
+// Free. Any member of the team can read it.
+export async function tregBalance(key: string) {
+  const { row: me } = await request("treg", "/auth/me", key);
+  const org = z.number().int().parse(me.org_id);
+  const { row } = await request("treg", "/orgs/" + org + "/balance" + query({ limit: "1" }), key);
+  return z.number().int().parse(row.balance_micro);
+}

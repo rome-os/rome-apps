@@ -28,6 +28,7 @@ export function testDb(filename = ":memory:", migrate = true) {
       "0010_monid_workspace_failures",
       "0011_generic_contracts",
       "0012_run_target",
+      "0013_balances",
     ])
       applyMigration(sqlite, file);
   const adapter = {

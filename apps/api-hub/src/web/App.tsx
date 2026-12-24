@@ -38,11 +38,13 @@ import { ResultView, type RunView } from "./ResultView";
 import { dialogClass, money, useTask, Notice, Pager, RouteBadge, useFirstField } from "./shared";
 import type { connections } from "../lib/catalog";
 import type { history } from "../lib/runs";
+import type { balanceView } from "../lib/balance";
 import type { budget } from "../lib/budget";
 
 type State = {
   connections: ReturnType<typeof connections>;
   budget: ReturnType<typeof budget>;
+  balances: ReturnType<typeof balanceView>;
   history: ReturnType<typeof history>;
 };
 type Reload = () => Promise<void>;
@@ -387,6 +389,78 @@ function Approvals({
     </>
   );
 }
+const signed = (usd: number) => (usd < 0 ? "−" : "+") + money(Math.abs(usd));
+function Balances({ view, reload }: { view: State["balances"]; reload: Reload }) {
+  const t = useLanguage(),
+    task = useTask();
+  if (!view.platforms.length) return null;
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3">
+        <SectionTitle>{t("平台余额", "Platform balances")}</SectionTitle>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={task.busy}
+          onClick={() =>
+            task.run(async () => {
+              await api("balances", {});
+              await reload();
+            })
+          }
+        >
+          {t("立即核对", "Check now")}
+        </Button>
+      </div>
+      <Notice task={task} />
+      <div className="divide-y border-y">
+        {view.platforms.map((p) => (
+          <div key={p.gateway} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2">
+            <span className="font-medium">{gatewayName(p.gateway)}</span>
+            <span className="text-muted-foreground">
+              {p.error === "permission"
+                ? t(
+                    "这个密钥没有读取账单的权限，费用只按估价计入。",
+                    "This key cannot read billing, so charges stay estimates.",
+                  )
+                : p.error
+                  ? t(
+                      "暂时读不到余额，稍后自动重试。",
+                      "The balance is unavailable. It is retried automatically.",
+                    )
+                  : p.checked
+                    ? t("核对于 ", "Checked ") + new Date(p.checked).toLocaleString()
+                    : t("尚未核对", "Not checked yet")}
+            </span>
+            <span className="ml-auto tabular-nums">
+              {p.balanceUsd === null ? "—" : p.balanceUsd < 0 ? signed(p.balanceUsd) : money(p.balanceUsd)}
+            </span>
+          </div>
+        ))}
+      </div>
+      {view.adjustments.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">{t("余额补正记录", "Balance corrections")}</summary>
+          <p className="py-2 text-muted-foreground">
+            {t(
+              "平台余额和本地记账的差额。+ 表示多扣，− 表示少扣或充值。",
+              "Differences between the platform balance and local records. + means more was charged, − means less or a top-up.",
+            )}
+          </p>
+          <div className="divide-y border-y">
+            {view.adjustments.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-baseline gap-x-3 py-2">
+                <span>{gatewayName(r.gateway)}</span>
+                <time className="text-muted-foreground">{new Date(r.created).toLocaleString()}</time>
+                <span className="ml-auto tabular-nums">{signed(r.amountUsd)}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </>
+  );
+}
 function Budget({ state, reload }: { state: State; reload: Reload }) {
   const t = useLanguage(),
     task = useTask(),
@@ -404,15 +478,18 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
       {b.monidReceiptPending ? (
         <p role="status">
           {t(
-            "Monid 费用尚未核实，自动调用已暂停。请在调用记录中查看。",
-            "Automatic calls are on hold. Check the unverified Monid charge in Activity.",
+            "有一笔 Monid 费用待核实，自动调用暂停，查到余额后恢复。",
+            "Automatic calls are on hold until the next Monid balance check.",
           )}
         </p>
       ) : (
         b.weekly.unconfirmed > 0 && (
           <p role="status">
             {b.weekly.unconfirmed}{" "}
-            {t("笔费用仍未知，预占仅为估算。", "charges unconfirmed. Holds are estimates.")}
+            {t(
+              "笔费用先按估价计入，查到余额后自动补正。",
+              "charges are estimates until the next balance check.",
+            )}
           </p>
         )
       )}
@@ -425,16 +502,23 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
         ).map(([k, label]) => (
           <div key={k} className="grid gap-1 border-t pt-3">
             <span>
-              {label} · {t("已结算", "Settled")}
+              {label} · {t("已花费", "Spent")}
             </span>
             <strong className="text-xl tabular-nums">{money(b[k].spentUsd)}</strong>
             <span className="text-muted-foreground">
               {t("预占", "Held")} {money(b[k].heldUsd)} · {t("可用", "Available")}{" "}
               {b[k].remainingUsd === null ? t("无限额", "Unlimited") : money(b[k].remainingUsd)}
             </span>
+            {b[k].adjustedUsd !== 0 && (
+              <span className="text-muted-foreground">
+                {t("含余额补正 ", "Includes corrections of ")}
+                {signed(b[k].adjustedUsd)}
+              </span>
+            )}
           </div>
         ))}
       </div>
+      <Balances view={state.balances} reload={reload} />
       <SectionTitle>{t("消费策略 · 美元", "Spending policy · USD")}</SectionTitle>
       <form
         className="grid gap-4"
@@ -506,76 +590,6 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
           {t("保存策略", "Save policy")}
         </Button>
       </form>
-    </>
-  );
-}
-function ConfirmCharge({ runId, reload }: { runId: string; reload: Reload }) {
-  const t = useLanguage(),
-    task = useTask(),
-    [open, setOpen] = useState(false),
-    [amount, setAmount] = useState("");
-  const close = () => setOpen(false);
-  const { container, target } = useFirstField();
-  const valid = /^\d+(?:\.\d{1,6})?$/.test(amount) && Number(amount) <= 1000000;
-  return (
-    <>
-      <Button size="sm" variant="outline" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        {t("记录费用", "Record charge")}
-      </Button>
-      {open && (
-        <Dialog open onClose={close} size="sm" className={dialogClass} initialFocusRef={target}>
-          <div ref={container}>
-            <DialogHeader onClose={close} closeLabel={t("关闭", "Close")}>
-              <DialogTitle>{t("核对并记录费用", "Record verified charge")}</DialogTitle>
-              <DialogDescription>
-                {t(
-                  "核对平台和上游账单后，填写本次总费用。只会更新本地账本。",
-                  "Check the gateway and upstream bills first. The total updates the local ledger only.",
-                )}
-              </DialogDescription>
-            </DialogHeader>
-            <form
-              className="text-sm"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!valid) return;
-                const actualUsd = Number(amount);
-                if (
-                  !window.confirm(
-                    t("将这笔请求的最终费用记为 ", "Record a final cost of ") +
-                      money(actualUsd) +
-                      t("？此操作无法撤销。", "? You cannot undo this."),
-                  )
-                )
-                  return;
-                void task.run(async () => {
-                  await api("settle", { runId, actualUsd });
-                  await reload();
-                });
-              }}
-            >
-              <DialogBody className="grid gap-3 pt-1">
-                <label className="grid gap-1.5">
-                  {t("最终费用（美元）", "Total in USD")}
-                  <Input
-                    inputMode="decimal"
-                    required
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value.trim())}
-                    placeholder="0.000000"
-                  />
-                </label>
-                <Notice task={task} />
-              </DialogBody>
-              <DialogFooter>
-                <Button type="submit" disabled={task.busy || !valid}>
-                  {t("确认记录", "Record total")}
-                </Button>
-              </DialogFooter>
-            </form>
-          </div>
-        </Dialog>
-      )}
     </>
   );
 }
@@ -654,8 +668,8 @@ function History({
                   if (
                     !window.confirm(
                       t(
-                        "停止本地查单？远端任务不会取消，预算仍会预占。请等平台出账后再记录最终费用。",
-                        "Stop tracking this job locally? This keeps the budget hold and leaves the remote job untouched. Check the final bill before recording the charge.",
+                        "停止本地查单？远端任务不会取消。费用先按估价计入，之后按平台余额自动补正。",
+                        "Stop tracking this job locally? The remote job is not cancelled. Its estimate counts until the platform balance corrects it.",
                       ),
                     )
                   )
@@ -669,15 +683,6 @@ function History({
               >
                 {t("停止本地查单", "Stop tracking")}
               </Button>
-            )}
-            {r.canSettle && (
-              <ConfirmCharge
-                runId={r.runId}
-                reload={async () => {
-                  setDetail(null);
-                  await reload();
-                }}
-              />
             )}
           </div>
           {r.confirmedAt && (

@@ -205,3 +205,9 @@ export async function runFal(e: Endpoint, key: string, input: Input, remote?: st
     throw error;
   }
 }
+// Free, but the key needs permission to read billing.
+export async function falBalance(key: string) {
+  const { row } = await request("fal", "/v1/account/billing" + query({ expand: "credits" }), key);
+  const credits = z.object({ current_balance: z.number(), currency: z.literal("USD") }).parse(row.credits);
+  return Math.round(credits.current_balance * 1e6);
+}

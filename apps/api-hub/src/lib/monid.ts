@@ -548,3 +548,14 @@ export async function checkMonid(key: string) {
   const { row } = await request("monid", "/v1/wallet/balance", key);
   if (usd(row.balance) === null) throw new RequestError("Cannot confirm the Monid wallet.");
 }
+// Free. The held part still belongs to the wallet until its run settles.
+export async function monidBalance(key: string) {
+  const { row } = await request("monid", "/v1/wallet/balance", key);
+  const [balance, held] = [row.balance, row.held].map((amount) => {
+    const { currency, value } = record(amount);
+    if (currency !== "USD" || typeof value !== "number")
+      throw new RequestError("Cannot read the Monid wallet.");
+    return Math.round(value * 1e6);
+  });
+  return balance! + held!;
+}

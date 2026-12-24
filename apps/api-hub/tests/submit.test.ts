@@ -21,6 +21,11 @@ import { keepInput } from "../src/web/result";
 import type { Field } from "../src/lib/types";
 import { testDb } from "./sqlite";
 
+// Balance checks run beside requests and are tested on their own.
+vi.mock("../src/lib/balance", async (orig) => ({
+  ...(await orig<typeof import("../src/lib/balance")>()),
+  reconcileSoon: () => undefined,
+}));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
   masterKey: () => Buffer.alloc(32, 1),

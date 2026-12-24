@@ -4,8 +4,9 @@ import { setAccount } from "../src/lib/accounts";
 import { budget, decisions } from "../src/lib/budget";
 import { inspect, rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
 import { distinct, objectFields, readField, split, validate } from "../src/lib/contract";
-import { fal, inspectFal } from "../src/lib/fal";
-import { monid } from "../src/lib/monid";
+import { balanceView, reconcile } from "../src/lib/balance";
+import { fal, falBalance, inspectFal } from "../src/lib/fal";
+import { monid, monidBalance } from "../src/lib/monid";
 import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
@@ -1248,4 +1249,130 @@ test("an empty search lists the whole catalog, connected platforms first", async
   expect((await page({ filters: { gateway: "treg" } })).total).toBe(2);
   setAccount(db(), "fal", undefined, false);
   expect((await page({})).total).toBe(3);
+});
+
+const treasury = () => {
+  let balance = 1_000_000;
+  let denied = false;
+  fetcher.mockImplementation(async (url: string) =>
+    denied
+      ? Response.json({}, { status: 403 })
+      : Response.json(String(url).includes("/auth/me") ? { org_id: 7 } : { balance_micro: balance }),
+  );
+  return { spend: (micro: number) => (balance -= micro), deny: () => (denied = true) };
+};
+const past = (gateway: "treg", id: string, reserved: number, actual: number | null, status = "ok") => {
+  const revision = sqlite.sqlite
+    .prepare("select revision from api_hub__accounts where gateway=?")
+    .get(gateway)!.revision as string;
+  const now = Date.now();
+  sqlite.sqlite
+    .prepare(
+      `insert into api_hub__runs(id,request_id,digest,route_id,operation,gateway,provider,biller,revision,created,submitted,status,source,reserved,actual)
+       values(?,?,'d','treg:a.b','a.b',?,'a','treg',?,?,?,?,'agent',?,?)`,
+    )
+    .run(id, id, gateway, revision, now, now, status, reserved, actual);
+};
+const corrections = () => balanceView(db()).adjustments.map((r) => r.amountUsd);
+
+test("a balance check corrects the ledger without asking about single calls", async () => {
+  const wallet = treasury();
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  await reconcile(db(), "treg", true);
+  expect(balanceView(db())).toMatchObject({
+    platforms: [{ gateway: "treg", balanceUsd: 1 }],
+    adjustments: [],
+  });
+  past("treg", "estimated", 10_000, null);
+  past("treg", "receipt", 5_000, 5_000);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.01, spentUsd: 0.005, unconfirmed: 1 });
+  wallet.spend(18_000);
+  await reconcile(db(), "treg", true);
+  expect(corrections()).toEqual([0.003]);
+  expect(budget(db()).daily).toMatchObject({
+    heldUsd: 0,
+    spentUsd: 0.018,
+    adjustedUsd: 0.003,
+    unconfirmed: 0,
+  });
+  // The same balance again changes nothing, and late billing is just another correction.
+  await reconcile(db(), "treg", true);
+  expect(corrections()).toEqual([0.003]);
+  wallet.spend(2_000);
+  await reconcile(db(), "treg", true);
+  expect(corrections()).toEqual([0.002, 0.003]);
+  expect(budget(db()).daily.spentUsd).toBe(0.02);
+  // Too high an estimate is given back.
+  past("treg", "high", 9_000, null);
+  wallet.spend(1_000);
+  await reconcile(db(), "treg", true);
+  expect(budget(db()).daily.spentUsd).toBe(0.021);
+});
+
+test("a top-up is shown but never raises a spending limit", async () => {
+  const wallet = treasury();
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  await reconcile(db(), "treg", true);
+  past("treg", "receipt", 5_000, 5_000);
+  wallet.spend(5_000 - 20_000_000);
+  await reconcile(db(), "treg", true);
+  expect(corrections()).toEqual([-20]);
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.005, adjustedUsd: 0 });
+  // Another key starts over instead of comparing two accounts.
+  setAccount(db(), "treg", "another-provider-test-only", true);
+  wallet.spend(1_000_000);
+  await reconcile(db(), "treg");
+  expect(corrections()).toEqual([-20]);
+});
+
+test("balance checks wait for running jobs and keep their distance", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const wallet = treasury();
+    const later = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60000);
+    setAccount(db(), "treg", "mock-provider-test-only", true);
+    await reconcile(db(), "treg");
+    const calls = () => fetcher.mock.calls.length;
+    expect(calls()).toBe(2);
+    later(4);
+    await reconcile(db(), "treg");
+    expect(calls()).toBe(2);
+    past("treg", "job", 3_000, null, "pending");
+    wallet.spend(3_000);
+    later(10);
+    await reconcile(db(), "treg");
+    expect(calls()).toBe(2);
+    // Constant traffic cannot put it off for more than an hour.
+    later(60);
+    await reconcile(db(), "treg");
+    expect(corrections()).toEqual([0.003]);
+    sqlite.sqlite.exec("update api_hub__runs set status='ok', actual=3000");
+    later(6);
+    await reconcile(db(), "treg");
+    expect(corrections()).toEqual([-0.003, 0.003]);
+    expect(budget(db()).daily.spentUsd).toBe(0.003);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a key that cannot read its balance keeps the estimates", async () => {
+  const wallet = treasury();
+  wallet.deny();
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  past("treg", "estimated", 10_000, null);
+  await reconcile(db(), "treg", true);
+  expect(balanceView(db()).platforms).toMatchObject([{ balanceUsd: null, error: "permission" }]);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.01, unconfirmed: 0 });
+});
+
+test("each platform's balance reply is read in full", async () => {
+  reply({ balance: { currency: "USD", value: 1.5 }, held: { currency: "USD", value: 0.25 }, topup: {} });
+  expect(await monidBalance("k")).toBe(1_750_000);
+  expect(sent().url.pathname).toBe("/v1/wallet/balance");
+  reply({ username: "u", credits: { current_balance: 24.5, currency: "USD" } });
+  expect(await falBalance("k")).toBe(24_500_000);
+  expect(sent().url.href).toContain("/v1/account/billing?expand=credits");
+  reply({ username: "u" });
+  await expect(falBalance("k")).rejects.toThrow();
 });

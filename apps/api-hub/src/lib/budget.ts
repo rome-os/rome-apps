@@ -111,18 +111,23 @@ export function budget(db: DrizzleDb, now = Date.now()) {
       spent: number;
       held: number;
       unconfirmed: number;
-    }>(sql`select coalesce(sum(actual),0) spent,
- coalesce(sum(case when actual is null then reserved else 0 end),0) held,
- count(*) filter(where actual is null and (gateway!='monid' or biller!=${monidPlatformBiller}
+    }>(sql`select coalesce(sum(case when reconciled is null then actual else coalesce(actual,reserved) end),0) spent,
+ coalesce(sum(case when actual is null and reconciled is null then reserved else 0 end),0) held,
+ count(*) filter(where actual is null and reconciled is null and (gateway!='monid' or biller!=${monidPlatformBiller}
    or status in ('submitting', 'unknown') or monid_poll_state is not null or monid_ceiling_lost
    or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
  from api_hub__runs where submitted>=${start}`)!;
+    const { adjusted } = db.get<{ adjusted: number }>(
+      sql`select coalesce(sum(counted),0) adjusted from api_hub__adjustments where created>=${start}`,
+    )!;
+    const used = Math.max(0, spent + adjusted);
     return {
       unconfirmed,
       limitUsd: cap,
-      spentUsd: spent / 1e6,
+      spentUsd: used / 1e6,
+      adjustedUsd: adjusted / 1e6,
       heldUsd: held / 1e6,
-      remainingUsd: cap === null ? null : unconfirmed ? 0 : Math.max(0, micro(cap) - spent - held) / 1e6,
+      remainingUsd: cap === null ? null : unconfirmed ? 0 : Math.max(0, micro(cap) - used - held) / 1e6,
     };
   }
   return {
@@ -131,7 +136,7 @@ export function budget(db: DrizzleDb, now = Date.now()) {
     // Until a receipt is durable we cannot distinguish an in-flight write
     // from a lost one. A new budget period cannot verify an earlier charge.
     monidReceiptPending: !!db.get(sql`select 1 from api_hub__runs
-      where gateway = 'monid' and actual is null
+      where gateway = 'monid' and actual is null and reconciled is null
       and (monid_poll_state is not null or status = 'submitting') limit 1`),
     daily: usage(starts.daily, p.dailyUsd),
     weekly: usage(starts.weekly, p.weeklyUsd),

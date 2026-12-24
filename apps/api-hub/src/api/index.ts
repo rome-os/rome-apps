@@ -1,6 +1,7 @@
 import { z, type RomeAppApiHandler, type RomeAppContext } from "@rome-os/app-runtime";
 import { setAccount, testKey } from "../lib/accounts.js";
 import { budget, decisions, savePolicy } from "../lib/budget.js";
+import { balanceView, reconcileAll, reconcileSoon } from "../lib/balance.js";
 import { search, searchSchema, connections, synchronize } from "../lib/catalog.js";
 import { RequestError, id, message, dollars } from "../lib/common.js";
 import {
@@ -34,12 +35,14 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
         if (req.method === "GET" && route === "state") {
           if (waitingForRome(db).get())
             await ctx.runAction("api-hub:sync_approvals", {}).catch(() => undefined);
+          reconcileSoon(db);
           const offset = z.coerce.number().int().min(0).max(100000);
           const recent = offset.parse(req.query.get("offset") ?? 0);
           const pending = offset.parse(req.query.get("pendingOffset") ?? 0);
           return Response.json({
             connections: connections(db),
             budget: budget(db),
+            balances: balanceView(db),
             history: history(db, recent, pending),
           });
         }
@@ -88,6 +91,9 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
             return Response.json(
               await synchronize(db, z.strictObject({ gateway }).parse(args).gateway, true),
             );
+          case "balances":
+            await reconcileAll(db, true);
+            break;
           case "policy":
             savePolicy(db, args);
             break;
