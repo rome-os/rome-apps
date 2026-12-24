@@ -537,17 +537,37 @@ export async function runMonid(
   // Keep the reservation and retrieve the full receipt using the verified remote ID.
   if (res.status === 202) return pendingRun(row, e, remoteId, run, evidence);
   const status = typeof row.status === "string" ? row.status : "";
+  // Without an accepted total, keep what this receipt reported, just as a pending one would.
+  const reported = () => finalEvidence(row, e, run);
   if (status === "BLOCKED") {
     if (res.status !== 200 || run.monidDispatchPossible || hasDispatchEvidence(row))
-      return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
+      return {
+        remoteId,
+        status: "unknown",
+        actual: null,
+        biller: uncertainBiller,
+        monidEvidence: reported(),
+      };
     return { remoteId, status: "failed", actual: 0 };
   }
   // A timeout can still involve a paid vendor call.
   if (status === "TIMED_OUT" && (res.status === 408 || res.ok)) {
     if (gatewayCharges(row).some((v) => v !== 0))
-      return { remoteId, status: "unknown", actual: null, biller: uncertainBiller };
+      return {
+        remoteId,
+        status: "unknown",
+        actual: null,
+        biller: uncertainBiller,
+        monidEvidence: reported(),
+      };
     const timedOut = { ...row, cost: { currency: "USD", value: 0 } };
-    return { remoteId, status: "failed", ...settlement(timedOut, e, run, evidence) };
+    const bill = settlement(timedOut, e, run, evidence);
+    return {
+      remoteId,
+      status: "failed",
+      ...bill,
+      ...(bill.actual === null ? { monidEvidence: reported() } : {}),
+    };
   }
   // Use the same status for receipt validation and outcome classification.
   // Only the last attempt can speak for a retried call.
@@ -575,8 +595,7 @@ export async function runMonid(
     remoteId,
     status: failed ? "failed" : "ok",
     ...bill,
-    // Without an accepted total, keep what this receipt reported, just as a pending one would.
-    ...(bill.actual === null ? { monidEvidence: finalEvidence(row, e, run) } : {}),
+    ...(bill.actual === null ? { monidEvidence: reported() } : {}),
     data: row.output,
   };
 }

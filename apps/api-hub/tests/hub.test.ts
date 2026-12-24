@@ -2423,7 +2423,9 @@ test.each([
     canSettle: true,
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
+  // The highest amount that was reported counts, if it is above the estimate.
+  const spentUsd = "vendorReportedCost" in extra ? 0.009 : 0.004;
+  expect(budget(db()).daily).toMatchObject({ spentUsd, heldUsd: 0, unconfirmed: 0 });
   reply(contract);
   await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/paused/);
   expect(fetcher).toHaveBeenCalledTimes(3);

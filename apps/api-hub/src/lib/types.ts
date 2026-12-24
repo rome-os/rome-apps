@@ -18,6 +18,8 @@ export type Field = {
   example?: unknown;
   default?: unknown;
   schema?: unknown;
+  // Identifies the full definition if it is too long for `schema`.
+  schemaDigest?: string;
   enum?: (string | number | boolean)[];
   minimum?: number;
   maximum?: number;
@@ -81,9 +83,15 @@ export const identityNames = (identity: Identity) => identity.map((entry) => [en
 export const ongoingNote = "This can add rent or usage charges that the call price leaves out.";
 export const unreadNote = "Monid's resource prices could not be read, so later charges are unknown.";
 export const laterNote = "The platform says this about later charges: ";
-export const extraCharges = (limitations: string[]) =>
-  limitations.filter((note) => note === ongoingNote || note === unreadNote || note.startsWith(laterNote));
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
+export const extraCharges = (limitations: string[]) =>
+  limitations.filter(
+    (note) =>
+      note === ongoingNote ||
+      note === unreadNote ||
+      note.startsWith(laterNote) ||
+      note.startsWith(overflowNote),
+  );
 export const followUpNote =
   "The result has to be fetched afterwards with another treg tool. API Hub may not be able to run it, so you may need treg itself: ";
 // The largest request the dashboard API accepts.

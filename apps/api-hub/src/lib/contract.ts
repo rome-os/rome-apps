@@ -7,7 +7,7 @@ import {
   type Input,
   type InputValue,
 } from "./types.js";
-import { callInput, publicInput, record, RequestError, text } from "./common.js";
+import { callInput, fingerprint, publicInput, record, RequestError, text } from "./common.js";
 
 // Reads the input contract a platform publishes. Nothing here knows about any
 // particular endpoint: a new listing needs no code.
@@ -56,6 +56,20 @@ export function expand(raw: unknown, root: Record<string, unknown>) {
   return visit(raw, []);
 }
 
+// Every definition that a value refers to, directly or through another one.
+function definitions(raw: unknown, root: Record<string, unknown>) {
+  const found: Record<string, unknown> = {};
+  const open = [raw];
+  while (open.length) {
+    const value = open.pop();
+    if (!value || typeof value !== "object") continue;
+    const ref = record(value).$ref;
+    if (typeof ref === "string" && !Object.hasOwn(found, ref)) open.push((found[ref] = follow(value, root)));
+    open.push(...Object.values(value));
+  }
+  return found;
+}
+
 export function readField(
   name: string,
   raw: unknown,
@@ -82,6 +96,8 @@ export function readField(
     const full = expand(spec, root);
     field.schema = [full, spec].find((shape) => JSON.stringify(shape).length <= describeLimit);
     if (field.schema === undefined) delete field.schema;
+    // Whatever is too long to show must still void an approval when it changes.
+    if (field.schema !== full) field.schemaDigest = fingerprint([spec, definitions(spec, root)]);
     return field;
   }
   if (choices.length) field.enum = choices;

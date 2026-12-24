@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "@rome-os/app-runtime";
 import type { Gateway } from "./types.js";
 
@@ -87,4 +88,13 @@ export function modelInfo(name: string, nativeId = "") {
     /\b(seedance|seedream|flux|whisper)(?:[ .-]v?(\d+(?:\.\d+)?))?\b/i,
   );
   return match ? { model: match[1]!.toLowerCase(), version: match[2], inferenceProvider: null } : {};
+}
+// Platforms can return the same object with its keys in another order.
+export function fingerprint(value: unknown) {
+  const json = JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : v,
+  );
+  return createHash("sha256").update(json).digest("hex");
 }

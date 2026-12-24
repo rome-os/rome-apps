@@ -1756,3 +1756,41 @@ test("a page tool that encodes PDFs refuses a PDF address before the call", () =
     expect(check(input)).toThrow("PDF");
   expect(check({ url: "https://example.com/a.pdf" }, tool("Reads PDFs as text."))).not.toThrow();
 });
+
+test.each(
+  ["TIMED_OUT", "BLOCKED"].flatMap((status) => ["cost", "vendorReportedCost"].map((name) => [status, name])),
+)("a %s Monid receipt keeps the amount it reported as %s", async (status, name) => {
+  const price = { type: "PER_CALL", amount: { value: 0.004, currency: "USD" } };
+  const contract = { ...metered, price };
+  const cost = { value: 0.009, currency: "USD" };
+  const { runId } = await run(
+    monid(contract, true),
+    () => reply(contract),
+    { id: "u1" },
+    () => reply({ provider: "acme", endpoint: metered.endpoint, runId: "m1", price, status, [name]: cost }),
+  );
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, countedUsd: 0.009 });
+});
+
+test("a change in a definition that is too long to show still changes the terms", () => {
+  const digest = (maxItems: number, note = "x".repeat(9000)) =>
+    readField("to", { $ref: "#/defs/To" }, "body", true, {
+      defs: {
+        To: { type: "array", items: { $ref: "#/defs/Person" }, description: note },
+        Person: { type: "object", properties: { tags: { type: "array", maxItems } } },
+      },
+    });
+  expect(digest(1).schema).toBeUndefined();
+  expect(digest(1).schemaDigest).toBe(digest(1).schemaDigest);
+  expect(digest(1).schemaDigest).not.toBe(digest(1000).schemaDigest);
+  expect(digest(1, "short")).not.toHaveProperty("schemaDigest");
+});
+
+test("a paid overflow price is shown where the call is confirmed", () => {
+  const tool = {
+    ...agentTool,
+    cost: { type: "per_call", usd: 0, currency: "USD" },
+    overflow_price_usd: 0.01,
+  };
+  expect(extraCharges(treg(tool).limitations).join()).toContain("$0.01 / call");
+});

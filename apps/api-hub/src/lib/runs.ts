@@ -1,11 +1,11 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
 import { accounts, runs, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, countedMicro, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
-import { dollars, id, micro, RequestError } from "./common.js";
+import { fingerprint, dollars, id, micro, RequestError } from "./common.js";
 import { validate } from "./contract.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
@@ -185,15 +185,6 @@ export async function resolveApproval(db: DrizzleDb, runId: string, approve: boo
   if (pending.rome) throw new RequestError("Resolve this request through Rome.", 409);
   if (!approve) return closeApproval(db, runId, "rejected");
   return call(db, pending.call, "ui", { approvalId: r.id });
-}
-// Platforms can return the same object with its keys in another order.
-function fingerprint(value: unknown) {
-  const json = JSON.stringify(value, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
-      : v,
-  );
-  return createHash("sha256").update(json).digest("hex");
 }
 // The terms a guardian sees: price, inputs, effect and who runs and bills the call.
 // Stored approvals hash this list with the policy, so changing its layout voids pending ones.
