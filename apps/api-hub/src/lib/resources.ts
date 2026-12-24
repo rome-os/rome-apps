@@ -22,6 +22,8 @@ export function readResources(items: unknown): Resources | undefined {
     const priced = !!pricing.rent || metered;
     // Rates can be missing by mistake. Only the resource's own text shows that keeping it is free.
     const costs = priced || !/\bfree to hold\b|\bfree,|\bcosts nothing\b/i.test(text(item.summary));
+    // Its text can also say that use is billed, so reading from it can cost something.
+    const used = metered || (costs && !priced && /\b(?:billed|metered|usage)\b/i.test(text(item.summary)));
     // Without the call that starts them, these prices would be lost. Free resources can leave it out.
     const starts = (raw: unknown) => {
       const { effects } = record(raw);
@@ -60,7 +62,7 @@ export function readResources(items: unknown): Resources | undefined {
       if (
         costs &&
         (effects.includes("create") ||
-          (!ends && (effects.includes("update") || (metered && effects.includes("read")))))
+          (!ends && (effects.includes("update") || (used && effects.includes("read")))))
       )
         owned.ongoing.push(term);
       found.set(key, owned);

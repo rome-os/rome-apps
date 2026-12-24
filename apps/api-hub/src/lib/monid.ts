@@ -277,7 +277,7 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     [row.summary, row.description, row.displayDescription].some(
       (said) =>
         typeof said === "string" &&
-        /\bmeters? itself\b|\bbilled (?:by the \w+ resource|per (?:started )?(?:second|minute|hour|day|month))\b|\b(?:per|an?) (?:second|minute|hour|day|month)\b[^.]*\b(?:lifetime|alive|idle|renews?)\b|\brent a\b/i.test(
+        /\bmeters? itself\b|\bbilled (?:by the \w+ resource|per (?:started )?(?:second|minute|hour|day|month))\b|\b(?:per|an?) (?:second|minute|hour|day|month)\b[^.]*\b(?:lifetime|alive|idle|renews?)\b|\brent a\b|\bbilled for storage\b|\bper GB per month\b|\busage is billed\b|\bkeep running between calls\b/i.test(
           said,
         ),
     );

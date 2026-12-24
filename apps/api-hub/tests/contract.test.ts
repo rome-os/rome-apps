@@ -1570,6 +1570,13 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     owned.open = false;
     const summary0 = "This call is free, but the machine meters itself from the moment it exists.";
     const unknown = await inspected("/machines", { provider: "other", method: "POST", summary: summary0 });
+    for (const said of [
+      "That video hosts free. Any other is billed for storage at $0.02 per GB per month until deleted.",
+      "Browser lifetime usage is billed on the session resource, including failed executions.",
+    ])
+      expect(
+        (await inspected("/things", { provider: "other", method: "POST", summary: said })).decision.bounded,
+      ).toBe(false);
     owned.open = true;
     expect(unknown.decision.bounded).toBe(false);
     expect(extraCharges(unknown.entry.limitations)).toHaveLength(1);
@@ -1631,6 +1638,20 @@ test("a resource without rates is free only if its summary says so", async () =>
     "",
   ])
     expect(ongoing(summary)).toHaveLength(1);
+  // Reading from something whose use is billed can cost something too.
+  const reads = (summary: string) =>
+    actual
+      .readResources([
+        {
+          provider: "acme",
+          summary,
+          pricing: { rent: null, rateCard: [] },
+          endpoints: [{ endpoint: "/things/execute", effects: ["read"] }],
+        },
+      ])!
+      .get("acme:/things/execute")!.ongoing;
+  expect(reads("Billed from final credits for the whole session lifetime.")).toHaveLength(1);
+  expect(reads("A tip that was sent to a worker.")).toEqual([]);
   for (const summary of ["A private voice. Free to hold; delete it any time.", "Free, and permanent."])
     expect(ongoing(summary)).toEqual([]);
 });
