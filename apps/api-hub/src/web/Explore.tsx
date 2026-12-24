@@ -26,7 +26,8 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
     top = useRef<HTMLDivElement>(null);
   function find(q: string, start = 0, platform = gateway, sort = cheap) {
     setQuery(q);
-    if (q !== last.current) setPage(undefined);
+    // Never leave results on screen that do not match the search shown above them.
+    if (q !== last.current || platform !== gateway || sort !== cheap) setPage(undefined);
     last.current = q;
     return task.run(async () => {
       const result = await api<Results>("search", {
