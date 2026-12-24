@@ -206,6 +206,13 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const unsendable = method === "GET" && bodyFields.length > 0;
   // treg fills some path values itself. With no inputs at all, nobody says who fills them.
   const unfilled = !fields.length && /\{[^}]+\}/.test(text(r.path));
+  // Inputs that only a note describes cannot be asked for. Some notes say that there are none.
+  const undescribed =
+    !Object.keys(input).length ||
+    (!free &&
+      [input.pathParams, input.queryParams, input.body].every((slot) => slot === undefined) &&
+      !!text(input.note) &&
+      !/\bno (?:parameters?|inputs?|fields|body)\b/i.test(text(input.note)));
   // API Hub sends no custom headers, so a tool that needs one cannot run.
   const needsHeader = Object.values(record(input.headers)).some((h) => record(h).required === true);
   const unreadable = [r.input, input.pathParams, input.queryParams, input.body, input.headers].some(
@@ -231,6 +238,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const bodyType = text(input.bodyType);
   // How an asynchronous tool delivers its result.
   const result = record(record(r.async).result);
+  const segments = text(r.path).split("/");
   const unsupportedReason =
     text(r.status) || r.superseded_by
       ? ("retired" as const)
@@ -241,7 +249,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
           // API Hub keeps the first part of a large result, which would leave a broken file.
           /\bbinary\b/i.test(text(r.summary)) ||
             // A continuous stream never ends, so its answer is never complete.
-            text(r.path).split("/").at(-1) === "stream" ||
+            segments.at(-1) === "stream" ||
+            (segments.at(-3) === "stream" && segments.at(-2) === "lang") ||
             // The price to confirm comes in a refusal, which API Hub does not pass on.
             JSON.stringify([input]).includes("requiresConfirmation") ||
             // It answers with an image. Tools that return a link to one say so.
@@ -265,7 +274,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
               ambiguous ||
               unsendable ||
               unfilled ||
-              (method !== "GET" && !Object.keys(input).length)
+              (method !== "GET" && undescribed)
             ? ("inputs" as const)
             : undefined;
   // treg labels every tool. Actions and account changes write. Data tools read, except that
@@ -312,6 +321,14 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     /\ba floor\b|\beach (?:\w+ )?(?:past|beyond|after|further|additional|extra)\b|\badds? \$?\d/i.test(
       text(cost.note),
     );
+  // The note can state a higher amount for some answers or inputs.
+  const higher = [
+    ...text(cost.note).matchAll(/\$(\d+(?:\.\d+)?)|\b(\d+(?:\.\d+)?) (?:credits?|when|for|if)\b/gi),
+  ].some(([, dollars, credits]) =>
+    dollars
+      ? Number(dollars) > Number(usd)
+      : cost.currency === "credit" && !/^[2-5]\d\d$/.test(credits!) && Number(credits) > Number(base),
+  );
   // The final charge comes with the answer, the price is unknown, or the note adds something to it.
   const open =
     !!text(cost.note) &&
@@ -319,6 +336,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     (rate.priceUsd === null ||
       cost.reported_charge !== undefined ||
       additive ||
+      higher ||
       // Different inputs have different prices.
       cost.fallback !== undefined ||
       Array.isArray(cost.table) ||
@@ -336,7 +354,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const adds = /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i;
   // Others replace the rate, sometimes with a lower one.
   const replaces =
-    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b/i;
+    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b|\bresumes?\b[^.;]*\b(?:checks|budget|billing|charges?)\b/i;
   const priced = fields.filter((f) => adds.test(f.description ?? "") || replaces.test(f.description ?? ""));
   const dearer = priced.filter((f) => adds.test(f.description!));
   // A published maximum is never the least that a call costs.

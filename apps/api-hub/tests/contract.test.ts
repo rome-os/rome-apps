@@ -1518,6 +1518,10 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       ["/machines", ["create"]],
       ["/machines/{id}/screenshot", ["read"]],
     ]),
+    resource("Number", { rent: { amount: 3 }, rateCard: [] }, [
+      ["/numbers", ["create"]],
+      ["/list-numbers", ["read"]],
+    ]),
     resource("Voice", { rent: null, rateCard: [] }, [
       ["/voices", ["create"]],
       ["/list-messages", ["read"]],
@@ -1569,6 +1573,10 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     owned.open = true;
     expect(unknown.decision.bounded).toBe(false);
     expect(extraCharges(unknown.entry.limitations)).toHaveLength(1);
+    // Changing a setting of something that costs money can switch on paid use.
+    const setting = await inspected("/list-numbers", { method: "PATCH" });
+    expect(setting.decision.bounded).toBe(false);
+    expect(extraCharges(setting.entry.limitations)).toHaveLength(1);
     // Unlisted reads of such a provider, or of the workspace's own data, are private too.
     expect((await inspected("/videos/get")).decision.auto).toBe(false);
     const summary = "Status of a monitor in this workspace.";
@@ -1642,7 +1650,7 @@ test("stopping a resource starts no new charges, and submissions read current ra
     },
   ];
   const listed = actual.readResources(items(1))!;
-  expect(listed.get("acme:/machines/{id}/stop")).toEqual({ changes: true, ongoing: [] });
+  expect(listed.get("acme:/machines/{id}/stop")).toEqual({ changes: true, ongoing: [], kept: [] });
   expect(listed.get("acme:/machines/{id}/start")!.ongoing).toHaveLength(1);
   const rate = async (fresh: boolean) =>
     JSON.stringify((await actual.monidResources(fresh))?.get("acme:/machines/{id}/start"));
@@ -2084,6 +2092,13 @@ test("a cost note is shown at confirmation when the price can vary or is unknown
   expect(
     notes({ usd: 0.0995, usd_min: 0.095, fallback: { value: 0.0995 }, note: "Hosting is extra." }),
   ).toHaveLength(1);
+  const credits = { usd: 0.0015, value: 1.5, currency: "credit" };
+  expect(notes({ ...credits, note: "1.5 credits per answer, 3 when a catch-all is resolved." })).toHaveLength(
+    1,
+  );
+  expect(notes({ ...credits, note: "1.5 credits per answer; a 404 when nothing is found is free." })).toEqual(
+    [],
+  );
   expect(notes({ usd: 0.01, note: "One credit per call." })).toEqual([]);
   expect(notes({ type: "free", usd: 0, note: "Free, plus nothing else." })).toEqual([]);
 });
@@ -2239,6 +2254,8 @@ test("streams that never end and two-step purchases are unavailable", () => {
     treg({ ...agentTool, path: ["", ...path].join("/"), input: { ...agentTool.input, note } })
       .unsupportedReason;
   expect(reason(["tweets", "search", "stream"])).toBe("output");
+  expect(reason(["tweets", "firehose", "stream", "lang", "en"])).toBe("output");
+  expect(reason(["tweets", "search", "stream", "rules"])).toBeUndefined();
   expect(reason(["customers", "ads:searchStream"])).toBeUndefined();
   expect(reason(["purchase"], "Without it, answers 409 with requiresConfirmation")).toBe("output");
   expect(reason(["purchase"], "A finished job answers 409")).toBeUndefined();
@@ -2305,4 +2322,17 @@ test("a published maximum does not turn into a minimum", () => {
   expect(entry.priceUsd).toBe(0.095);
   expect(entry).not.toHaveProperty("startingPrice");
   expect(extraCharges(entry.limitations).join()).toContain("hostVideo");
+});
+
+test("inputs that only a note describes make a tool unavailable", () => {
+  const reason = (note: string) => treg({ ...listTool, path: "", input: { note } }).unsupportedReason;
+  expect(reason("Send the target URL that receives opt-outs")).toBe("inputs");
+  expect(reason("no parameters; destructive")).toBeUndefined();
+});
+
+test("an input that resumes paid checks is named at confirmation", () => {
+  const body = { paused: { type: "boolean", note: "false resumes the checks, paid from the budget" } };
+  const cost = { type: "free", usd: 0, currency: "USD", unit: "call" };
+  const entry = treg({ ...agentTool, input: { bodyType: "json", body }, cost });
+  expect(extraCharges(entry.limitations).join()).toContain("paused");
 });

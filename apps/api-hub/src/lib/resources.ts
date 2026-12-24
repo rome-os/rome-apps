@@ -3,7 +3,9 @@ import { request } from "./http.js";
 
 // Monid publishes which endpoints work on things an account owns, such as an inbox or a machine,
 // and what those things keep costing after the call.
-export type Owned = { changes: boolean; ongoing: { priced: boolean; [term: string]: unknown }[] };
+type Term = { priced: boolean; [term: string]: unknown };
+// `ongoing` are the charges that a call can start or add to. `kept` are those of the thing itself.
+export type Owned = { changes: boolean; ongoing: Term[]; kept: Term[] };
 export type Resources = Map<string, Owned>;
 
 const known: unknown[] = ["create", "read", "update", "delete"];
@@ -36,7 +38,7 @@ export function readResources(items: unknown): Resources | undefined {
       // Without both names, these rates could not be found again for the call they belong to.
       if (!provider || !path) return undefined;
       const key = provider + ":" + path;
-      const owned = found.get(key) ?? { changes: false, ongoing: [] };
+      const owned = found.get(key) ?? { changes: false, ongoing: [], kept: [] };
       if (effects.some((effect) => effect !== "read")) owned.changes = true;
       // Creating something, or starting it again, can begin charges that no call price covers.
       // Reading from something metered can add to its usage.
@@ -44,21 +46,23 @@ export function readResources(items: unknown): Resources | undefined {
       const ends = /\/(?:stop|pause|suspend|cancel|close|release|delete)(?:[-/]|$)/.test(
         text(endpoint.endpoint),
       );
+      const term = {
+        priced,
+        resource: text(item.displayName) || text(item.resource),
+        // Some charges, such as inbound calls, are published only here.
+        summary: text(item.summary),
+        rent: pricing.rent ?? null,
+        rateCard: pricing.rateCard,
+        // Whether the price of the creating call already covers the first period.
+        firstPeriodChargedAtCreation: pricing.firstPeriodChargedAtCreation ?? null,
+      };
+      if (costs && !ends) owned.kept.push(term);
       if (
         costs &&
         (effects.includes("create") ||
           (!ends && (effects.includes("update") || (metered && effects.includes("read")))))
       )
-        owned.ongoing.push({
-          priced,
-          resource: text(item.displayName) || text(item.resource),
-          // Some charges, such as inbound calls, are published only here.
-          summary: text(item.summary),
-          rent: pricing.rent ?? null,
-          rateCard: pricing.rateCard,
-          // Whether the price of the creating call already covers the first period.
-          firstPeriodChargedAtCreation: pricing.firstPeriodChargedAtCreation ?? null,
-        });
+        owned.ongoing.push(term);
       found.set(key, owned);
     }
   }

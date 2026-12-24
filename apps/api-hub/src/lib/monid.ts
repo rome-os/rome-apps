@@ -257,6 +257,8 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     entry.limitations.push(unprovenNote);
   }
   if (owned?.changes) entry.effect = "write";
+  // Changing a setting can switch on paid use, such as inbound calls, even where Monid calls it a read.
+  const ongoing = (["PUT", "PATCH"].includes(entry.method ?? "") ? owned?.kept : owned?.ongoing) ?? [];
   // Without the list, nothing rules out charges beyond the call price. Reads can be metered too.
   const unread = !resources;
   // Cancelling a booking or paying for one moves money that Monid does not charge itself.
@@ -279,7 +281,7 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
           said,
         ),
     );
-  if (!owned?.ongoing.length && !unread && !pays && !unlisted && !metered)
+  if (!ongoing.length && !unread && !pays && !unlisted && !metered)
     return { entry, schema: row.input, pricing: row.price };
   // The call price says nothing about what the resource costs afterwards.
   Object.assign(entry, {
@@ -289,9 +291,9 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     biller: entry.biller === monidPlatformBiller ? monidMeteredBiller : entry.biller,
   });
   if (unread) entry.limitations.push(unreadNote);
-  else if (owned?.ongoing.length || unlisted || metered) entry.limitations.push(ongoingNote);
+  else if (ongoing.length || unlisted || metered) entry.limitations.push(ongoingNote);
   if (pays) entry.limitations.push(paymentNote);
-  return { entry, schema: row.input, pricing: { price: row.price, ongoing: owned?.ongoing ?? null } };
+  return { entry, schema: row.input, pricing: { price: row.price, ongoing: owned ? ongoing : null } };
 }
 // An omitted history is valid. A partial history can hide an upstream charge
 // even when the last attempt clearly used Monid's key.
