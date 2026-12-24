@@ -1,3 +1,5 @@
+import { alternatives } from "./expand.js";
+
 // Match Latin aliases as whole words, including next to Chinese text.
 // Keep this small vocabulary local to each independently packaged app.
 const terms: [RegExp, string][] = [
@@ -54,6 +56,8 @@ const shortNames = new Map([
 ]);
 const task =
   /^(?:videos?|notes?|comments?|posts?|details?|transcripts?|profiles?|users?|search|channels?|reels?|hashtags?)$/i;
+// A synonym of a task word marks a platform abbreviation just as well.
+const isTask = (word: string) => [word, ...alternatives(word.toLowerCase())].some((w) => task.test(w));
 
 export function catalogQuery(query: string) {
   let text = query.normalize("NFKC");
@@ -67,7 +71,7 @@ export function catalogQuery(query: string) {
   const index = words[0]?.toLowerCase() === "search" ? 1 : 0;
   const platform = shortNames.get(words[index]?.toLowerCase() ?? "");
   const next = words[index + 1];
-  if (platform && (!next || task.test(next))) words[index] = platform;
+  if (platform && (!next || isTask(next))) words[index] = platform;
   return words.join(" ") || query;
 }
 

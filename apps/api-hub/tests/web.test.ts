@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate } from "../src/lib/catalog";
 import { alternatives, correct } from "../src/lib/expand";
+import { words } from "../src/lib/terms";
 import { access, billerText, brandLabel, headings, priceText, providerText } from "../src/web/labels";
 import { exampleInput, splitLinks } from "../src/web/result";
 
@@ -62,6 +63,12 @@ describe("search words", () => {
       ["abc", "abc"],
     ] as const)
       expect(correct(typo, vocabulary)).toBe(word);
+  });
+  it("reads a platform abbreviation before any word for a task", () => {
+    expect(words("yt transcript")).toEqual(["youtube", "transcript"]);
+    expect(words("yt subtitles")).toEqual(["youtube", "subtitles"]);
+    expect(words("ig account")).toEqual(["instagram", "account"]);
+    expect(words("x ray")).toEqual(["x", "ray"]);
   });
   it("knows general synonyms but never swaps platforms", () => {
     expect(alternatives("profile")).toContain("user");
