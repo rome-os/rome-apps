@@ -231,6 +231,9 @@ export async function monidPage(q: string, cursor?: string) {
 }
 const unprovenNote = "Monid does not show that this is public, so it may read from your own account.";
 const privateNote = "This works on data or resources in your own account.";
+// A price that comes back every month or day, or something that renews by itself.
+const recurring =
+  /\$[\d.]+(?: ?\/ ?| (?:per|an?|each|every) )(?:\d+ )?(?:second|minute|hour|day|week|month|year)s?\b|\brenews\b|\brenewal bills\b/i;
 export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   const { row } = await request("monid", "/v1/inspect", key, {
     provider: e.provider,
@@ -277,18 +280,23 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     !open &&
     !endsResource(entry.nativeId) &&
     (metersResources(resources, entry.provider) ||
-      /\bmetered usage\b|\bbilled for storage\b|\bbilled per (?:second|minute|hour) of\b|\brent a\b|\brenews monthly\b|\$[\d.]+ (?:per|an?|each|every) (?:\d+ )?(?:second|minute|hour|day|week|month|year)s?\b/i.test(
+      /\bmetered usage\b|\bbilled for storage\b|\bbilled per (?:second|minute|hour) of\b|\brent a\b|\brenews monthly\b/i.test(
         about,
-      ));
+      ) ||
+      recurring.test(about));
   // Or miss the whole resource, or its rates. The call's own texts can still say that it keeps costing.
+  // A plain lookup only mentions such charges.
   const metered =
     !open &&
+    entry.method !== "GET" &&
+    !endsResource(entry.nativeId) &&
     [row.summary, row.description, row.displayDescription].some(
       (said) =>
         typeof said === "string" &&
-        /\bmeters? itself\b|\bbilled (?:by the \w+ resource|per (?:started )?(?:second|minute|hour|day|month))\b|\b(?:per|an?) (?:second|minute|hour|day|month)\b[^.]*\b(?:lifetime|alive|idle|renews?)\b|\brent a\b|\bbilled for storage\b|\bper GB per month\b|\busage is billed\b|\bkeep running between calls\b/i.test(
-          said,
-        ),
+        (recurring.test(said) ||
+          /\b(?:stateful|workspace|owned) resource\b|\bmeters? itself\b|\bbilled (?:by the \w+ resource|per (?:started )?(?:second|minute|hour|day|month))\b|\b(?:per|an?) (?:second|minute|hour|day|month)\b[^.]*\b(?:lifetime|alive|idle|renews?)\b|\brent a\b|\bbilled for storage\b|\bper GB per month\b|\busage is billed\b|\bkeep running between calls\b/i.test(
+            said,
+          )),
     );
   if (!ongoing.length && !unread && !pays && !unlisted && !metered)
     return { entry, schema: row.input, pricing: row.price };

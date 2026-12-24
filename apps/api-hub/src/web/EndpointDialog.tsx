@@ -341,6 +341,7 @@ export function EndpointDialog({
                       value={values[f.name]}
                       draft={(order ? shown(values[f.name]) : drafts[f.name]) ?? ""}
                       onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
+                      changes={priced.effect !== "read"}
                       // Wait for the live definition. An unconfirmed request can only be checked.
                       disabled={task.busy || !detail || !!order}
                       onChange={(value) => update(f.name, value)}
@@ -550,6 +551,7 @@ function Parameter({
   value,
   draft,
   onDraft,
+  changes,
   disabled: locked,
   onChange,
 }: {
@@ -557,6 +559,8 @@ function Parameter({
   value: Params[string] | undefined;
   draft: string;
   onDraft: (text: string) => void;
+  // Whether the call may change something.
+  changes: boolean;
   disabled: boolean;
   onChange: (value: Params[string] | undefined) => void;
 }) {
@@ -575,8 +579,10 @@ function Parameter({
       : f.example !== undefined
         ? t("例如 ", "e.g. ") + shown(f.example)
         : undefined;
-  // Leaving an optional input empty already omits it. Null matters if a value is required or has a default.
-  const clearable = f.nullable && f.type !== "json" && (f.required || (f.default ?? null) !== null);
+  // Leaving an optional input empty omits it. For a call that only reads, that means the same as null,
+  // unless there is a default. In a change, null can clear what is stored.
+  const clearable =
+    f.nullable && f.type !== "json" && (f.required || changes || (f.default ?? null) !== null);
   const control = (
     <label className="grid min-w-0 gap-1.5">
       <span className="flex flex-wrap items-baseline gap-x-2">
@@ -608,7 +614,8 @@ function Parameter({
           onChange={(ev) => {
             const text = ev.target.value;
             onDraft(text);
-            onChange(text.trim() ? parseInput(text) : undefined);
+            const parsed = text.trim() ? parseInput(text) : undefined;
+            onChange(parsed === null && !f.nullable ? undefined : parsed);
           }}
         />
       ) : multiline ? (

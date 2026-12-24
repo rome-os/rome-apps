@@ -9,7 +9,7 @@ export function parseInput(text: string) {
       if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v)) unsafe = true;
       return v;
     });
-    if (!unsafe) return value ?? undefined;
+    if (!unsafe) return value;
     // Inside a list or object, keep the digits as text.
     return typeof value === "object"
       ? JSON.parse(

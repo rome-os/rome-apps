@@ -552,7 +552,7 @@ test("typed JSON keeps long numeric IDs exact", () => {
   ]);
   expect(parseInput('{"a":1.5}')).toEqual({ a: 1.5 });
   expect(parseInput("42")).toBe(42);
-  expect(parseInput("null")).toBeUndefined();
+  expect(parseInput("null")).toBeNull();
   expect(parseInput("[1,")).toBe("[1,");
 });
 
@@ -1582,6 +1582,9 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     for (const said of [
       "That video hosts free. Any other is billed for storage at $0.02 per GB per month until deleted.",
       "Browser lifetime usage is billed on the session resource, including failed executions.",
+      "The domain becomes an owned resource renting at $1/month; renewal bills from month 2.",
+      "Your workspace owns the new inbox (stateful resource).",
+      "The number renews every 30 days until released.",
     ])
       expect(
         (await inspected("/things", { provider: "other", method: "POST", summary: said })).decision.bounded,
@@ -1606,6 +1609,11 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     owned.about = "Upscale a video, billed per second.";
     expect((await other("/start")).decision.bounded).toBe(true);
     owned.about = "";
+    owned.open = true;
+    // A lookup that only mentions the rent costs nothing by itself.
+    owned.open = false;
+    const said = "Lists your domains, each renting at $1/month.";
+    expect((await inspected("/domains", { provider: "other", summary: said })).decision.bounded).toBe(true);
     owned.open = true;
     // Unlisted reads of such a provider, or of the workspace's own data, are private too.
     expect((await inspected("/videos/get")).decision.auto).toBe(false);
