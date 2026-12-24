@@ -38,7 +38,7 @@ const callRate = z
 
 // treg's usd is normalized to one unit. A started block can cost more than
 // that even for one result, so keep the display amount and unit together.
-function discoveryRate(cost: Record<string, unknown>) {
+function discoveryRate(cost: Record<string, unknown>): Pick<Endpoint, "priceUsd" | "unit" | "startingPrice"> {
   const unit =
     text(cost.unit) ||
     (/^per_(?:call|success)$/.test(text(cost.type)) ? "call" : text(cost.type)) ||
@@ -50,6 +50,11 @@ function discoveryRate(cost: Record<string, unknown>) {
   ) {
     const label = text(cost.display_unit);
     return { priceUsd: label ? money(cost.display_usd) : null, unit: label || unit };
+  }
+  if (cost.fallback !== undefined) {
+    // Here usd is the most a request can cost, which is no estimate. Quote the published minimum.
+    const least = money(cost.usd_min);
+    return { priceUsd: least, unit, ...(least !== cost.usd ? { startingPrice: true as const } : {}) };
   }
   const { usd, per } = cost;
   const priceUsd = money(usd);
@@ -147,14 +152,17 @@ export function treg(value: unknown): Endpoint {
   if (sole) sole.required = true;
   const identity = named.length > 1 ? named : undefined;
   const bodyType = text(input.bodyType);
+  // How an asynchronous tool delivers its result.
+  const result = record(record(r.async).result);
   const unsupportedReason =
     text(r.status) || r.superseded_by
       ? ("retired" as const)
       : bodyType === "multipart"
         ? ("files" as const)
-        : // Only the summary says that a tool answers with a file, or with one encoded inside JSON.
+        : // Only the summary or the result note says that a tool answers with a file, or with one encoded inside JSON.
           // API Hub keeps the first part of a large result, which would leave a broken file.
-          /\bbinary\b|\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary))
+          /\bbinary\b|\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary)) ||
+            /\binline\b|\bb64|\bbase64\b/i.test(text(result.ttl_note))
           ? ("output" as const)
           : !method ||
               (bodyType && bodyType !== "json") ||
@@ -182,6 +190,7 @@ export function treg(value: unknown): Endpoint {
           ? "write"
           : "unknown";
   const capability = text(r.capability);
+  const followUp = text(result.fetch);
   return {
     ...modelInfo(text(r.name), nativeId),
     upstreamPath: text(r.path),
@@ -221,6 +230,7 @@ export function treg(value: unknown): Endpoint {
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
     ].filter(Boolean),
     outputSummary: text(r.capability_description) || undefined,
+    ...(followUp ? { followUp } : {}),
   };
 }
 export async function tregPage(q: string) {

@@ -1098,3 +1098,60 @@ test("one of several identities needs a value that says something", () => {
     expect(check(value)).toThrow(/one of/);
   for (const value of [{ q: "payroll" }, { country: ["DE"] }]) expect(check(value)).not.toThrow();
 });
+
+test("a treg price table is quoted from its minimum, not its ceiling", () => {
+  const cost = {
+    type: "per_success",
+    unit: "call",
+    per: 1,
+    currency: "USD",
+    table: [],
+    fallback: { value: 0.01 },
+  };
+  const quoted = (extra: object) => {
+    const { priceUsd, unit, startingPrice } = treg({ ...listTool, cost: { ...cost, usd: 0.01, ...extra } });
+    return [priceUsd, unit, startingPrice];
+  };
+  expect(quoted({ usd_min: 0.001 })).toEqual([0.001, "call", true]);
+  expect(quoted({ usd_min: 0.01 })).toEqual([0.01, "call", undefined]);
+  expect(quoted({})).toEqual([null, "call", true]);
+});
+
+test("treg says how a task delivers its result", () => {
+  const task = (result: object) => treg({ ...listTool, async: { result } });
+  const inline = "Images arrive inline as OpenAI-shaped {b64_json} items, not URLs.";
+  expect(task({ path: "data", ttl_note: inline }).unsupportedReason).toBe("output");
+  expect(task({ path: "output.video_urls", ttl_note: "7d" }).supported).toBe(true);
+  expect(task({ fetch: "acme.video.retrieve" })).toMatchObject({
+    supported: true,
+    followUp: "acme.video.retrieve",
+  });
+});
+
+test("a receipt that cannot be stored in full keeps the hold and the next check", async () => {
+  sqlite.sqlite.exec(
+    `create trigger fail_receipt before update on api_hub__runs when new.output is null and new.completed is null
+     and new.status='pending' and new.provider='served' begin select raise(abort, 'disk'); end`,
+  );
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () =>
+      reply(
+        {},
+        {
+          headers: {
+            "X-Treg-Call-Id": "c1",
+            "X-Treg-Async": '{"interval":30}',
+            "X-Treg-Reserved-Micro": "100000",
+            "X-Treg-Served-By": "served",
+          },
+        },
+      ),
+  );
+  expect(result).toMatchObject({ status: "pending", remoteId: "c1", estimateUsd: 0.1 });
+  const calls = fetcher.mock.calls.length;
+  expect((await getRun(db(), result.runId)).status).toBe("pending");
+  expect(fetcher).toHaveBeenCalledTimes(calls);
+});

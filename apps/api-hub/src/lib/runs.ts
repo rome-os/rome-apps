@@ -474,6 +474,11 @@ function requiresPause(current: Run, result: Run) {
 function remainingPollState(r: Run, outcome: Outcome): Run["monidPollState"] {
   return r.monidPollState === "interrupted" && outcome.actual === null ? "interrupted" : null;
 }
+// What a pending job keeps on hold, and when its platform allows the next check.
+const held = (outcome: Outcome) => ({
+  reserved: outcome.reserved,
+  pollUntil: outcome.retryAfter ? Date.now() + outcome.retryAfter * 1000 : undefined,
+});
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
   let row: Run;
   try {
@@ -495,6 +500,7 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
       .update(runs)
       .set({
         status: pending ? "pending" : "unknown",
+        ...held(outcome),
         ...evidence,
         pauseRevision: requiresPause(r, { ...r, ...evidence }) ? nextPauseRevision : undefined,
       })
@@ -526,8 +532,7 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
-          reserved: outcome.reserved ?? current.reserved,
-          pollUntil: outcome.retryAfter ? Date.now() + outcome.retryAfter * 1000 : undefined,
+          ...held(outcome),
           ...outcome.monidEvidence,
           monidPollState: remainingPollState(current, outcome),
           output,

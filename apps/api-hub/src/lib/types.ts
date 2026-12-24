@@ -39,6 +39,8 @@ export type Endpoint = {
   description: string;
   limitations: string[];
   outputSummary?: string;
+  // Another tool that has to be called for the result of this one.
+  followUp?: string;
   fields: Field[];
   // At least one of these inputs is needed.
   identity?: string[];
