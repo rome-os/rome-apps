@@ -26,7 +26,7 @@ import {
   namesChange,
 } from "./common.js";
 import { distinct, malformed, readField, split } from "./contract.js";
-import { RawBody, request, query } from "./http.js";
+import { RawBody, request, query, UpstreamError } from "./http.js";
 
 // Even a per_call listing can settle by usage. Only these exact terms count as a
 // plain per-call price. Everything else is shown as an estimate.
@@ -217,11 +217,13 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // With a link in the answer, the file itself is never read here.
   const answersLink =
     /\b(?:link|url)s? to\b/i.test(text(r.summary)) || /\{[^{}]*\burl\b[^{}]*\}/i.test(text(input.note));
+  let onlyUnreadable = false;
   const readable = (f: Field): Field => {
     if (answersLink || f.type !== "string" || !/^(?:output_?)?format$/i.test(f.key ?? f.name)) return f;
     const listed = (f.description ?? "").split("|").map((part) => part.trim().split(/\s/)[0]!);
     const offered = f.enum ?? (listed.length > 1 ? listed : []);
     const kept = offered.filter((v) => !unreadableFormat.test(String(v)));
+    if (offered.length && !kept.length) onlyUnreadable = true;
     if (!kept.length || kept.length === offered.length) return f;
     // An unreadable default has to be replaced, so the caller must choose.
     return { ...f, enum: kept, required: f.required || unreadableFormat.test(String(f.default ?? "")) };
@@ -307,6 +309,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
             // A continuous stream never ends, so its answer is never complete.
             segments.at(-1) === "stream" ||
             (segments.at(-3) === "stream" && segments.at(-2) === "lang") ||
+            // Every format it offers is one that cannot be read back.
+            onlyUnreadable ||
             // The price to confirm comes in a refusal, which API Hub does not pass on.
             JSON.stringify([input]).includes("requiresConfirmation") ||
             // It answers with an image. Tools that return a link to one say so.
@@ -586,9 +590,10 @@ const unchargedRefusals = new Map<number, string[]>([
   ],
 ]);
 
-// A check can cost money on a team's own key, so keep to the published interval.
+// A check can cost money on a team's own key, so keep to the published interval, however long.
+const longest = 30 * 86400;
 const delay = (seconds: unknown) =>
-  typeof seconds === "number" && seconds > 0 ? Math.min(Math.ceil(seconds), 3600) : 10;
+  typeof seconds === "number" && seconds > 0 ? Math.min(Math.ceil(seconds), longest) : 10;
 function interval(header: string | null) {
   try {
     return delay(record(JSON.parse(header ?? "")).interval);
@@ -603,7 +608,12 @@ const unbilled = (billed: unknown) => billed == null || billed === false;
 // GET /tasks/{call_id} polls once and reads the provider's answer with the task's own
 // descriptor, so every asynchronous tool reports the same states.
 async function checkTask(e: Endpoint, key: string, remote: string): Promise<Outcome> {
-  const { row } = await request("treg", "/tasks/" + id.parse(remote), key);
+  const { row } = await request("treg", "/tasks/" + id.parse(remote), key).catch((error: unknown) => {
+    // The first answer named no task, so asking again can never settle it. What was held stays counted.
+    if (error instanceof UpstreamError && error.said.includes('"task_not_pollable"'))
+      return { row: { call_id: remote, state: "error" } as Record<string, unknown> };
+    throw error;
+  });
   if (row.call_id !== remote) throw new RequestError("Unexpected task identity.");
   const error = record(row.error);
   if (row.state === "pending" || error.retryable === true)

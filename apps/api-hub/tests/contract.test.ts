@@ -2450,6 +2450,14 @@ test("result formats that cannot be read back are not offered", () => {
     input: { queryParams: { format: { type: "string", enum: ["csv", "xlsx"] } } },
   });
   expect(linked.fields[0]!.enum).toEqual(["csv", "xlsx"]);
+  const only = (summary: string) =>
+    treg({
+      ...agentTool,
+      summary,
+      input: { queryParams: { format: { type: "string", enum: ["xlsx", "pdf"] } } },
+    }).unsupportedReason;
+  expect(only("Export the report")).toBe("output");
+  expect(only("Get a link to the report")).toBeUndefined();
   expect(field({ enum: ["png", "jpeg"] }).enum).toEqual(["png", "jpeg"]);
   expect(field({ note: "json (default) | csv" })).not.toHaveProperty("enum");
 });
@@ -2660,4 +2668,39 @@ test.each([
   reply({ call_id: "c1", state: "failed", billed });
   sqlite.sqlite.exec("update api_hub__runs set poll_until = 0");
   expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd });
+});
+
+test("a treg task that can never be polled stops being pending", async () => {
+  const headers = { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}", "X-Treg-Reserved-Micro": "100000" };
+  const { runId } = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => reply({ id: "x" }, { headers }),
+  );
+  const check = async (body: object, status: number) => {
+    reply(body, { status });
+    sqlite.sqlite.exec("update api_hub__runs set poll_until = 0");
+    return getRun(db(), runId).catch(() => getRun(db(), runId));
+  };
+  // Any other refusal can pass.
+  expect(await check({ error: "busy" }, 409)).toMatchObject({ status: "pending" });
+  expect(await check({ error: "task_not_pollable" }, 409)).toMatchObject({
+    status: "unknown",
+    actualUsd: null,
+    countedUsd: 0.1,
+  });
+});
+
+test("a long polling delay from treg is kept", async () => {
+  const { runId } = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => reply({ id: "x" }, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Async": '{"interval":7200}' } }),
+  );
+  const [row] = sqlite.sqlite
+    .prepare("select poll_until - submitted as wait from api_hub__runs where id = ?")
+    .all(runId);
+  expect(Number((row as { wait: number }).wait)).toBeGreaterThanOrEqual(7200 * 1000);
 });

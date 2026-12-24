@@ -76,6 +76,8 @@ export class UpstreamError extends RequestError {
   constructor(
     host: string,
     readonly upstreamStatus: number,
+    // The start of what it said, for refusals that mean something specific.
+    readonly said = "",
   ) {
     super(host + " returned HTTP " + upstreamStatus, 502);
   }
@@ -111,15 +113,20 @@ export async function request(
       redirect: "error",
       method,
       body: body instanceof RawBody ? body.text : JSON.stringify(body),
-      signal: AbortSignal.timeout(runs ? 100000 : body === undefined ? 10000 : 30000),
+      signal: AbortSignal.timeout(
+        // The check of a first answer follows a slow call. Both must end before the run counts as interrupted.
+        runs ? 100000 : body === undefined || body instanceof RawBody ? 10000 : 30000,
+      ),
     });
     // A synchronous Monid run mirrors the provider status. Its adapter verifies the
     // returned run envelope before accepting a non-success response as a receipt.
     const tregRefusal = tregCall && res.headers.get("X-Treg-Error") === "1";
     if (!res.ok && !monidRun && !tregRefusal) {
-      await res.body?.cancel();
+      const said =
+        host === "treg" && res.status === 409 ? (await res.text().catch(() => "")).slice(0, 2000) : "";
+      if (!res.bodyUsed) await res.body?.cancel();
       if (tregCall) return { res, data: null, row: record(null), raw: undefined };
-      throw new UpstreamError(host, res.status);
+      throw new UpstreamError(host, res.status, said);
     }
     let raw: string | undefined;
     // treg bills some misses via response headers, even with a non-JSON provider body.
