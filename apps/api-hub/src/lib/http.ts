@@ -1,12 +1,20 @@
 import { RequestError, record } from "./common.js";
 
 const maxBytes = 4 * 1024 * 1024;
+// A finished treg task repeats its result in up to three forms.
+const maxTaskBytes = 24 * 1024 * 1024;
+export class TooLarge extends RequestError {
+  constructor() {
+    super("The response is too large to read.", 502);
+  }
+}
 
 // Consume the decoded stream with a byte limit, including chunked replies.
 async function readJson(
   res: Response,
   key: string | undefined,
   definitions: boolean,
+  limit = maxBytes,
   keep?: (raw: string) => void,
 ) {
   const reader = res.body?.getReader();
@@ -18,9 +26,9 @@ async function readJson(
     const { done, value } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > maxBytes) {
+    if (bytes > limit) {
       await reader.cancel();
-      throw new Error();
+      throw new TooLarge();
     }
     raw += decoder.decode(value, { stream: true });
   }
@@ -131,8 +139,13 @@ export async function request(
     let raw: string | undefined;
     // treg bills some misses via response headers, even with a non-JSON provider body.
     const data = tregCall
-      ? await readJson(res, key, false, (text) => (raw = text)).catch(() => null)
-      : await readJson(res, key, definitions);
+      ? await readJson(res, key, false, maxBytes, (text) => (raw = text)).catch(() => null)
+      : await readJson(
+          res,
+          key,
+          definitions,
+          host === "treg" && pathname.startsWith(["", "tasks", ""].join("/")) ? maxTaskBytes : maxBytes,
+        );
     return { res, data, row: record(data), raw };
   } catch (e) {
     if (e instanceof RequestError) throw e;

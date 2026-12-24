@@ -170,6 +170,8 @@ export type Outcome = {
   retryAfter?: number;
   // Microdollars the platform holds for a pending job. This is not a charge.
   reserved?: number;
+  // Microdollars that this check cost by itself, whatever becomes of the job.
+  pollCost?: number;
   monidEvidence?: Partial<MonidEvidence>;
   provider?: string;
   biller?: string;

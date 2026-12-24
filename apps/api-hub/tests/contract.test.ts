@@ -2615,6 +2615,9 @@ test("a purchase is estimated from the requested quantity", async () => {
   const vague = treg({ ...tool, cost, input: { bodyType: "json", body: { ref: { type: "string" } } } });
   expect(purchaseTotal(vague, { ref: "a" })).toBeNull();
   expect(purchaseTotal(treg({ ...tool, kind: "data" }), { credits: 5 })).toBeUndefined();
+  // Here the number is a new total, and only the added part is charged.
+  for (const extra of [{ display: { maximum: true } }, { reported_charge: { path: "added" } }])
+    expect(treg({ ...tool, cost: { ...tool.cost, ...extra } })).not.toHaveProperty("purchase");
 });
 
 test.each([
@@ -2703,4 +2706,83 @@ test("a long polling delay from treg is kept", async () => {
     .prepare("select poll_until - submitted as wait from api_hub__runs where id = ?")
     .all(runId);
   expect(Number((row as { wait: number }).wait)).toBeGreaterThanOrEqual(7200 * 1000);
+});
+
+test("fields that belong inside a declared object are sent inside it", async () => {
+  const body = {
+    method: { type: "string", required: true },
+    params: { type: "object", required: true, note: "see the fields below" },
+    "params.domains": { type: "array", required: true, example: ["a.com"] },
+    "params.size": { type: "integer", note: "COST DIAL - rows per page" },
+    "loose.name": { type: "string" },
+  };
+  const tool = { ...listTool, input: { bodyType: "json", body } };
+  const entry = treg(tool);
+  expect(entry.fields.map((f) => f.name)).toEqual(["method", "params", "loose.name"]);
+  expect(entry.fields[1]).toMatchObject({
+    type: "json",
+    required: true,
+    example: { domains: ["a.com"] },
+    schema: { properties: { domains: { type: "array" }, size: { type: "integer" } } },
+  });
+  // What the fields say about the price is still shown.
+  expect(extraCharges(entry.limitations).join()).toContain("params.size");
+  const input = { method: "info", params: { domains: ["a.com"], size: 5 } };
+  await run(
+    entry,
+    () => reply({ endpoint: tool }),
+    input,
+    () => reply({ ok: true }, { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(sent().body).toEqual(input);
+});
+
+test("paid checks stay counted when a failed treg task is refunded", async () => {
+  const headers = { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}", "X-Treg-Reserved-Micro": "100000" };
+  const { runId } = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => {
+      reply({ id: "x" }, { headers });
+      reply({ call_id: "c1", state: "pending" });
+    },
+  );
+  const check = (body: object) => {
+    reply({ call_id: "c1", ...body });
+    sqlite.sqlite.exec("update api_hub__runs set poll_until = 0");
+    return getRun(db(), runId);
+  };
+  expect(await check({ state: "pending", response: { cost_micro: 2000 } })).toMatchObject({
+    countedUsd: 0.102,
+  });
+  expect(budget(db()).daily.heldUsd).toBe(0.102);
+  expect(await check({ state: "failed", billed: false, response: { cost_micro: 500 } })).toMatchObject({
+    status: "failed",
+    actualUsd: 0.0025,
+  });
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.0025 });
+});
+
+test("a large task result is read, and one that is too large ends the checks", async () => {
+  const headers = { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}", "X-Treg-Reserved-Micro": "100000" };
+  const finished = async (size: number) => {
+    const { runId } = await run(
+      treg(listTool),
+      () => reply({ endpoint: listTool }),
+      { keyword: "audi" },
+      () => {
+        reply({ id: "x" }, { headers });
+        reply({ call_id: "c1", state: "pending" });
+      },
+    );
+    const result = "x".repeat(size);
+    reply({ call_id: "c1", state: "succeeded", result, result_text: result, response: { body: result } });
+    sqlite.sqlite.exec("update api_hub__runs set poll_until = 0");
+    const seen = await getRun(db(), runId);
+    sqlite.sqlite.exec("delete from api_hub__runs");
+    return seen;
+  };
+  expect(await finished(1500000)).toMatchObject({ status: "ok", data: { truncated: true } });
+  expect(await finished(9000000)).toMatchObject({ status: "unknown", remoteId: "c1", countedUsd: 0.1 });
 });

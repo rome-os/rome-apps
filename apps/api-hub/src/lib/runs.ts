@@ -545,13 +545,16 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
       if (!["submitting", "pending"].includes(current.status)) return current;
       // A stalled worker must not settle after a newer lookup acquired the lease.
       if (current.pollUntil !== r.pollUntil) return current;
+      const pollCost = current.pollCost + (outcome.pollCost ?? 0);
       const result = tx
         .update(runs)
         .set({
           status: outcome.status,
           completed: final ? Date.now() : null,
           // A verified synchronous charge survives an unreadable provider result.
-          actual: outcome.status === "pending" ? null : outcome.actual,
+          // The charge of the job says nothing about what the checks on it cost.
+          actual: outcome.status === "pending" || outcome.actual === null ? null : outcome.actual + pollCost,
+          pollCost,
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,

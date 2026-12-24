@@ -86,7 +86,7 @@ Migration 0011 records requests that the dashboard was told were never sent, so 
 
 Migration 0012 makes cached listings available under the generic contracts and schedules a full catalog refresh. Approvals pending during the upgrade must be requested again.
 
-Migration 0013 stores what each run was for and whether it was metered. Migration 0016 keeps the highest amount that Monid reported and that could be read. Migration 0017 brings an early build of 0.3.0, which was installed without 0011, to the same tables.
+Migration 0013 stores what each run was for and whether it was metered. Migration 0016 keeps the highest amount that Monid reported and that could be read. Migration 0017 brings an early build of 0.3.0, which was installed without 0011, to the same tables. Migration 0018 adds up what checks on a pending job cost by themselves.
 
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.
 

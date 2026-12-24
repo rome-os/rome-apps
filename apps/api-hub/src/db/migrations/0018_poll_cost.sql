@@ -1,0 +1,1 @@
+ALTER TABLE `api_hub__runs` ADD `poll_cost` integer DEFAULT 0 NOT NULL;

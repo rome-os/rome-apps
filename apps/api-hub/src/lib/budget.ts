@@ -103,9 +103,9 @@ export function periods(now: number, timeZone: string) {
 }
 const open = sql`(actual is null and status in ('submitting', 'pending'))`;
 // Without a final receipt, a higher amount that Monid already reported replaces the estimate.
-const estimate = sql`max(reserved, monid_reported_max)`;
+const estimate = sql`(max(reserved, monid_reported_max) + poll_cost)`;
 // The same rule for one run, so that Activity can show what Budget counts.
-export const countedMicro = (r: Run) => r.actual ?? Math.max(r.reserved, r.monidReportedMax);
+export const countedMicro = (r: Run) => r.actual ?? Math.max(r.reserved, r.monidReportedMax) + r.pollCost;
 export function budget(db: DrizzleDb, now = Date.now()) {
   const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);

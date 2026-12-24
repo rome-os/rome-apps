@@ -82,6 +82,8 @@ export const runs = sqliteTable(
     monidVendorMax: integer("monid_vendor_max").notNull().default(0),
     // The highest amount that could be read. The two above saturate if any amount could not.
     monidReportedMax: integer("monid_reported_max").notNull().default(0),
+    // What checks on a pending job have cost by themselves.
+    pollCost: integer("poll_cost").notNull().default(0),
     monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" })
       .notNull()
       .default(false),

@@ -26,7 +26,7 @@ import {
   namesChange,
 } from "./common.js";
 import { distinct, malformed, readField, split } from "./contract.js";
-import { RawBody, request, query, UpstreamError } from "./http.js";
+import { RawBody, request, query, TooLarge, UpstreamError } from "./http.js";
 
 // Even a per_call listing can settle by usage. Only these exact terms count as a
 // plain per-call price. Everything else is shown as an estimate.
@@ -111,6 +111,32 @@ function tableRange(cost: Record<string, unknown>) {
   return ranges.length > 1 || /[–×]/.test(ranges[0] ?? "") ? ranges.join(", ") : "";
 }
 
+// Some tools declare an object and, beside it, its fields as "params.size". Put them where they belong.
+function nested(body: Record<string, unknown>) {
+  const children = Object.keys(body).filter((name) => {
+    const parent = name.split(".")[0]!;
+    return name.length > parent.length + 1 && record(body[parent]).type === "object";
+  });
+  if (!children.length) return body;
+  const out = Object.fromEntries(Object.entries(body).filter(([name]) => !children.includes(name)));
+  for (const name of children) {
+    const parent = name.split(".")[0]!,
+      child = name.slice(parent.length + 1);
+    const { properties, required, example, ...own } = record(out[parent]);
+    const spec = record(body[name]);
+    const needed = [...(Array.isArray(own.requiredFields) ? own.requiredFields : [])];
+    if (spec.required === true) needed.push(child);
+    out[parent] = {
+      ...own,
+      required,
+      requiredFields: needed,
+      properties: { ...record(properties), [child]: spec },
+      example: spec.example === undefined ? example : { ...record(example), [child]: spec.example },
+    };
+  }
+  return out;
+}
+
 function listBody(body: Record<string, unknown>, example: unknown): Field {
   // A single published list is the body itself. Otherwise the inputs describe one item.
   const [only, ...others] = Object.values(body);
@@ -177,12 +203,13 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     input.body === undefined &&
     text(input.bodyType) === "json" &&
     /\b(?:whole|entire) (?:request )?body is\b/i.test(text(input.note));
+  const shape = single ? body : nested(body);
   const bodyFields = free
     ? [{ ...readField("body", { type: "object", example }, "body", true), whole: true as const }]
     : listed
-      ? [listBody(body, example)]
+      ? [listBody(shape, example)]
       : !single
-        ? slot(body, "body")
+        ? slot(shape, "body")
         : body.type === "object" && Object.keys(properties).length
           ? slot(properties, "body").map((f) => (required.includes(f.name) ? { ...f, required: true } : f))
           : // Without named inputs, the caller supplies the body itself.
@@ -417,9 +444,15 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const adds = /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i;
   // Others replace the rate, sometimes with a lower one.
   const replaces =
-    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b|\bresumes?\b[^.;]*\b(?:checks|budget|billing|charges?)\b|(?<!\bno )\badditional charges?\b|\bbilled per\b|\bbills? an? (?:extra|additional)\b/i;
+    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b|\bresumes?\b[^.;]*\b(?:checks|budget|billing|charges?)\b|(?<!\bno )\badditional charges?\b|\badditionally charged\b|\bbilled per\b|\bbills? an? (?:extra|additional)\b/i;
   // A list body is one input here, so read the notes of what its items hold.
-  const inputs = (listed ? [...fields.filter((f) => !f.whole), ...slot(body, "body")] : fields).map((f) => {
+  // The same goes for the fields of a nested object.
+  const spread = listed || shape !== body;
+  const inputs = (
+    spread
+      ? [...fields.filter((f) => !f.whole && (f.in !== "body" || listed)), ...slot(body, "body")]
+      : fields
+  ).map((f) => {
     const said = (f.description ?? "")
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ")
@@ -443,8 +476,14 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const counted =
     fields.find((f) => f.in === "body" && reserved === "body." + (f.key ?? f.name)) ??
     (!reserved && numbers.length === 1 ? numbers[0] : undefined);
+  // A maximum rate, or a charge that the answer reports, only says what is held for that number.
   const purchase =
-    kind === "action" && cost.type === "per_result" && typeof usd === "number" && usd > 0
+    record(cost.display).maximum !== true &&
+    cost.reported_charge === undefined &&
+    kind === "action" &&
+    cost.type === "per_result" &&
+    typeof usd === "number" &&
+    usd > 0
       ? { usd, ...(counted ? { field: counted.name } : {}) }
       : undefined;
   const resultHeader = /\bin the ([a-z][\w-]*) response header\b/i.exec(text(input.note))?.[1];
@@ -612,25 +651,42 @@ async function checkTask(e: Endpoint, key: string, remote: string): Promise<Outc
     // The first answer named no task, so asking again can never settle it. What was held stays counted.
     if (error instanceof UpstreamError && error.said.includes('"task_not_pollable"'))
       return { row: { call_id: remote, state: "error" } as Record<string, unknown> };
+    // Nor can a result that is too large to read, and every check can cost money.
+    if (error instanceof TooLarge)
+      return { row: { call_id: remote, state: "error" } as Record<string, unknown> };
     throw error;
   });
+  const { cost_micro: micro } = record(row.response);
+  const spent = typeof micro === "number" && Number.isSafeInteger(micro) && micro > 0 ? micro : 0;
+  const pollCost = spent ? { pollCost: spent } : {};
   if (row.call_id !== remote) throw new RequestError("Unexpected task identity.");
   const error = record(row.error);
   if (row.state === "pending" || error.retryable === true)
-    return { status: "pending", remoteId: remote, actual: null, retryAfter: delay(row.retry_after) };
+    return {
+      status: "pending",
+      remoteId: remote,
+      actual: null,
+      retryAfter: delay(row.retry_after),
+      ...pollCost,
+    };
   if (row.state === "succeeded") {
     const data = Object.fromEntries(
       ["result", "result_url", "fetch", "ttl_note", "response"].flatMap((name) =>
         row[name] == null ? [] : [[name, row[name]]],
       ),
     );
-    return { status: "ok", remoteId: remote, actual: null, data };
+    return { status: "ok", remoteId: remote, actual: null, data, ...pollCost };
   }
   const failed = row.state === "failed";
   // treg refunds its own reservation if a task fails, unless it says that the failure was billed.
   // An upstream key can still have been charged.
   const refunded = failed && unbilled(row.billed) && e.biller !== upstreamBiller;
-  return { status: failed ? "failed" : "unknown", remoteId: remote, actual: refunded ? 0 : null };
+  return {
+    status: failed ? "failed" : "unknown",
+    remoteId: remote,
+    actual: refunded ? 0 : null,
+    ...pollCost,
+  };
 }
 
 // An asynchronous tool can also answer at once, without starting a task. treg reads the first answer
