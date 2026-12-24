@@ -185,9 +185,10 @@ export async function resolveApproval(db: DrizzleDb, runId: string, approve: boo
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
-// Identifies the terms a guardian sees: price, inputs and who runs and bills the call.
-export function quoteOf(e: Endpoint, pricing: unknown) {
-  return fingerprint([
+// The terms a guardian sees: price, inputs, effect and who runs and bills the call.
+// Stored approvals hash this list with the policy, so changing its layout voids pending ones.
+function termsOf(e: Endpoint, pricing: unknown) {
+  return [
     e.routeId,
     e.operation,
     e.model,
@@ -211,19 +212,44 @@ export function quoteOf(e: Endpoint, pricing: unknown) {
     e.fixed,
     e.platformBillingConfirmed,
     e.limitations,
-  ]);
+  ];
 }
+export const quoteOf = (e: Endpoint, pricing: unknown) => fingerprint(termsOf(e, pricing));
 function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
   if (previous && previous.digest !== digest)
     throw new RequestError("This request ID was already used for different parameters.", 409);
   return previous;
 }
-export async function call(
+type CallOptions = { approvalId?: string; root?: string; replaying?: boolean };
+// Requests that are being checked but are not stored yet, by request ID.
+const checking = new Map<string, Promise<void>>();
+// After a lost response, a retry can arrive while the first attempt is still reading the live
+// price. It waits until that attempt is stored or refused, so a refusal means nothing was sent.
+export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", options: CallOptions = {}) {
+  const { requestId } = args;
+  if (args.dryRun || !requestId || options.approvalId)
+    return submit(db, args, source, options, () => undefined);
+  while (checking.has(requestId)) await checking.get(requestId);
+  let release = () => {};
+  const turn = new Promise<void>((resolve) => (release = resolve));
+  checking.set(requestId, turn);
+  const settled = () => {
+    if (checking.get(requestId) === turn) checking.delete(requestId);
+    release();
+  };
+  try {
+    return await submit(db, args, source, options, settled);
+  } finally {
+    settled();
+  }
+}
+async function submit(
   db: DrizzleDb,
   args: Call,
   source: "ui" | "agent",
-  { approvalId, root, replaying }: { approvalId?: string; root?: string; replaying?: boolean } = {},
+  { approvalId, root, replaying }: CallOptions,
+  settled: () => void,
 ) {
   const { routeId, input, requestId, dryRun, maxCostUsd } = args;
   const digest = fingerprint([
@@ -273,7 +299,7 @@ export async function call(
         throw new RequestError("Connection changed. Preview again.");
       const state = budget(db);
       const decision = check(e, state, args.approvalOnly);
-      const quote = fingerprint([terms, state.policy]);
+      const quote = fingerprint([...termsOf(e, pricing), state.policy]);
       if (!decision.allowed) throw new RequestError(decision.reason);
       const now = Date.now();
       if (approvalId) {
@@ -340,6 +366,7 @@ export async function call(
     },
     { behavior: "immediate" },
   );
+  settled();
   if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
   let result: Outcome;
   try {
