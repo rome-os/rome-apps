@@ -268,6 +268,7 @@ function KeyDialog({
                 autoComplete="new-password"
                 aria-label={gatewayName(c.gateway) + " API key"}
                 placeholder={c.configured ? t("新密钥", "New key") : t("API 密钥", "API key")}
+                disabled={task.busy}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
               />
@@ -400,7 +401,8 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
     task = useTask(),
     b = state.budget;
   const [p, set] = useState({ ...b.policy, revision: b.policyRevision });
-  useEffect(() => set({ ...b.policy, revision: b.policyRevision }), [b.policy, b.policyRevision]);
+  // A background refresh returns the same policy again. Only a real change may replace edits.
+  useEffect(() => set({ ...b.policy, revision: b.policyRevision }), [b.policyRevision]);
   const inputs = [
     ["autoBelowUsd", t("单次免确认线", "Auto-approve below")],
     ["dailyUsd", t("每日限额", "Daily limit")],
@@ -724,6 +726,12 @@ function History({
               <dd>{providerText(detail, t)}</dd>
               <dt>{t("扣费方", "Billed by")}</dt>
               <dd>{billerText(detail.biller, t)}</dd>
+              {detail.estimateUsd !== null && (
+                <>
+                  <dt>{t("提交时估价", "Estimate")}</dt>
+                  <dd>{money(detail.estimateUsd)}</dd>
+                </>
+              )}
               <dt>{t("请求 ID", "Request ID")}</dt>
               <dd className="font-mono">{detail.runId}</dd>
               {detail.remoteId && (

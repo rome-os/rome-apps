@@ -14,7 +14,9 @@ export function ResultView({ run }: { run: RunView }) {
   const [copied, setCopied] = useState(false);
   // API Hub keeps only the first part of a very large response.
   const cut = run.data as { truncated?: unknown; preview?: unknown } | null | undefined;
-  const truncated = cut?.truncated === true && typeof cut.preview === "string";
+  // A provider can use the same names, so require exactly the wrapper that API Hub writes.
+  const truncated =
+    cut?.truncated === true && typeof cut.preview === "string" && Object.keys(cut).length === 2;
   const value = truncated ? cut.preview : run.data;
   return (
     <div className="grid min-w-0 gap-3">
