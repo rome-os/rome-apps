@@ -223,10 +223,13 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     // An unreadable default has to be replaced, so the caller must choose.
     return { ...f, enum: kept, required: f.required || unreadableFormat.test(String(f.default ?? "")) };
   };
+  // JSONP wraps the answer in a script, which cannot be read back. Without it, the answer is JSON.
+  const plain = (f: Field) => f.required || !/\bjsonp\b/i.test(f.description ?? "");
   const fields = distinct([
     ...path,
-    ...queryFields.map(readable),
+    ...queryFields.filter(plain).map(readable),
     ...bodyFields
+      .filter(plain)
       .map(readable)
       .map((f) => (offersLink(f) ? { ...f, enum: ["url"], required: f.required || f.default !== "url" } : f)),
   ]);
@@ -393,7 +396,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       rate.startingPrice === true ||
       cost.display_suffix === "+" ||
       record(cost.display).variable === true ||
-      /\bplus\b|\bup to (?:about )?\$|\ba floor\b|\balso (?:charge|cost|pay)s?\b|\bno cap\b/i.test(
+      /\bplus\b|\bup to (?:about )?\$|\ba floor\b|\balso (?:charge|cost|pay)s?\b|\bno cap\b|\btiered by\b|\bpay-per-event\b/i.test(
         text(cost.note),
       ));
   // Charged once per call on top of the rate, in the same currency.
@@ -407,9 +410,20 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const adds = /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i;
   // Others replace the rate, sometimes with a lower one.
   const replaces =
-    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b|\bresumes?\b[^.;]*\b(?:checks|budget|billing|charges?)\b/i;
-  const priced = fields.filter((f) => adds.test(f.description ?? "") || replaces.test(f.description ?? ""));
-  const dearer = priced.filter((f) => adds.test(f.description!));
+    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b|\bresumes?\b[^.;]*\b(?:checks|budget|billing|charges?)\b|(?<!\bno )\badditional charges?\b|\bbilled per\b|\bbills? an? (?:extra|additional)\b/i;
+  // A list body is one input here, so read the notes of what its items hold.
+  const inputs = (listed ? [...fields.filter((f) => !f.whole), ...slot(body, "body")] : fields).map((f) => {
+    const said = (f.description ?? "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    // Start at the sentence about the price. A long note can say much else before it.
+    const sentences = said.split(/(?<=[.!?;])\s+(?=[A-Z])/);
+    const first = sentences.findIndex((part) => adds.test(part) || replaces.test(part));
+    return { name: f.name, about: first < 0 ? "" : sentences.slice(first).join(" ").slice(0, 200) };
+  });
+  const priced = inputs.filter(({ about }) => about);
+  const dearer = priced.filter(({ about }) => adds.test(about));
   // A published maximum is never the least that a call costs.
   const maximum = record(cost.display).maximum === true;
   const prices = tableRange(cost);
@@ -474,7 +488,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         : "",
       prices ? tableNote + prices : "",
       fee > 0 ? (total ? includedFeeNote : feeNote) + "$" + Number(fee.toFixed(6)) : "",
-      ...priced.map((f) => inputNote + f.name + " (" + f.description!.slice(0, 200) + ")"),
+      ...priced.map(({ name, about }) => inputNote + name + " (" + about + ")"),
       route ? routeNote + route : "",
       followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",

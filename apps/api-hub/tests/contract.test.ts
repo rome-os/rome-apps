@@ -2443,3 +2443,40 @@ test("the range of a price table is shown at confirmation", () => {
   expect(range({ ...credits, table: [{ value: 1 }, { value: 2 }] })).toEqual(["$0.025 – $0.05"]);
   expect(range({ ...credits, table: [{ value: 2 }] })).toEqual([]);
 });
+
+test("a list body keeps the price notes of its items", () => {
+  const note =
+    "<p><em>parsing depth</em><p>max value: <code>200</code></p><br><strong>Your account will be billed per each SERP containing up to 10 results;</strong><p>Setting depth above 10 may result in additional charges";
+  const body = { keyword: { type: "string", required: true }, depth: { type: "integer", note } };
+  const tool = { ...listTool, input: { bodyType: "json", body }, test_request: { body: [{ keyword: "a" }] } };
+  const entry = treg(tool);
+  expect(entry.fields).toMatchObject([{ name: "body", whole: true }]);
+  const [said, ...others] = extraCharges(entry.limitations);
+  expect(others).toEqual([]);
+  expect(said).toContain("depth (");
+  expect(said).toContain("billed per each SERP");
+  expect(said).not.toContain("<");
+});
+
+test("plan-dependent rates and extra events are shown at confirmation", () => {
+  const cost = { type: "per_result", unit: "ad", currency: "USD", value: 0.005, usd: 0.005 };
+  const note = "pay-per-event, TIERED by the caller's plan: FREE 0.0058, BRONZE 0.005.";
+  const body = {
+    enrich: { type: "boolean", note: "true follows pages and bills an extra enrichment event per ad" },
+  };
+  const entry = treg({ ...listTool, input: { bodyType: "json", body }, cost: { ...cost, note } });
+  expect(extraCharges(entry.limitations)).toEqual([
+    "The platform says this about the price: " + note,
+    "The platform says this input changes the price: enrich (true follows pages and bills an extra enrichment event per ad)",
+  ]);
+});
+
+test("a JSONP selector is not offered", () => {
+  const input = {
+    queryParams: {
+      url: { type: "string", required: true },
+      callback: { type: "string", note: "JSONP callback for cross-domain AJAX" },
+    },
+  };
+  expect(treg({ ...agentTool, input }).fields.map((f) => f.name)).toEqual(["url"]);
+});
