@@ -152,9 +152,12 @@ export function monid(value: unknown, live = false): Endpoint {
     ? ("retired" as const)
     : live && text(input.bodyType) === "multipart"
       ? ("files" as const)
-      : live && (!method || malformed(r.input) || slots.includes(null))
-        ? ("inputs" as const)
-        : undefined;
+      : // API Hub keeps only the first part of a large result, which would leave a broken file.
+        /\breturns?\b[^.;]*base64|\bas base64\b/i.test(text(r.summary))
+        ? ("output" as const)
+        : live && (!method || malformed(r.input) || slots.includes(null))
+          ? ("inputs" as const)
+          : undefined;
   const inspection = live ? inspectBilling.safeParse(r).data : undefined;
   const platformBillingConfirmed = !!inspection && fixed && !inspection.byok;
   const workspace = inspection?.byok;
@@ -242,8 +245,8 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     entry.limitations.push(privateNote);
   }
   if (owned?.changes) entry.effect = "write";
-  // Without the list, a call that may change something could also start charges.
-  const unread = !resources && entry.effect !== "read";
+  // Without the list, nothing rules out charges beyond the call price. Reads can be metered too.
+  const unread = !resources;
   if (!owned?.ongoing.length && !unread) return { entry, schema: row.input, pricing: row.price };
   // The call price says nothing about what the resource costs afterwards.
   Object.assign(entry, {
@@ -576,14 +579,11 @@ export async function checkMonid(key: string) {
   const { row } = await request("monid", "/v1/wallet/balance", key);
   if (usd(row.balance) === null) throw new RequestError("Cannot confirm the Monid wallet.");
 }
-// Free. The held part still belongs to the wallet until its run settles.
+// Free. This is what can still be spent, without the part held for running calls.
 export async function monidBalance(key: string) {
   const { row } = await request("monid", "/v1/wallet/balance", key);
-  const [balance, held] = [row.balance, row.held].map((amount) => {
-    const { currency, value } = record(amount);
-    if (currency !== "USD" || typeof value !== "number")
-      throw new RequestError("Cannot read the Monid wallet.");
-    return Math.round(value * 1e6);
-  });
-  return balance! + held!;
+  const { currency, value } = record(row.balance);
+  if (currency !== "USD" || typeof value !== "number")
+    throw new RequestError("Cannot read the Monid wallet.");
+  return Math.round(value * 1e6);
 }

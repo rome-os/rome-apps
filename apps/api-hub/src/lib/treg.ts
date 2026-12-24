@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote, overflowNote } from "./types.js";
+import { followUpNote, laterNote, overflowNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -239,6 +239,12 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
           : "unknown";
   const capability = text(r.capability);
   const followUp = text(result.fetch);
+  // A schedule that this creates or resumes is billed again whenever it runs.
+  const later =
+    effect !== "read" &&
+    /\b(?:each|every|subsequent|future|scheduled)\b[^.;]*\b(?:ticks?|checks?|renewals?)\b/i.test(
+      text(cost.note),
+    );
   return {
     ...modelInfo(text(r.name), nativeId),
     upstreamPath: text(r.path),
@@ -267,7 +273,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     fields,
     identity,
     limitations: [
-      text(cost.note),
+      (later ? laterNote : "") + text(cost.note),
       text(input.note),
       // treg refuses these on its own key before anything is charged.
       r.platform_blocked || r.platform_eligible === false

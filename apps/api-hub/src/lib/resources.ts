@@ -36,6 +36,8 @@ export function readResources(items: unknown): Resources | undefined {
       )
         owned.ongoing.push({
           resource: text(item.displayName) || text(item.resource),
+          // Some charges, such as inbound calls, are published only here.
+          summary: text(item.summary),
           rent: pricing.rent ?? null,
           rateCard: pricing.rateCard,
           // Whether the price of the creating call already covers the first period.

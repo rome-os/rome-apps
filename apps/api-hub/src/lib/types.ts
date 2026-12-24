@@ -78,8 +78,9 @@ export const identityNames = (identity: Identity) => identity.map((entry) => [en
 // Charges that the price of a call leaves out. Shown wherever a call is confirmed.
 export const ongoingNote = "This can add rent or usage charges that the call price leaves out.";
 export const unreadNote = "Monid's resource prices could not be read, so later charges are unknown.";
+export const laterNote = "The platform says this about later charges: ";
 export const extraCharges = (limitations: string[]) =>
-  limitations.filter((note) => note === ongoingNote || note === unreadNote);
+  limitations.filter((note) => note === ongoingNote || note === unreadNote || note.startsWith(laterNote));
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
 export const followUpNote = "The result has to be fetched afterwards with another treg tool: ";
 // The largest request the dashboard API accepts.

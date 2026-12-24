@@ -1315,7 +1315,7 @@ test("a finished call without a receipt counts with its estimate and blocks noth
 
 test("each platform's balance reply is read in full", async () => {
   reply({ balance: { currency: "USD", value: 1.5 }, held: { currency: "USD", value: 0.25 }, topup: {} });
-  expect(await monidBalance("k")).toBe(1_750_000);
+  expect(await monidBalance("k")).toBe(1_500_000);
   expect(sent().url.pathname).toBe("/v1/wallet/balance");
   reply({ username: "u", credits: { current_balance: 24.5, currency: "USD" } });
   expect(await falBalance("k")).toBe(24_500_000);
@@ -1564,7 +1564,8 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     // Without the list, nothing runs automatically and no change has a ceiling.
     owned.list = undefined;
     expect((await inspected("/posts", { provider: "other" })).decision.auto).toBe(false);
-    expect((await inspected("/machines", { method: "POST" })).decision.bounded).toBe(false);
+    for (const method of ["GET", "POST"])
+      expect((await inspected("/machines", { method })).decision.bounded).toBe(false);
   } finally {
     owned.list = new Map();
   }
@@ -1610,6 +1611,7 @@ test("incomplete resource prices are not read as free", async () => {
     expect(read(item)).toBeUndefined();
   const terms = (item: object) => JSON.stringify(read(item)?.get("acme:/inboxes"));
   expect(terms({})).not.toBe(terms({ pricing: { ...pricing, firstPeriodChargedAtCreation: false } }));
+  expect(terms({ summary: "Calls cost $0.10." })).not.toBe(terms({ summary: "Calls cost $0.80." }));
 });
 
 test("a detailed search reads terms that a treg listing leaves out", async () => {
@@ -1624,4 +1626,19 @@ test("a detailed search reads terms that a treg listing leaves out", async () =>
   expect(await find(false)).not.toHaveProperty("startingPrice");
   expect(fetcher).not.toHaveBeenCalled();
   expect(await find(true)).toMatchObject({ startingPrice: true });
+});
+
+test("a Monid endpoint that returns a file as base64 is not offered", () => {
+  const reason = (summary: string) => monid({ ...metered, summary }, true).unsupportedReason;
+  expect(reason("Read a finished download as base64. Up to 25 MiB.")).toBe("output");
+  expect(reason("Returns the name and contentBase64.")).toBe("output");
+  expect(reason("Upload a file, inline (base64) or from a URL.")).toBeUndefined();
+});
+
+test("a treg schedule shows its later charges where it is confirmed", () => {
+  const note = "Resuming consumes no credits; subsequent ticks are billable.";
+  const tool = { ...listTool, cost: { type: "free", usd: 0, unit: "call", currency: "USD", note } };
+  const extra = (scope: string) => extraCharges(treg({ ...tool, scope }).limitations);
+  expect(extra("own_account").join()).toContain(note);
+  expect(extra("any_account")).toEqual([]);
 });
