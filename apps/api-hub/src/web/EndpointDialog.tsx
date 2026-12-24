@@ -221,8 +221,8 @@ export function EndpointDialog({
       if (!refused(error))
         throw new Error(
           t(
-            "暂时无法确认这笔请求是否已提交。请检查网络和登录状态，再点“重试这笔请求”。如果上次没有送达，会按显示的价格提交；已经送达就不会再提交。",
-            "It is unclear whether this request was sent. Check your connection and sign-in, then press Retry this request. If it never arrived, it is submitted at the price shown. Otherwise nothing more is sent.",
+            "暂时无法确认这笔请求是否已提交。请检查网络和登录状态，再点“重试这笔请求”。如果它还没有送到平台，会按显示的价格批准并提交；已经送到平台就不会再调用一次。",
+            "It is unclear whether this request was sent. Check your connection and sign-in, then press Retry this request. If it has not reached the provider yet, this approves and submits it at the price shown. Otherwise the provider is not called again.",
           ),
         );
       settle(next);
@@ -368,8 +368,8 @@ export function EndpointDialog({
                   {order && !task.busy && !task.error && (
                     <p role="status">
                       {t(
-                        "上次提交的结果还没确认。点“重试这笔请求”：如果上次没有送达，会按显示的价格提交；已经送达就只查看结果。",
-                        "The last submission is still unconfirmed. Press Retry this request. If it never arrived, it is submitted at the price shown. Otherwise this only shows its result.",
+                        "上次提交的结果还没确认。点“重试这笔请求”：如果它还没有送到平台，会按显示的价格批准并提交；已经送到平台就只查看结果。",
+                        "The last submission is still unconfirmed. Press Retry this request. If it has not reached the provider yet, this approves and submits it at the price shown. Otherwise it only shows the result.",
                       )}
                     </p>
                   )}
