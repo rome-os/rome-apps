@@ -91,6 +91,22 @@ export function EndpointDialog({
     entry.fields.some((f) => f.required && input[f.name] === undefined) ||
     (!!entry.identity?.length && !entry.identity.some((k) => input[k] !== undefined));
 
+  // The price on screen and the quote that Run submits always come from the latest inspection.
+  // A failure removes both, and a slower earlier reply changes neither.
+  const inspection = useRef(0);
+  async function load() {
+    const current = ++inspection.current;
+    const latest = () => open.current && current === inspection.current;
+    setDetailError(false);
+    try {
+      const value = await api<Detail>("inspect", { routeId: e.routeId });
+      if (latest()) show(value);
+    } catch {
+      if (!latest()) return;
+      setDetail(undefined);
+      setDetailError(true);
+    }
+  }
   function show(value: Detail) {
     const before = typedFor.current,
       { fields } = value.entry;
@@ -99,16 +115,9 @@ export function EndpointDialog({
     setInput((old) => keepInput(old, before, fields));
     setDetail(value);
   }
-  function load() {
-    setDetailError(false);
-    api<Detail>("inspect", { routeId: e.routeId }).then(
-      (value) => open.current && show(value),
-      () => open.current && setDetailError(true),
-    );
-  }
   useEffect(() => {
     open.current = true;
-    load();
+    void load();
     return () => {
       open.current = false;
     };
@@ -121,6 +130,9 @@ export function EndpointDialog({
   }, [run, task.error]);
 
   function update(name: string, value: Params[string] | undefined) {
+    // The last response belongs to the inputs it was sent with. Activity keeps it.
+    setRun(undefined);
+    setFollowError(false);
     setInput((old) => {
       const next = { ...old };
       if (value === undefined) delete next[name];
@@ -132,18 +144,10 @@ export function EndpointDialog({
     settleOrder(done, open.current);
     setOrder(undefined);
   }
-  // Show the current terms again. Until they are on screen, no order can match them.
-  async function refresh() {
-    try {
-      show(await api<Detail>("inspect", { routeId: e.routeId }));
-    } catch {
-      // The old terms no longer apply. Nothing can run until Retry reads the new ones.
-      setDetail(undefined);
-      setDetailError(true);
-    }
-  }
   async function outdated() {
-    await refresh();
+    // The old terms no longer apply. Nothing can run until the new ones are on screen.
+    setDetail(undefined);
+    await load();
     return new Error(
       t(
         "价格、接口定义或设置刚刚有变化，这次没有提交。请核对后再运行一次。",

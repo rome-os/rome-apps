@@ -443,3 +443,16 @@ test("a changed input definition drops the value typed for the old one", () => {
   const choice = [field("title", "string", { enum: ["a", "b"] })];
   expect(keepInput(values, before, choice)).toEqual({});
 });
+
+test("a corrected query finds the same routes as the correct one", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
+  );
+  upsert(db(), [route("/douyin/a", "subtitles"), route("/youtube/b", "subtitles")]);
+  const find = (query: string) => search(db(), searchSchema.parse({ query }), decisions(db()));
+  const typo = await find("yt subtitels");
+  expect(typo.corrected).toBe("youtube subtitles");
+  expect(typo.results.map((r) => r.name)).toEqual(["/youtube/b"]);
+  expect((await find("yt subtitles")).results.map((r) => r.name)).toEqual(["/youtube/b"]);
+});
