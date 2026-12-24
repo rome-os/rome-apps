@@ -57,6 +57,11 @@ function discoveryRate(cost: Record<string, unknown>): Pick<Endpoint, "priceUsd"
     return { priceUsd: least, unit, ...(least !== cost.usd ? { startingPrice: true as const } : {}) };
   }
   const { usd, per } = cost;
+  // Results are billed in started blocks, so even one costs a whole block.
+  if (cost.type === "per_result" && typeof usd === "number" && Number.isSafeInteger(per) && Number(per) > 1) {
+    const block = blockRate(usd, unit, [Number(per)]);
+    if (block.priceUsd !== null) return block;
+  }
   const priceUsd = money(usd);
   // Keep sub-micro rates out of the ledger. Quote a whole block only when
   // it can be represented without rounding away any part of the rate.
@@ -77,7 +82,8 @@ function listBody(body: Record<string, unknown>, example: unknown): Field {
   return { ...field, type: "json", whole: true, schema: field.schema ?? { type: "array" } };
 }
 
-export function treg(value: unknown): Endpoint {
+// `routing` lists the input combinations a routed tool accepts. Only a live inspection has it.
+export function treg(value: unknown, routing?: unknown): Endpoint {
   const r = record(value),
     nativeId = text(r.id),
     provider = text(r.provider);
@@ -89,7 +95,13 @@ export function treg(value: unknown): Endpoint {
   const cost = record(r.cost);
   // Direct per_call listings may omit the implicit single-call unit.
   const priceBasis = callRate.safeParse({ unit: "call", per: 1, ...cost }).data;
-  const rate = priceBasis ? { priceUsd: money(cost.usd), unit: priceBasis.unit } : discoveryRate(cost);
+  // Routed tools publish 0 if their providers' prices were never summarized. That is not free.
+  const unstated = cost.varies === true && !cost.usd;
+  const rate = unstated
+    ? { priceUsd: null, unit: "call" }
+    : priceBasis
+      ? { priceUsd: money(cost.usd), unit: priceBasis.unit }
+      : discoveryRate(cost);
   const fixed = priceBasis?.type === "per_call" && !priceBasis.varies;
   const input = record(r.input);
   // Each slot maps a name to its definition, including whether it is required.
@@ -147,10 +159,19 @@ export function treg(value: unknown): Endpoint {
   const named = fields
     .filter((f) => !f.required && /^identity(?:;|$)/.test(f.description ?? ""))
     .map((f) => f.name);
-  // A single way to name the subject is simply a required input.
-  const sole = named.length === 1 && fields.find((f) => f.name === named[0]);
-  if (sole) sole.required = true;
-  const identity = named.length > 1 ? named : undefined;
+  // The routing contract also says which of them only work together.
+  const known = (names: unknown): names is string[] =>
+    Array.isArray(names) && names.length > 0 && names.every((name) => fields.some((f) => f.name === name));
+  const groups =
+    Array.isArray(routing) && routing.length && routing.every(known) ? routing : named.map((n) => [n]);
+  // Whatever every alternative needs is simply a required input.
+  const always = (groups[0] ?? []).filter((name) => groups.every((group) => group.includes(name)));
+  for (const f of fields) if (always.includes(f.name)) f.required = true;
+  const identity = groups.some((group) => group.every((name) => always.includes(name)))
+    ? undefined
+    : groups.length
+      ? groups.map((group) => (group.length === 1 ? group[0]! : group))
+      : undefined;
   const bodyType = text(input.bodyType);
   // How an asynchronous tool delivers its result.
   const result = record(record(r.async).result);
@@ -242,7 +263,7 @@ export async function tregPage(q: string) {
 }
 export async function inspectTreg(e: Endpoint) {
   const { row } = await request("treg", "/catalog/endpoints/" + e.nativeId);
-  const entry = treg(row.endpoint);
+  const entry = treg(row.endpoint, record(record(row.routing).contract).identity);
   if (entry.routeId !== e.routeId) throw new RequestError("treg contract changed.");
   return { entry, schema: record(row.endpoint).input, pricing: record(row.endpoint).cost };
 }

@@ -1,4 +1,11 @@
-import { filled, type Field, type Input, type InputValue } from "./types.js";
+import {
+  identified,
+  identityNames,
+  type Field,
+  type Identity,
+  type Input,
+  type InputValue,
+} from "./types.js";
 import { callInput, publicInput, record, RequestError, text } from "./common.js";
 
 // Reads the input contract a platform publishes. Nothing here knows about any
@@ -162,11 +169,11 @@ function checkText(value: unknown): void {
   } else if (value && typeof value === "object") Object.values(value).forEach(checkText);
 }
 
-export function validate(fields: Field[], identity: string[] | undefined, input: Input) {
+export function validate(fields: Field[], identity: Identity | undefined, input: Input) {
   const unknown = Object.keys(input).find((k) => !fields.some((f) => f.name === k));
   if (unknown !== undefined) throw new RequestError("Unknown parameter " + unknown);
-  if (identity?.length && !identity.some((k) => Object.hasOwn(input, k) && filled(input[k])))
-    throw new RequestError("Provide one of " + identity.join(", "));
+  if (!identified(identity, input))
+    throw new RequestError("Provide one of " + identityNames(identity!).join(", "));
   for (const f of fields) {
     const v = input[f.name];
     if (v === undefined && !f.required) continue;

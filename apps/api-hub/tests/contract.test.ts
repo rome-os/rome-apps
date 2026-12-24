@@ -1155,3 +1155,71 @@ test("a receipt that cannot be stored in full keeps the hold and the next check"
   expect((await getRun(db(), result.runId)).status).toBe("pending");
   expect(fetcher).toHaveBeenCalledTimes(calls);
 });
+
+test("a routed treg price that was never summarized is unknown, not free", () => {
+  const quoted = (cost: object) => {
+    const base = { type: "per_success", currency: "USD", per: 1, unit: "call" };
+    return treg({ ...listTool, kind: "routed", cost: { ...base, ...cost } }).priceUsd;
+  };
+  expect(quoted({ usd: 0, value: 0, varies: true })).toBeNull();
+  expect(quoted({ usd: 0, value: 0 })).toBe(0);
+  expect(quoted({ usd: 0.002, varies: true })).toBe(0.002);
+});
+
+test("a treg rate per started block is quoted for the block", () => {
+  const quoted = (cost: object) => {
+    const { priceUsd, unit } = treg({ ...listTool, cost: { currency: "USD", ...cost } });
+    return [priceUsd, unit];
+  };
+  expect(quoted({ type: "per_result", per: 10, unit: "item", usd: 0.02 })).toEqual([0.2, "10 items"]);
+  // This volume price is still billed per call.
+  expect(quoted({ type: "per_call", per: 1000, unit: "call", usd: 0.005 })).toEqual([0.005, "call"]);
+});
+
+test("routed treg inputs that only work together are asked for together", async () => {
+  const input = (type = "string") => ({ type, required: false, note: "identity" });
+  const jobs = {
+    ...listTool,
+    id: "treg.companies.jobs",
+    provider: "treg",
+    kind: "routed",
+    input: { body: { ats: input(), board: input(), domain: input() } },
+  };
+  upsert(db(), [treg(jobs)]);
+  const live = async (identity: unknown) => {
+    reply({ endpoint: jobs, routing: { contract: { identity } } });
+    return (await inspect(db(), "treg:treg.companies.jobs")).entry;
+  };
+  const entry = await live([["ats", "board"], ["domain"]]);
+  expect(entry.identity).toEqual([["ats", "board"], "domain"]);
+  const check = (value: Input) => () => validate(entry.fields, entry.identity, value);
+  expect(check({ ats: "lever" })).toThrow("Provide one of ats + board, domain");
+  expect(check({ ats: "lever", board: "acme" })).not.toThrow();
+  expect(check({ domain: "acme.com" })).not.toThrow();
+  const quote = (e: Endpoint) => quoteOf(e, null);
+  expect(quote(await live([["domain"], ["board", "ats"]]))).toBe(quote(entry));
+  expect(quote(await live([["ats"], ["domain"]]))).not.toBe(quote(entry));
+  // An input that every combination needs is required, and nothing else is left to choose.
+  const always = await live([["domain"], ["ats", "domain"]]);
+  expect(always.identity).toBeUndefined();
+  expect(always.fields.filter((f) => f.required).map((f) => f.name)).toEqual(["domain"]);
+  // A combination that names an unknown input falls back to the notes.
+  expect((await live([["missing"]])).identity).toEqual(["ats", "board", "domain"]);
+});
+
+test.each([
+  ["text/csv; charset=utf-8", "ok"],
+  ["text/html", "unknown"],
+])("a treg reply of type %s is %s", async (type, status) => {
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () =>
+      fetcher.mockImplementationOnce(
+        async () => new Response("a,b\n1,2\n", { headers: { "X-Treg-Call-Id": "c1", "Content-Type": type } }),
+      ),
+  );
+  expect(result.status).toBe(status);
+  if (status === "ok") expect(result).toMatchObject({ data: "a,b\n1,2\n" });
+});

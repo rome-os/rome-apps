@@ -41,10 +41,14 @@ async function readJson(res: Response, key: string | undefined, definitions: boo
   try {
     data = JSON.parse(raw, redact);
   } catch (error) {
-    // Some tools stream NDJSON. Accept it only if every line is complete.
+    if (definitions) throw error;
     const lines = raw.split(/\r?\n/).filter((line) => line.trim());
-    if (definitions || lines.length < 2) throw error;
-    data = lines.map((line) => JSON.parse(line, redact));
+    // Tables and documents stay plain text.
+    if (/^text\/(?:csv|tab-separated-values|markdown)\b/i.test(res.headers.get("Content-Type") ?? ""))
+      data = redact("", raw);
+    // Some tools stream NDJSON. Accept it only if every line is complete.
+    else if (lines.length > 1) data = lines.map((line) => JSON.parse(line, redact));
+    else throw error;
   }
   // Check decoded keys too. Never return an echoed credential even via JSON escapes.
   if (key && JSON.stringify(data).includes(key)) throw new Error();

@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rome-os/ui/tabs";
 import { LoaderCircle, Play } from "lucide-react";
 import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
-import { filled, type Field, type Input as Params } from "../lib/types";
+import { identified, identityNames, type Field, type Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { keepInput, parseInput } from "./result";
@@ -99,14 +99,13 @@ export function EndpointDialog({
   // The platform may change something for good, or leaves open whether it does.
   const risky = entry.detailed && entry.effect !== "read";
   const missing =
-    entry.fields.some((f) => f.required && input[f.name] === undefined) ||
-    (!!entry.identity?.length && !entry.identity.some((k) => filled(input[k])));
+    entry.fields.some((f) => f.required && input[f.name] === undefined) || !identified(entry.identity, input);
 
   const unfinished = entry.fields.some(
     (f) => f.type === "json" && typeof input[f.name] === "string" && /^\s*[[{]/.test(String(input[f.name])),
   );
   // Inputs the call cannot go without come first. The rest keep their published order.
-  const rankField = (f: Field) => Number(f.required || !!entry.identity?.includes(f.name));
+  const rankField = (f: Field) => Number(f.required || !!entry.identity?.flat().includes(f.name));
   // Nothing can run until its current price and terms are on screen.
   const blocked = missing || unfinished || !detail || !entry.detailed || !usable || (risky && !accepted);
 
@@ -290,7 +289,7 @@ export function EndpointDialog({
                 {entry.identity && entry.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}
-                    {entry.identity.join(t("、", ", "))}
+                    {identityNames(entry.identity).join(t("、", ", "))}
                   </p>
                 )}
                 {[...entry.fields]

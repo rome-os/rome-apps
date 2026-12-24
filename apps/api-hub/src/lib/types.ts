@@ -22,6 +22,8 @@ export type Field = {
   minLength?: number;
   maxLength?: number;
 };
+// Each entry names the subject on its own. Inputs that only work together form one entry.
+export type Identity = (string | string[])[];
 export type Endpoint = {
   routeId: string;
   gateway: Gateway;
@@ -43,7 +45,7 @@ export type Endpoint = {
   followUp?: string;
   fields: Field[];
   // At least one of these inputs is needed.
-  identity?: string[];
+  identity?: Identity;
   // False until the platform's input contract has been read.
   detailed: boolean;
   // What the platform says the call does. Anything it leaves open stays unknown.
@@ -66,6 +68,11 @@ export type Endpoint = {
 // Whether a value says anything. An empty text or list does not name a subject.
 export const filled = (value: unknown) =>
   typeof value === "string" ? !!value.trim() : Array.isArray(value) ? value.length > 0 : value !== undefined;
+export const identified = (identity: Identity | undefined, input: Input) =>
+  !identity?.length ||
+  identity.some((entry) => [entry].flat().every((k) => Object.hasOwn(input, k) && filled(input[k])));
+// Written the way a person would read it: "ats + board".
+export const identityNames = (identity: Identity) => identity.map((entry) => [entry].flat().join(" + "));
 // The largest request the dashboard API accepts.
 export const maxRequestBytes = 65536;
 export type Policy = {
