@@ -96,6 +96,19 @@ describe("response", () => {
     expect(parts.map((p) => p.text).join("")).toBe(text);
     expect(parts.filter((p) => p.link).map((p) => p.text)).toEqual([url, url]);
   });
+  it("leaves the punctuation around an address out of the link", () => {
+    const url = "https://example.com/a";
+    const links = (text: string) => {
+      const parts = splitLinks(text);
+      expect(parts.map((p) => p.text).join("")).toBe(text);
+      return parts.filter((p) => p.link).map((p) => p.text);
+    };
+    for (const text of [`See ${url}.`, `(${url}), then`, `[doc](${url})`, `见 ${url}。`, `**${url}**`])
+      expect(links(text)).toEqual([url]);
+    const wiki = "https://en.wikipedia.org/wiki/Mercury_(planet)";
+    expect(links(`(${wiki})`)).toEqual([wiki]);
+    expect(links(`${url}?q=1&b=x, ${url}/`)).toEqual([url + "?q=1&b=x", url + "/"]);
+  });
   it("reads sample values from either part of the input contract", () => {
     expect(exampleInput({ queryParams: { aweme_id: { example: "744" } } }, "aweme_id")).toBe("744");
     expect(exampleInput({ body: { limit: { example: 5 } } }, "limit")).toBe("5");

@@ -22,7 +22,24 @@ export function sameInput(a: Record<string, unknown>, b: Record<string, unknown>
 // Split text so that web addresses can be shown as links, whatever the provider or field.
 // Provider content is untrusted: only http and https addresses match, and quotes end them.
 export function splitLinks(text: string) {
-  return text.split(/(https?:\/\/[^\s"'<>\\]+)/i).map((part, i) => ({ text: part, link: i % 2 === 1 }));
+  const parts = text.split(/(https?:\/\/[^\s"'<>\\]+)/i);
+  for (let i = 1; i < parts.length; i += 2) {
+    const url = withoutPunctuation(parts[i]!);
+    parts[i + 1] = parts[i]!.slice(url.length) + parts[i + 1]!;
+    parts[i] = url;
+  }
+  return parts.map((part, i) => ({ text: part, link: i % 2 === 1 }));
+}
+// Punctuation after an address belongs to the sentence. A closing bracket belongs to the address
+// only if it was opened there.
+function withoutPunctuation(url: string) {
+  for (;;) {
+    const last = url.at(-1)!;
+    const opening = { ")": "(", "]": "[", "}": "{" }[last];
+    const unopened = opening && url.split(last).length > url.split(opening).length;
+    if (!unopened && !/[.,;:!?*`，。；：！？、）】》」』”’]/.test(last)) return url;
+    url = url.slice(0, -1);
+  }
 }
 
 type Json = Record<string, unknown>;
