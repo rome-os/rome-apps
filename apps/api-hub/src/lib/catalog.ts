@@ -538,7 +538,14 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         try {
           await load(db, g, q);
           loaded = true;
-          if (viaSynonym) asked.set(viaSynonym, Date.now());
+          if (viaSynonym) {
+            // The synonym can also narrow the lookup too far. Then ask with the known words alone.
+            const found = local(db, tokens, args).items.some(
+              (r) => r.entry.gateway === g && r.matches === tokens.length,
+            );
+            if (!found && known.length && !family) await load(db, g, known.slice(0, 3).join(" "));
+            asked.set(viaSynonym, Date.now());
+          }
         } catch {
           issues.push(g);
         }
