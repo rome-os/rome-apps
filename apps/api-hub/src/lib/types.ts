@@ -91,6 +91,7 @@ export const usageNote = "The final cost can differ from the price shown";
 export const priceNote = "The platform says this about the price: ";
 export const inputNote = "The platform says this input changes the price: ";
 export const includedFeeNote = "The price shown is an estimate that already includes a flat fee: ";
+export const tableNote = "The inputs set the price: ";
 export const feeNote = "Each call also costs a flat fee: ";
 export const laterNote = "The platform says this about later charges: ";
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
@@ -103,6 +104,7 @@ export const extraCharges = (limitations: string[]) =>
       note.startsWith(usageNote) ||
       note.startsWith(priceNote) ||
       note.startsWith(feeNote) ||
+      note.startsWith(tableNote) ||
       note.startsWith(includedFeeNote) ||
       note.startsWith(inputNote) ||
       note.startsWith(routeNote) ||

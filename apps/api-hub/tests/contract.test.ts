@@ -2404,3 +2404,42 @@ test("result formats that cannot be read back are not offered", () => {
   expect(field({ enum: ["png", "jpeg"] }).enum).toEqual(["png", "jpeg"]);
   expect(field({ note: "json (default) | csv" })).not.toHaveProperty("enum");
 });
+
+test("inputs for one way of connecting an account are alternatives", () => {
+  const only = (method: string) => ({ type: "string", required: true, authorization_methods: [method] });
+  const input = {
+    pathParams: { ig_user_id: only("instagram-login"), page_id: only("facebook-page") },
+    queryParams: { platform: only("facebook-page"), limit: { type: "integer", required: true } },
+  };
+  const { fields, identity } = treg({ ...agentTool, input });
+  const check = (values: Input) => () => validate(fields, identity, values);
+  expect(identity).toEqual(["ig_user_id", ["page_id", "platform"]]);
+  expect(check({ limit: 1, ig_user_id: "1" })).not.toThrow();
+  expect(check({ limit: 1, page_id: "2", platform: "instagram" })).not.toThrow();
+  expect(check({ limit: 1, page_id: "2" })).toThrow(/Provide one of/);
+  expect(check({ ig_user_id: "1" })).toThrow(/limit/);
+  // With only one way, its inputs are simply required.
+  const single = treg({ ...agentTool, input: { queryParams: { platform: only("facebook-page") } } });
+  expect(single.identity).toBeUndefined();
+  expect(single.fields[0]!.required).toBe(true);
+});
+
+test("the range of a price table is shown at confirmation", () => {
+  const range = (cost: object) =>
+    extraCharges(treg({ ...agentTool, cost: { type: "per_success", unit: "call", ...cost } }).limitations)
+      .filter((note) => note.startsWith("The inputs set the price: "))
+      .map((note) => note.slice(26));
+  const usd = { currency: "USD", usd: 2.4, usd_min: 0.005, fallback: { value: 2.4 } };
+  expect(range({ ...usd, table: [{ value: 0.005 }, { value: 0.3 }, { value: 2.4 }] })).toEqual([
+    "$0.005 – $2.4",
+  ]);
+  const seconds = [
+    { value: 0.05, times: "body.duration" },
+    { value: 0.2, times: "body.duration" },
+    { value: 3 },
+  ];
+  expect(range({ ...usd, table: seconds })).toEqual(["$0.05 – $0.2 × duration, $3"]);
+  const credits = { currency: "credit", usd: 0.05, usd_min: 0.025, fallback: { value: 2 } };
+  expect(range({ ...credits, table: [{ value: 1 }, { value: 2 }] })).toEqual(["$0.025 – $0.05"]);
+  expect(range({ ...credits, table: [{ value: 2 }] })).toEqual([]);
+});

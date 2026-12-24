@@ -9,6 +9,7 @@ import {
   inputNote,
   priceNote,
   routeNote,
+  tableNote,
   usageNote,
 } from "./types.js";
 import {
@@ -89,6 +90,25 @@ function discoveryRate(cost: Record<string, unknown>): Pick<Endpoint, "priceUsd"
   const blocks = cost.type === "per_result" ? [1000, 1000000, 1000000000] : [];
   if (typeof per === "number" && Number.isSafeInteger(per) && per > 1) blocks.unshift(per);
   return blockRate(usd, unit, blocks);
+}
+
+// The lowest and highest rate of a price table. A row can be multiplied by an input, such as a duration.
+function tableRange(cost: Record<string, unknown>) {
+  if (!Array.isArray(cost.table)) return "";
+  const inUsd = cost.currency === "USD" ? 1 : Number(cost.usd) / Number(record(cost.fallback).value);
+  const rates: Record<string, number[]> = {};
+  for (const row of cost.table.map(record)) {
+    const usd = typeof row.value === "number" ? row.value * inUsd : NaN;
+    if (!Number.isFinite(usd)) return "";
+    (rates[text(row.times).split(".").at(-1)!] ??= []).push(usd);
+  }
+  const show = (usd: number) => "$" + Number(usd.toFixed(6));
+  const ranges = Object.entries(rates).map(([times, all]) => {
+    const [least, most] = [show(Math.min(...all)), show(Math.max(...all))];
+    return (least === most ? least : least + " – " + most) + (times ? " × " + times : "");
+  });
+  // One plain rate is the price that is shown anyway.
+  return ranges.length > 1 || /[–×]/.test(ranges[0] ?? "") ? ranges.join(", ") : "";
 }
 
 function listBody(body: Record<string, unknown>, example: unknown): Field {
@@ -236,8 +256,27 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // The routing contract also says which of them only work together.
   const known = (names: unknown): names is string[] =>
     Array.isArray(names) && names.length > 0 && names.every((name) => fields.some((f) => f.name === name));
+  // An account can be connected in several ways, and some inputs are only for one of them.
+  const spec = (f: Field) =>
+    record(
+      record(f.in === "path" ? input.pathParams : f.in === "query" ? input.queryParams : input.body)[
+        f.key ?? f.name
+      ],
+    );
+  const methodsOf = (f: Field) => {
+    const { authorization_methods: methods } = spec(f);
+    return f.required && Array.isArray(methods) ? methods.map(text).filter(Boolean) : [];
+  };
+  const byMethod: Record<string, string[]> = {};
+  for (const f of fields) for (const method of methodsOf(f)) (byMethod[method] ??= []).push(f.name);
+  const logins = Object.values(byMethod);
   const groups =
-    Array.isArray(routing) && routing.length && routing.every(known) ? routing : named.map((n) => [n]);
+    Array.isArray(routing) && routing.length && routing.every(known)
+      ? routing
+      : logins.length > 1
+        ? logins
+        : named.map((n) => [n]);
+  if (groups === logins) for (const f of fields) if (methodsOf(f).length) f.required = false;
   // Whatever every alternative needs is simply a required input.
   const always = (groups[0] ?? []).filter((name) => groups.every((group) => group.includes(name)));
   for (const f of fields) if (always.includes(f.name)) Object.assign(f, { required: true, nonEmpty: true });
@@ -373,6 +412,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const dearer = priced.filter((f) => adds.test(f.description!));
   // A published maximum is never the least that a call costs.
   const maximum = record(cost.display).maximum === true;
+  const prices = tableRange(cost);
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
@@ -432,6 +472,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       overflow !== undefined
         ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
         : "",
+      prices ? tableNote + prices : "",
       fee > 0 ? (total ? includedFeeNote : feeNote) + "$" + Number(fee.toFixed(6)) : "",
       ...priced.map((f) => inputNote + f.name + " (" + f.description!.slice(0, 200) + ")"),
       route ? routeNote + route : "",

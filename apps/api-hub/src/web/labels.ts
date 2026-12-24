@@ -8,6 +8,7 @@ import {
   inputNote,
   priceNote,
   routeNote,
+  tableNote,
   usageNote,
 } from "../lib/types";
 import type { Candidate } from "../lib/catalog";
@@ -114,6 +115,7 @@ const notes: Record<string, string> = {
 const openNotes = [
   [inputNote, "平台说明，这个参数会影响价格："],
   [includedFeeNote, "标价是估算，已包含每次调用的固定费用："],
+  [tableNote, "价格取决于参数："],
   [feeNote, "每次调用另收固定费用："],
   [priceNote, "平台对价格的说明："],
   [laterNote, "平台对后续扣费的说明："],
