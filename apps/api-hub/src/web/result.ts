@@ -44,8 +44,10 @@ export function sameInput(a: Record<string, unknown>, b: Record<string, unknown>
 // Split text so that web addresses can be shown as links, whatever the provider or field.
 // Provider content is untrusted: only http and https addresses match, and quotes end them.
 export function splitLinks(text: string) {
-  // A quoted value ends at its quote, so an apostrophe can be part of the address.
-  const parts = text.split(/((?<=")https?:\/\/[^\s"<>\\]+(?=")|https?:\/\/[^\s"'<>\\]+)/i);
+  // A quoted value ends at its quote, and a text can be nothing but an address, so an apostrophe can be part of the address.
+  const parts = text.split(
+    /(^https?:\/\/[^\s"<>\\]+$|(?<=")https?:\/\/[^\s"<>\\]+(?=")|https?:\/\/[^\s"'<>\\]+)/i,
+  );
   for (let i = 1; i < parts.length; i += 2) {
     // Between quotes, or alone, it is a whole value, so every character belongs to the address.
     const whole = text === parts[i] || (parts[i - 1]!.endsWith('"') && parts[i + 1]!.startsWith('"'));

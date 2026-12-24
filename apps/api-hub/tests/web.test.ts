@@ -110,6 +110,7 @@ describe("response", () => {
     expect(links(url + "?q=Hello!")).toEqual([url + "?q=Hello!"]);
     const name = "https://example.com/O'Brien";
     expect(links(JSON.stringify({ name }))).toEqual([name]);
+    expect(links(name)).toEqual([name]);
     expect(links(`<a href='${url}'>`)).toEqual([url]);
     const wiki = "https://en.wikipedia.org/wiki/Mercury_(planet)";
     expect(links(`(${wiki})`)).toEqual([wiki]);
