@@ -16,7 +16,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rome-os/ui/tabs";
 import { LoaderCircle, Play } from "lucide-react";
 import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
-import { filled, identified, identityNames, type Field, type Input as Params } from "../lib/types";
+import {
+  extraCharges,
+  filled,
+  identified,
+  identityNames,
+  type Field,
+  type Input as Params,
+} from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { keepInput, parseInput } from "./result";
@@ -366,6 +373,11 @@ export function EndpointDialog({
                   )}
                 </div>
               </DialogBody>
+              {extraCharges(entry.limitations).map((note) => (
+                <p key={note} className="mx-6 mt-3 text-sm">
+                  {noteText(note, t)}
+                </p>
+              ))}
               {risky && entry.supported && (
                 <label className="mx-6 mt-3 flex items-start gap-2 rounded-lg border p-3 text-sm">
                   <input

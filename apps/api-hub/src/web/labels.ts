@@ -90,8 +90,8 @@ const notes: Record<string, string> = {
   "The listed rate covers Monid only. A workspace key may bill the upstream account separately.":
     "标价只含 Monid 的费用。使用工作区密钥时，上游账户可能另行扣费。",
   "This works on data or resources in your own account.": "这个接口会访问你自己账户里的数据或资源。",
-  "What this creates or starts keeps costing money until you release it.":
-    "创建或启动的资源会持续计费，直到你释放它。",
+  "This can add rent or usage charges that the call price leaves out.":
+    "除了单次价格，还可能产生租金或持续的用量费用。",
   "Monid's resource prices could not be read, so later charges are unknown.":
     "暂时读不到 Monid 的资源价格，后续是否持续计费未知。",
   "Listing unavailable at last check.": "上次检查时该接口已不可用。",

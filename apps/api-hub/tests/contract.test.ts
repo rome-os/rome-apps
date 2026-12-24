@@ -8,6 +8,7 @@ import { balanceView, readBalance } from "../src/lib/balance";
 import { fal, falBalance, inspectFal } from "../src/lib/fal";
 import { inspectMonid, monid, monidBalance } from "../src/lib/monid";
 import { readResources } from "../src/lib/resources";
+import { extraCharges } from "../src/lib/types";
 import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
@@ -1513,9 +1514,12 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
   owned.list = readResources([
     resource("Machine", { rent: null, rateCard: [{ label: "disk", ratePerUnit: 0.1, per: "GB" }] }, [
       ["/machines", ["create"]],
+      ["/machines/{id}/screenshot", ["read"]],
+    ]),
+    resource("Voice", { rent: null, rateCard: [] }, [
+      ["/voices", ["create"]],
       ["/list-messages", ["read"]],
     ]),
-    resource("Voice", { rent: null, rateCard: [] }, [["/voices", ["create"]]]),
   ]);
   try {
     setAccount(db(), "monid", "mock-provider-test-only", true);
@@ -1528,7 +1532,7 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       const { entry, pricing } = await inspectMonid(monid(contract), "mock-provider-test-only");
       return { entry, pricing, decision: check(entry, budget(db())) };
     };
-    expect((await inspected("/posts")).decision.auto).toBe(true);
+    expect((await inspected("/posts", { provider: "other" })).decision.auto).toBe(true);
     for (const [endpoint, extra] of [
       ["/list-messages", {}],
       ["/list-inboxes", { description: "List the inboxes you own." }],
@@ -1545,13 +1549,21 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       effect: "write",
       fixed: true,
     });
-    // Reads beside a listed resource, or described as the workspace's own, are private too.
-    expect((await inspected("/machines/{id}")).decision.auto).toBe(false);
+    // Using something metered has no ceiling, even if the call only reads.
+    const screenshot = await inspected("/machines/{id}/screenshot");
+    expect(screenshot.entry.effect).toBe("read");
+    expect(screenshot.decision.bounded).toBe(false);
+    expect(extraCharges(screenshot.entry.limitations)).toHaveLength(1);
+    // Unlisted reads of such a provider, or of the workspace's own data, are private too.
+    expect((await inspected("/videos/get")).decision.auto).toBe(false);
     const summary = "Status of a monitor in this workspace.";
-    expect((await inspected("/status", { displayDescription: "Status", summary })).decision.auto).toBe(false);
+    expect(
+      (await inspected("/status", { provider: "other", displayDescription: "Status", summary })).decision
+        .auto,
+    ).toBe(false);
     // Without the list, nothing runs automatically and no change has a ceiling.
     owned.list = undefined;
-    expect((await inspected("/posts")).decision.auto).toBe(false);
+    expect((await inspected("/posts", { provider: "other" })).decision.auto).toBe(false);
     expect((await inspected("/machines", { method: "POST" })).decision.bounded).toBe(false);
   } finally {
     owned.list = new Map();

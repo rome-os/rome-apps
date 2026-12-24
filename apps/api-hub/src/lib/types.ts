@@ -75,6 +75,11 @@ export const identified = (identity: Identity | undefined, input: Input) =>
   identity.some((entry) => [entry].flat().every((k) => Object.hasOwn(input, k) && filled(input[k])));
 // Written the way a person would read it: "ats + board".
 export const identityNames = (identity: Identity) => identity.map((entry) => [entry].flat().join(" + "));
+// Charges that the price of a call leaves out. Shown wherever a call is confirmed.
+export const ongoingNote = "This can add rent or usage charges that the call price leaves out.";
+export const unreadNote = "Monid's resource prices could not be read, so later charges are unknown.";
+export const extraCharges = (limitations: string[]) =>
+  limitations.filter((note) => note === ongoingNote || note === unreadNote);
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
 export const followUpNote = "The result has to be fetched afterwards with another treg tool: ";
 // The largest request the dashboard API accepts.

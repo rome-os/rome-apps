@@ -15,7 +15,8 @@ import {
 } from "./common.js";
 import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
-import { monidResources, sharesResource } from "./resources.js";
+import { monidResources, ownsResources } from "./resources.js";
+import { ongoingNote, unreadNote } from "./types.js";
 
 export const monidPlatformBiller = "Monid";
 export const workspaceKeySuffix = " (workspace key)";
@@ -221,8 +222,6 @@ export async function monidPage(q: string, cursor?: string) {
   return { rows: z.array(z.unknown()).parse(row.items), cursor: text(row.cursor) || null };
 }
 const privateNote = "This works on data or resources in your own account.";
-const unreadNote = "Monid's resource prices could not be read, so later charges are unknown.";
-const ongoingNote = "What this creates or starts keeps costing money until you release it.";
 export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   const { row } = await request("monid", "/v1/inspect", key, {
     provider: e.provider,
@@ -236,7 +235,7 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   const texts = [entry.description, text(row.description), text(row.summary)].join(" ");
   if (
     !resources ||
-    sharesResource(resources, entry.nativeId) ||
+    ownsResources(resources, entry.provider) ||
     /\b(?:you own|your|workspace)\b/i.test(texts)
   ) {
     entry.private = true;

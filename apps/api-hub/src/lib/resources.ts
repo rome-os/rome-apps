@@ -10,7 +10,8 @@ export function readResources(items: unknown): Resources {
   const found: Resources = new Map();
   for (const item of Array.isArray(items) ? items.map(record) : []) {
     const pricing = record(item.pricing);
-    const costs = !!pricing.rent || (Array.isArray(pricing.rateCard) && pricing.rateCard.length > 0);
+    const metered = Array.isArray(pricing.rateCard) && pricing.rateCard.length > 0;
+    const costs = !!pricing.rent || metered;
     for (const raw of Array.isArray(item.endpoints) ? item.endpoints : []) {
       const endpoint = record(raw);
       const effects = Array.isArray(endpoint.effects) ? endpoint.effects : [];
@@ -18,11 +19,16 @@ export function readResources(items: unknown): Resources {
       const owned = found.get(key) ?? { changes: false, ongoing: [] };
       if (effects.some((effect) => effect !== "read")) owned.changes = true;
       // Creating something, or starting it again, can begin charges that no call price covers.
+      // Reading from something metered can add to its usage.
       // An update that is named as an end only lowers them.
       const ends = /\/(?:stop|pause|suspend|cancel|close|release|delete)(?:[-/]|$)/.test(
         text(endpoint.endpoint),
       );
-      if (costs && (effects.includes("create") || (effects.includes("update") && !ends)))
+      if (
+        costs &&
+        (effects.includes("create") ||
+          (!ends && (effects.includes("update") || (metered && effects.includes("read")))))
+      )
         owned.ongoing.push({
           resource: text(item.displayName) || text(item.resource),
           rent: pricing.rent ?? null,
@@ -34,11 +40,10 @@ export function readResources(items: unknown): Resources {
   return found;
 }
 
-// Reading one of these things can be missing from the list, while its siblings are on it.
-export function sharesResource(resources: Resources, nativeId: string) {
-  const group = (id: string) => id.split("/").slice(0, 2).join("/");
-  return [...resources.keys()].some((id) => group(id) === group(nativeId));
-}
+// The list leaves out some reads of these things, and Monid never states that a read is public.
+// So every endpoint of a provider that keeps something for an account counts as private.
+export const ownsResources = (resources: Resources, provider: string) =>
+  [...resources.keys()].some((id) => id.startsWith(provider + ":"));
 
 let cached: { at: number; value: Resources } | undefined;
 // Undefined when the list cannot be read. Nothing may run automatically then.
