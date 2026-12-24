@@ -1388,3 +1388,31 @@ test("a metered Monid call billed to another account pauses spending", async () 
   expect(result.biller).toMatch(/workspace/);
   expect(budget(db()).policy.paused).toBe(true);
 });
+
+test("a treg tool that can return a link is always asked for one", () => {
+  const tool = (response_format: object, summary = "Make an image") =>
+    treg({ ...listTool, summary, input: { body: { response_format } } });
+  const check = (entry: Endpoint, input: Input) => () => validate(entry.fields, undefined, input);
+  const byDefault = tool({ type: "string", default: "url", example: "url" });
+  expect(check(byDefault, {})).not.toThrow();
+  expect(check(byDefault, { response_format: "base64" })).toThrow(/response_format/);
+  // Inline is the default here, so the link has to be requested.
+  const inline = "Images return inline as base64 or as links.";
+  const choice = tool({ type: "string", enum: ["b64_json", "url"] }, inline);
+  expect(choice.supported).toBe(true);
+  expect(check(choice, {})).toThrow(/response_format/);
+  expect(check(choice, { response_format: "url" })).not.toThrow();
+  expect(tool({ type: "string", enum: ["png"] }, inline).unsupportedReason).toBe("output");
+});
+
+test("a whole body keeps its declared outer type", () => {
+  const check = (type: string | undefined, body: unknown) => () => {
+    const field = { ...readField("body", { type }, "body", true), type: "json", whole: true as const };
+    validate([field], undefined, { body } as Input);
+  };
+  expect(check("object", [])).toThrow(/body/);
+  expect(check("object", { a: 1 })).not.toThrow();
+  expect(check("array", { a: 1 })).toThrow(/body/);
+  expect(check("array", [1])).not.toThrow();
+  expect(check(undefined, [1])).not.toThrow();
+});

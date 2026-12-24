@@ -151,7 +151,19 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     );
   const path = address(input.pathParams, "path"),
     queryFields = address(input.queryParams, "query");
-  const fields = distinct([...path, ...queryFields, ...bodyFields]);
+  // API Hub cannot keep a large inline file. If a tool can return a link instead, always ask for it.
+  const offersLink = (f: Field) =>
+    /^(?:response|output)_format$/.test(f.name) &&
+    f.type === "string" &&
+    (f.enum ? f.enum.includes("url") : [f.default, f.example].includes("url"));
+  const linked = bodyFields.some(offersLink);
+  const fields = distinct([
+    ...path,
+    ...queryFields,
+    ...bodyFields.map((f) =>
+      offersLink(f) ? { ...f, enum: ["url"], required: f.required || f.default !== "url" } : f,
+    ),
+  ]);
   // treg reads path values from the query string, so one name cannot carry two values.
   const ambiguous = path.some((p) => queryFields.some((q) => q.name === p.name));
   const unsendable = method === "GET" && bodyFields.length > 0;
@@ -189,7 +201,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         ? ("files" as const)
         : // Only the summary or the result note says that a tool answers with a file, or with one encoded inside JSON.
           // API Hub keeps the first part of a large result, which would leave a broken file.
-          /\bbinary\b|\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary)) ||
+          /\bbinary\b/i.test(text(r.summary)) ||
+            (!linked && /\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary))) ||
             /\binline\b|\bb64|\bbase64\b/i.test(text(result.ttl_note))
           ? ("output" as const)
           : !method ||

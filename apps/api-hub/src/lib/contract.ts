@@ -169,6 +169,13 @@ function checkText(value: unknown): void {
   } else if (value && typeof value === "object") Object.values(value).forEach(checkText);
 }
 
+// A body without a declared outer type can be an object or a list.
+const wholeBody = (value: unknown, type: unknown) =>
+  !!value &&
+  typeof value === "object" &&
+  (type !== "array" || Array.isArray(value)) &&
+  (type !== "object" || !Array.isArray(value));
+
 export function validate(fields: Field[], identity: Identity | undefined, input: Input) {
   const unknown = Object.keys(input).find((k) => !fields.some((f) => f.name === k));
   if (unknown !== undefined) throw new RequestError("Unknown parameter " + unknown);
@@ -179,8 +186,7 @@ export function validate(fields: Field[], identity: Identity | undefined, input:
     if (v === undefined && !f.required) continue;
     const typed =
       f.type === "json"
-        ? v !== undefined &&
-          (!f.whole || (record(f.schema).type === "array" ? Array.isArray(v) : typeof v === "object"))
+        ? v !== undefined && (!f.whole || wholeBody(v, record(f.schema).type))
         : f.type === "integer"
           ? Number.isSafeInteger(v)
           : f.type === "number"
