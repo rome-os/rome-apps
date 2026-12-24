@@ -254,7 +254,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const effect =
     // An account tool can delete or restart something through a GET parameter.
     (kind === "data" && method === "POST" && changes) ||
-    (method === "GET" && (kind === "account" || (kind !== "action" && namesChange(nativeId))))
+    (method === "GET" && (kind === "account" || (kind !== "action" && (forwards || namesChange(nativeId)))))
       ? "unknown"
       : (kind !== "action" && method === "GET") ||
           (method === "POST" && (kind === "data" || kind === "routed"))
@@ -270,7 +270,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const usage = settle === "usage" || above;
   // Only a published worst case is a limit. A fallback is what treg holds, and the charge can exceed it.
   const highest = above ? Number(usd) * (worst / base) : cost.fallback !== undefined ? Number(usd) : 0;
-  const most = highest > 0 ? (above ? ", up to $" : ". treg first holds $") + Number(highest.toFixed(6)) : "";
+  const most =
+    highest > 0 ? (above ? ", up to $" : ". treg may first hold up to $") + Number(highest.toFixed(6)) : "";
   // The price is a base that some inputs add to.
   const additive =
     (above && settle !== "usage") ||

@@ -1759,6 +1759,17 @@ test("a treg tool that can save or forward its results is not a plain read", () 
   for (const name of ["store", "callback", "upload_date", "hostname"]) expect(effect(name)).toBe("read");
 });
 
+test("a query that names a callback is not a plain read either", () => {
+  const effect = (name: string, note: string) => {
+    const input = { queryParams: { [name]: { type: "string", note } } };
+    return treg({ ...agentTool, kind: "data", method: ["G", "ET"].join(""), id: "acme.people.lookup", input })
+      .effect;
+  };
+  expect(effect("callback_url", "called when done")).toBe("unknown");
+  expect(effect("url", "webhook that receives the result")).toBe("unknown");
+  expect(effect("url", "page to read")).toBe("read");
+});
+
 test("a task that posts its results back is not a plain read", () => {
   const effect = (name: string) => {
     const items = { type: "object", properties: { keyword: { type: "string" }, [name]: { type: "string" } } };
@@ -1978,7 +1989,7 @@ test("a treg price that is settled later says so where the call is confirmed", (
   });
   // A fallback is only what treg holds.
   const table = { usd: 3.21, usd_min: 0.004, fallback: { value: 3.21 }, settle: "usage" };
-  expect(priced(table).notes).toEqual([differs + ". treg first holds $3.21."]);
+  expect(priced(table).notes).toEqual([differs + ". treg may first hold up to $3.21."]);
   expect(priced({ value: 0.1, usd: 0.1, settle: "usage" })).toEqual({
     from: undefined,
     notes: [differs + "."],
