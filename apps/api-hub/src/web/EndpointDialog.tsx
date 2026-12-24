@@ -88,7 +88,7 @@ export function EndpointDialog({
     outcome = useRef<HTMLDivElement>(null);
   const { container, target } = useFirstField();
   const entry = detail?.entry ?? e;
-  const { title, subtitle } = headings(e);
+  const { title, subtitle } = headings(entry);
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
@@ -251,6 +251,20 @@ export function EndpointDialog({
       await place(next);
     });
   }
+  // Shown in both tabs, because an endpoint that cannot run has no Run tab.
+  const unread = detailError && availability !== "connect" && (
+    <div role="alert" className="flex flex-wrap items-center gap-3">
+      <span>
+        {t(
+          "读不到这个接口的最新参数和价格，暂时不能运行。",
+          "The current inputs and price could not be read, so this cannot run yet.",
+        )}
+      </span>
+      <Button type="button" size="sm" variant="outline" onClick={load}>
+        {t("重试", "Retry")}
+      </Button>
+    </div>
+  );
   return (
     <Dialog open onClose={onClose} size="lg" className={dialogClass} initialFocusRef={target}>
       <DialogHeader onClose={onClose} closeLabel={t("关闭", "Close")}>
@@ -326,19 +340,7 @@ export function EndpointDialog({
                 )}
                 <div ref={outcome} className="grid min-w-0 gap-4 empty:hidden">
                   <Notice task={task} />
-                  {detailError && availability !== "connect" && (
-                    <div role="alert" className="flex flex-wrap items-center gap-3">
-                      <span>
-                        {t(
-                          "读不到这个接口的最新参数和价格，暂时不能运行。",
-                          "The current inputs and price could not be read, so this cannot run yet.",
-                        )}
-                      </span>
-                      <Button type="button" size="sm" variant="outline" onClick={load}>
-                        {t("重试", "Retry")}
-                      </Button>
-                    </div>
-                  )}
+                  {unread}
                   {order && !task.busy && !task.error && (
                     <p role="status">
                       {t(
@@ -420,6 +422,7 @@ export function EndpointDialog({
         )}
         <TabsContent value="about">
           <DialogBody className="grid max-h-[62vh] min-w-0 gap-4 pt-1 pb-6 text-sm">
+            {unread}
             {/* Without a live inspection, the search result cannot vouch for this. */}
             {(detail || availability === "connect") && (
               <p>
