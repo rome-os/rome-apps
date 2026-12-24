@@ -7,6 +7,7 @@ type Note = { error: string; saved?: (c: Connection) => boolean };
 // Changes to one connection: whether one is on its way, and what is left to say about the last
 // key change and the last toggle. They are separate, because one says nothing about the other.
 export type Write = { busy: boolean; key?: Note; toggle?: Note };
+type Expected = { revision: string | null; enabled: boolean };
 export type Change = { key?: string | null; enabled: boolean };
 
 // Drops every message that the fresh state has answered.
@@ -22,7 +23,8 @@ export async function change(
     shown?: Connection;
     write?: Write;
     update: (next: (old: Write) => Write) => void;
-    send: () => Promise<unknown>;
+    // The server refuses the change if the connection no longer matches `expected`.
+    send: (body: Change & { expected?: Expected }) => Promise<unknown>;
     // Reads the connection again and drops the messages it answers.
     read: () => Promise<Connection | undefined>;
     t: (zh: string, en: string) => string;
@@ -48,13 +50,18 @@ export async function change(
         update((old) => (old[kind]?.saved ? old : { ...old, [kind]: { error, saved: () => true } }));
         throw new Error(error);
       }
+    // Removing a key says nothing about whether the connection is enabled.
+    const wanted = { ...body, enabled: body.key === null && before ? before.enabled : body.enabled };
+    const expected = before && { revision: before.revision ?? null, enabled: before.enabled };
     try {
-      await io.send();
+      await io.send({ ...wanted, ...(expected ? { expected } : {}) });
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
         const refused = t("上次修改没有保存：", "The last change was not saved: ") + error.message;
         // An earlier change of the same kind can still be unconfirmed.
         update((old) => ({ ...old, [kind]: { error: refused, saved: old[kind]?.saved } }));
+        // Someone else changed it, so what is on screen is old.
+        if (error.status === 409) await io.read().catch(() => undefined);
         throw error;
       }
       const unclear =

@@ -247,6 +247,28 @@ test.each([null, "replacement-key"])("a toggle preserves a concurrent key change
   expect(account(db(), "monid")!.revision).not.toBe(initial!.revision);
   expect(credential(db(), "monid")).toBe(next ?? undefined);
 });
+test("a key or toggle that arrives late cannot undo a newer change", async () => {
+  setup();
+  const seen = () => {
+    const { revision, enabled } = connections(db()).find((c) => c.gateway === "monid")!;
+    return { revision: revision ?? null, enabled };
+  };
+  const change = (body: object) => api("connection", { gateway: "monid", enabled: true, ...body });
+  const first = seen();
+  expect((await change({ key: "newer-test-key", expected: first })).ok).toBe(true);
+  expect((await change({ key: "delayed-test-key", expected: first })).status).toBe(409);
+  expect(credential(db(), "monid")).toBe("newer-test-key");
+  const second = seen();
+  expect((await change({ enabled: false, expected: second })).ok).toBe(true);
+  expect((await change({ key: "delayed-test-key", expected: second })).status).toBe(409);
+  expect(seen()).toEqual({ ...second, enabled: false });
+  // A platform that was never connected has no revision yet.
+  const none = { revision: null, enabled: true };
+  const connect = () =>
+    api("connection", { gateway: "fal", key: "fal-test-key", enabled: true, expected: none });
+  expect((await connect()).ok).toBe(true);
+  expect((await connect()).status).toBe(409);
+});
 test("private guardian only, default call previews without making a reservation", async () => {
   setup();
   const action = createAction({ name: "call" } as never, { appContext: ctx() } as never);
