@@ -69,6 +69,9 @@ describe("search words", () => {
     expect(words("yt subtitles")).toEqual(["youtube", "subtitles"]);
     expect(words("ig account")).toEqual(["instagram", "account"]);
     expect(words("x ray")).toEqual(["x", "ray"]);
+    expect(words("ig粉丝")).toEqual(["instagram", "followers"]);
+    expect(words("ig fans")).toEqual(["instagram", "fans"]);
+    expect(words("ig photos")).toEqual(["instagram", "photos"]);
     for (const verb of ["search", "find", "lookup"])
       expect(words(verb + " yt subtitles")).toEqual([verb, "youtube", "subtitles"]);
   });
