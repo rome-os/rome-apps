@@ -500,21 +500,24 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
           return;
         const family = subjects.find((s) => /^(seedance|seedream|whisper)$/.test(s));
         const q = family ?? subjects.slice(0, 3).join(" ");
+        const viaSynonym = subjects.length > known.length;
         // A synonym that found nothing would be looked up on every search. A failed lookup is not
         // remembered, so a platform is asked again as soon as it recovers.
-        const viaSynonym = subjects.length > known.length ? g + ":" + q : undefined;
         const asked = askedBefore(db);
-        if (viaSynonym && Date.now() - (asked.get(viaSynonym) ?? 0) < day) return;
-        try {
+        const ask = async (q: string) => {
+          if (viaSynonym && Date.now() - (asked.get(g + ":" + q) ?? 0) < day) return;
           await load(db, g, q);
           loaded = true;
-          if (viaSynonym) {
-            // The synonym can also narrow the lookup too far. Then ask with the known words alone.
+          if (viaSynonym) asked.set(g + ":" + q, Date.now());
+        };
+        try {
+          await ask(q);
+          // The synonym can also narrow the lookup too far. Then ask with the known words alone.
+          if (viaSynonym && known.length && !family) {
             const found = local(db, tokens, args).items.some(
               (r) => r.entry.gateway === g && r.matches === tokens.length,
             );
-            if (!found && known.length && !family) await load(db, g, known.slice(0, 3).join(" "));
-            asked.set(viaSynonym, Date.now());
+            if (!found) await ask(known.slice(0, 3).join(" "));
           }
         } catch {
           issues.push(g);
