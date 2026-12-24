@@ -8,7 +8,7 @@ import type { history } from "../lib/runs";
 import type { Translate } from "./helpers";
 import { money, price, reason, requestRef } from "../lib/approval-text";
 import { billerText, noteText, providerText } from "./labels";
-import { dialogClass, RouteBadge } from "./shared";
+import { dialogClass, Pricing, RouteBadge } from "./shared";
 
 type Pending = ReturnType<typeof history>["pending"][number];
 
@@ -90,6 +90,7 @@ export function ApprovalCard({
             {r.limitations.map((line, i) => (
               <p key={i}>{noteText(line, t)}</p>
             ))}
+            <Pricing rule={r.pricing} />
           </DialogBody>
         </Dialog>
       )}

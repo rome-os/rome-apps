@@ -60,6 +60,18 @@ export function Price({ e }: { e: Endpoint }) {
   );
 }
 
+// The platform's own pricing rule, for a price that one rate cannot describe in full.
+export function Pricing({ rule }: { rule: unknown }) {
+  const t = useLanguage();
+  if (!rule || typeof rule !== "object" || !Object.keys(rule).length) return null;
+  return (
+    <div className="grid min-w-0 gap-2">
+      <span className="font-medium">{t("计费规则", "Pricing rule")}</span>
+      <Json data={rule} />
+    </div>
+  );
+}
+
 export function Json({ data }: { data: unknown }) {
   const text = typeof data === "string" ? data : (JSON.stringify(data, null, 2) ?? "");
   return (

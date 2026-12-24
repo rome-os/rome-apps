@@ -29,6 +29,7 @@ import {
   money,
   Notice,
   Price,
+  Pricing,
   RouteBadge,
   useFirstField,
   useTask,
@@ -61,6 +62,8 @@ export function EndpointDialog({
     [detailError, setDetailError] = useState(false),
     [input, setInput] = useState<Params>({}),
     [order, setOrder] = useState<Order>(),
+    // JSON as typed. The form unmounts while About is open, so keep it here.
+    [drafts, setDrafts] = useState<Record<string, string>>({}),
     [accepted, setAccepted] = useState(false),
     [run, setRun] = useState<RunView>(),
     [followError, setFollowError] = useState(false);
@@ -243,6 +246,8 @@ export function EndpointDialog({
                       key={f.name}
                       field={f}
                       value={input[f.name]}
+                      draft={drafts[f.name] ?? ""}
+                      onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
                       disabled={task.busy}
                       onChange={(value) => update(f.name, value)}
                     />
@@ -360,6 +365,7 @@ export function EndpointDialog({
                 ))}
               </ul>
             )}
+            {!entry.fixed && <Pricing rule={detail?.pricing} />}
             <div className="grid min-w-0 gap-2">
               <span className="font-medium">{t("参数定义", "Input schema")}</span>
               {detail || detailError ? (
@@ -386,17 +392,19 @@ const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stri
 function Parameter({
   field: f,
   value,
+  draft,
+  onDraft,
   disabled,
   onChange,
 }: {
   field: Field;
   value: Params[string] | undefined;
+  draft: string;
+  onDraft: (text: string) => void;
   disabled: boolean;
   onChange: (value: Params[string] | undefined) => void;
 }) {
   const t = useLanguage();
-  // Nested values are edited as text. Anything that is not JSON is sent as plain text.
-  const [draft, setDraft] = useState("");
   const choices = f.enum ?? (f.type === "boolean" ? [true, false] : undefined);
   const hint =
     f.default !== undefined
@@ -426,6 +434,7 @@ function Parameter({
           ))}
         </select>
       ) : f.type === "json" ? (
+        // Nested values are edited as text. Anything that is not JSON is sent as plain text.
         <Textarea
           className="font-mono text-xs"
           disabled={disabled}
@@ -433,7 +442,7 @@ function Parameter({
           value={draft}
           onChange={(ev) => {
             const text = ev.target.value;
-            setDraft(text);
+            onDraft(text);
             onChange(text.trim() ? parseInput(text) : undefined);
           }}
         />

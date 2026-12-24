@@ -58,6 +58,16 @@ function discoveryRate(cost: Record<string, unknown>) {
   return { priceUsd, unit };
 }
 
+function listBody(body: Record<string, unknown>, example: unknown): Field {
+  // A single published list is the body itself. Otherwise the inputs describe one item.
+  const [only, ...others] = Object.values(body);
+  const items = { type: "object", properties: body };
+  const spec = !others.length && record(only).type === "array" ? record(only) : { type: "array", items };
+  const field = readField("body", { ...spec, ...(example ? { example } : {}) }, "body", true);
+  // Keep the outer type even if the full shape is too long to show.
+  return { ...field, type: "json", whole: true, schema: field.schema ?? { type: "array" } };
+}
+
 export function treg(value: unknown): Endpoint {
   const r = record(value),
     nativeId = text(r.id),
@@ -83,23 +93,33 @@ export function treg(value: unknown): Endpoint {
     single = typeof body.type === "string",
     properties = record(body.properties);
   const required = Array.isArray(body.required) ? body.required : [];
-  const bodyFields = !single
-    ? slot(body, "body")
-    : body.type === "object" && Object.keys(properties).length
-      ? slot(properties, "body").map((f) => (required.includes(f.name) ? { ...f, required: true } : f))
-      : // Without named inputs, the caller supplies the body itself.
-        [
-          {
-            ...readField("body", body, "body", body.required === true),
-            type: "json",
-            whole: true as const,
-          },
-        ];
-  const fields = distinct([
-    ...slot(input.pathParams, "path"),
-    ...slot(input.queryParams, "query"),
-    ...bodyFields,
-  ]);
+  // Some tools take a list whose items have the published inputs. Only the example or the note
+  // says so. The caller supplies that list as a whole.
+  const example = record(r.test_request).body;
+  const listed =
+    Object.keys(body).length > 0 &&
+    !single &&
+    (Array.isArray(example) || /\bbody is a JSON array\b/i.test(text(input.note)));
+  const bodyFields = listed
+    ? [listBody(body, example)]
+    : !single
+      ? slot(body, "body")
+      : body.type === "object" && Object.keys(properties).length
+        ? slot(properties, "body").map((f) => (required.includes(f.name) ? { ...f, required: true } : f))
+        : // Without named inputs, the caller supplies the body itself.
+          [
+            {
+              ...readField("body", body, "body", body.required === true),
+              type: "json",
+              whole: true as const,
+            },
+          ];
+  const path = slot(input.pathParams, "path"),
+    queryFields = slot(input.queryParams, "query");
+  const fields = distinct([...path, ...queryFields, ...bodyFields]);
+  // treg reads path values from the query string, so one name cannot carry two values.
+  const ambiguous = path.some((p) => queryFields.some((q) => q.name === p.name));
+  const unsendable = method === "GET" && bodyFields.length > 0;
   // API Hub sends no custom headers, so a tool that needs one cannot run.
   const needsHeader = Object.values(record(input.headers)).some((h) => record(h).required === true);
   const encoding = text(input.queryArrayEncoding);
@@ -113,7 +133,12 @@ export function treg(value: unknown): Endpoint {
       ? ("retired" as const)
       : bodyType && bodyType !== "json"
         ? ("files" as const)
-        : !method || needsHeader || unknownEncoding || (method !== "GET" && !Object.keys(input).length)
+        : !method ||
+            needsHeader ||
+            unknownEncoding ||
+            ambiguous ||
+            unsendable ||
+            (method !== "GET" && !Object.keys(input).length)
           ? ("inputs" as const)
           : undefined;
   // treg labels every tool. Actions and account changes write. Data tools read, except that
@@ -261,8 +286,8 @@ export async function runTreg(
     empty ? undefined : parts.body,
     {
       "Idempotency-Key": runId,
-      // A usage price has no meaningful ceiling. treg caps routed calls on its own.
-      ...(e.priceBasis ? { "X-Treg-Route-Max-Cost": String(e.priceUsd) } : {}),
+      // An estimate is no ceiling. treg caps routed calls on its own.
+      ...(e.fixed ? { "X-Treg-Route-Max-Cost": String(e.priceUsd) } : {}),
     },
     e.method,
   );
@@ -272,7 +297,10 @@ export async function runTreg(
   }
   const cost = header("Cost-Micro"),
     served = header("Served-By");
-  const pending = res.headers.has("X-Treg-Async") || res.status === 202;
+  // A direct tool can answer 202 itself. Only treg's own headers, or a routed 202, name a task.
+  const pending =
+    res.headers.has("X-Treg-Async") ||
+    (res.status === 202 && (res.headers.has("X-Treg-Reserved-Micro") || e.provider === "dynamic"));
   const failed =
     res.headers.has("X-Treg-Upstream-Failed") ||
     header("Result-State") === "empty" ||

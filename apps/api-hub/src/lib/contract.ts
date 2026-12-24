@@ -168,7 +168,8 @@ export function validate(fields: Field[], identity: string[] | undefined, input:
     if (v === undefined && !f.required) continue;
     const typed =
       f.type === "json"
-        ? v !== undefined && (!f.whole || typeof v === "object")
+        ? v !== undefined &&
+          (!f.whole || (record(f.schema).type === "array" ? Array.isArray(v) : typeof v === "object"))
         : f.type === "integer"
           ? Number.isSafeInteger(v)
           : f.type === "number"

@@ -143,6 +143,7 @@ export function unpack(
   limitations: string[];
   bounded: boolean;
   estimateUsd?: number | null;
+  pricing?: unknown;
 } {
   if (!r.approval || r.status !== "approval" || now - r.created >= approvalTtl)
     throw new RequestError("Approval unavailable or expired.", 409);
@@ -182,8 +183,14 @@ export async function resolveApproval(db: DrizzleDb, runId: string, approve: boo
   if (!approve) return closeApproval(db, runId, "rejected");
   return call(db, pending.call, "ui", { approvalId: r.id });
 }
+// Platforms can return the same object with its keys in another order.
 function fingerprint(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const json = JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : v,
+  );
+  return createHash("sha256").update(json).digest("hex");
 }
 // The terms a guardian sees: price, inputs, effect and who runs and bills the call.
 // Stored approvals hash this list with the policy, so changing its layout voids pending ones.
@@ -357,6 +364,8 @@ async function submit(
                   limitations: e.limitations,
                   bounded: decision.bounded,
                   estimateUsd: e.priceUsd,
+                  // The displayed rate can leave out a flat fee, tier or minimum.
+                  pricing: e.fixed ? undefined : pricing,
                 }),
               ),
         })

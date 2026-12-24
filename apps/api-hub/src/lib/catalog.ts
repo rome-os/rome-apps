@@ -244,30 +244,16 @@ function relevance(a: Candidate, b: Candidate) {
     b.primaryHits - a.primaryHits
   );
 }
-export function rank(rows: Candidate[], sort: Search["sort"]) {
-  const ready = (a: Candidate) => (a.availability === "callable" ? 2 : a.supported ? 1 : 0);
-  const auto = (a: Candidate) => Number(a.decisionHint === "auto");
-  const compare = (a: Candidate, b: Candidate) => relevance(a, b) || ready(b) - ready(a);
-  const tie = (a: Candidate, b: Candidate) => auto(b) - auto(a) || b.uses - a.uses;
-  const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.priceUsd ?? Infinity);
-  const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
-  // Interleave model variants only when the entire ranking priority ties.
-  const priority = (a: Candidate, b: Candidate) => compare(a, b) || tie(a, b);
-  const seen = new Map<string, number>();
-  const sorted = [...rows].sort((a, b) => priority(a, b) || stable(a, b));
-  const ranked = sorted
-    .map((entry, i) => {
-      if (i && priority(sorted[i - 1]!, entry)) seen.clear();
-      const key = entry.model ? JSON.stringify([entry.model, entry.version, entry.gateway]) : entry.routeId;
-      const position = seen.get(key) ?? 0;
-      seen.set(key, position + 1);
-      return { entry, position };
-    })
-    .sort((a, b) => priority(a.entry, b.entry) || a.position - b.position)
-    .map((item) => item.entry);
-
-  // Sort equivalent offers in their own slots, preserving every other route's position.
-  // Including compare in the per-contract sort prevents a swap across relevance or availability.
+const ready = (a: Candidate) => (a.availability === "callable" ? 2 : a.supported ? 1 : 0);
+const auto = (a: Candidate) => Number(a.decisionHint === "auto");
+const compare = (a: Candidate, b: Candidate) => relevance(a, b) || ready(b) - ready(a);
+const tie = (a: Candidate, b: Candidate) => auto(b) - auto(a) || b.uses - a.uses;
+const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.priceUsd ?? Infinity);
+const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
+// Sort equivalent offers in their own slots, preserving every other route's position.
+// Including compare in the per-contract sort prevents a swap across relevance or availability.
+function arrange(rows: Candidate[], sort: Search["sort"]) {
+  const ranked = [...rows];
   const slots = new Map<string, number[]>();
   ranked.forEach((row, index) => {
     // Several gateways can resell one provider's endpoint. The provider and its
@@ -295,6 +281,28 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
     });
   }
   return ranked;
+}
+// Candidates for that comparison, before their HTTP methods are known.
+const resold = (e: Candidate) =>
+  e.supported && e.upstreamPath && !["dynamic", "unknown"].includes(e.provider)
+    ? JSON.stringify([e.provider.toLowerCase(), e.upstreamPath])
+    : undefined;
+export function rank(rows: Candidate[], sort: Search["sort"]) {
+  // Interleave model variants only when the entire ranking priority ties.
+  const priority = (a: Candidate, b: Candidate) => compare(a, b) || tie(a, b);
+  const seen = new Map<string, number>();
+  const sorted = [...rows].sort((a, b) => priority(a, b) || stable(a, b));
+  const ranked = sorted
+    .map((entry, i) => {
+      if (i && priority(sorted[i - 1]!, entry)) seen.clear();
+      const key = entry.model ? JSON.stringify([entry.model, entry.version, entry.gateway]) : entry.routeId;
+      const position = seen.get(key) ?? 0;
+      seen.set(key, position + 1);
+      return { entry, position };
+    })
+    .sort((a, b) => priority(a.entry, b.entry) || a.position - b.position)
+    .map((item) => item.entry);
+  return arrange(ranked, sort);
 }
 
 const subjectNames = [
@@ -438,14 +446,18 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   }
   const items = rows.items.map((r) => candidate(r, r.entry)).sort(relevance);
   // Rank on the catalog alone, so page size cannot change the order.
-  const results = rank(items, args.sort).slice(args.offset, args.offset + args.limit);
+  let results = rank(items, args.sort).slice(args.offset, args.offset + args.limit);
+  const offers = results.map(resold);
   // Read the live contract and account price of the visible page only.
   async function enrich(e: Candidate) {
     const key = account(db, e.gateway)?.encrypted;
     if (e.detailed || !e.supported || !key) return e;
     // Public Monid listings never confirm who bills. Under a budget limit they all look
     // blocked, so check those even when the caller skips details.
-    if (!args.details && !(e.gateway === "monid" && e.availability === "blocked")) return e;
+    // Nor do they name the HTTP method, which a price comparison on this page needs.
+    const offer = args.sort === "cheapest" ? resold(e) : undefined;
+    const compared = !!offer && offers.indexOf(offer) !== offers.lastIndexOf(offer);
+    if (!args.details && !(e.gateway === "monid" && (compared || e.availability === "blocked"))) return e;
     try {
       // fal rates for the page are fetched together below.
       const live = (
@@ -459,6 +471,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   }
   for (let i = 0; i < results.length; i += 5)
     results.splice(i, 5, ...(await Promise.all(results.slice(i, i + 5).map(enrich))));
+  if (args.sort === "cheapest") results = arrange(results, args.sort);
   // Account rates affect neither eligibility nor rank. Quote just the
   // visible page in one request, without storing account prices in the index.
   const models = results.filter((e) => e.gateway === "fal" && e.priceUsd === null);

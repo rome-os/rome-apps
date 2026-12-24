@@ -2,11 +2,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applyMigration, testDb } from "./sqlite";
 import { setAccount } from "../src/lib/accounts";
 import { budget, decisions } from "../src/lib/budget";
-import { rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
+import { inspect, rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
 import { distinct, objectFields, readField, split, validate } from "../src/lib/contract";
 import { fal, inspectFal } from "../src/lib/fal";
 import { monid } from "../src/lib/monid";
-import { call, getRun, quoteOf, resolveApproval } from "../src/lib/runs";
+import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
 import { endpoints, sync } from "../src/db/schema";
@@ -549,4 +549,154 @@ test("reading and deleting one resource are never compared on price", () => {
   expect(first("GET")).toBe("monid");
   expect(first("DELETE")).toBe("treg");
   expect(first(undefined)).toBe("treg");
+});
+
+const listTool = {
+  ...agentTool,
+  id: "acme.serp",
+  kind: "data",
+  method: "POST",
+  input: {
+    bodyType: "json",
+    body: { keyword: { type: "string", required: true }, depth: { type: "integer" } },
+  },
+};
+test("a treg tool that takes a list sends the list", async () => {
+  const task = [{ keyword: "audi" }];
+  const tool = { ...listTool, test_request: { body: task } };
+  const entry = treg(tool);
+  expect(entry.fields).toMatchObject([
+    { name: "body", whole: true, required: true, example: task, schema: { type: "array" } },
+  ]);
+  expect(entry.fields[0]!.schema).toMatchObject({ items: { properties: listTool.input.body } });
+  expect(() => validate(entry.fields, undefined, { body: { keyword: "audi" } })).toThrow(/body/);
+  await run(
+    entry,
+    () => reply({ endpoint: tool }),
+    { body: task },
+    () => reply([], { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(sent().body).toEqual(task);
+
+  // Without an example, the published note says it.
+  const note = "the POST body is a JSON array holding exactly one task object with these fields";
+  const noted = treg({ ...listTool, input: { ...listTool.input, note } });
+  expect(noted.fields).toMatchObject([{ name: "body", whole: true }]);
+  // One published list is the body itself, not a property of each item.
+  const urls = { type: "array", items: { type: "object" } };
+  const bare = treg({
+    ...listTool,
+    input: { body: { input: urls } },
+    test_request: { body: [{ url: "x" }] },
+  });
+  expect(bare.fields[0]!.schema).toMatchObject(urls);
+  expect(treg({ ...listTool, test_request: { body: { keyword: "a" } } }).fields).toHaveLength(2);
+});
+
+test("a treg tool whose inputs cannot all be sent is not offered", () => {
+  const id = { type: "string", required: true };
+  const reason = (method: string, input: object) =>
+    treg({ ...agentTool, method, input: { bodyType: "json", ...input } }).unsupportedReason;
+  expect(reason("DELETE", { pathParams: { id }, queryParams: { id } })).toBe("inputs");
+  expect(reason("GET", { body: { id } })).toBe("inputs");
+  expect(reason("DELETE", { pathParams: { id }, body: { id } })).toBeUndefined();
+});
+
+test.each([
+  ["per_call", undefined, "0.002"],
+  ["per_call", true, undefined],
+  ["per_success", undefined, undefined],
+])("treg gets a cost ceiling only for a fixed price: %s, varies %s", async (type, varies, ceiling) => {
+  const tool = { ...listTool, cost: { type, unit: "call", per: 1, currency: "USD", usd: 0.002, varies } };
+  await run(
+    treg(tool),
+    () => reply({ endpoint: tool }),
+    { keyword: "audi" },
+    () => reply({}, { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(sent().headers["X-Treg-Route-Max-Cost"]).toBe(ceiling);
+});
+
+test.each([
+  ["data", {}, { status: "ok", actualUsd: 0.0015, data: { snapshot_id: "s1" } }],
+  ["data", { "X-Treg-Async": "{}" }, { status: "pending", actualUsd: null }],
+  ["data", { "X-Treg-Reserved-Micro": "1500" }, { status: "pending", actualUsd: null }],
+  ["routed", {}, { status: "pending", actualUsd: null }],
+])("a 202 from a %s treg tool with %j", async (kind, headers, expected) => {
+  const tool = { ...listTool, kind };
+  const result = await run(
+    treg(tool),
+    () => reply({ endpoint: tool }),
+    { keyword: "audi" },
+    () =>
+      reply(
+        { snapshot_id: "s1" },
+        { status: 202, headers: { "X-Treg-Call-Id": "c1", "X-Treg-Cost-Micro": "1500", ...headers } },
+      ),
+  );
+  expect(result).toMatchObject(expected);
+});
+
+test("key order does not change a quote, but list order and amounts do", () => {
+  const entry = monid(metered, true);
+  const quote = (pricing: unknown) => quoteOf(entry, pricing);
+  const rule = { type: "TIERED", tiers: [{ upTo: 1, usd: 2 }, { usd: 1 }] };
+  expect(quote({ tiers: [{ usd: 2, upTo: 1 }, { usd: 1 }], type: "TIERED" })).toBe(quote(rule));
+  expect(quote({ ...rule, tiers: [...rule.tiers].reverse() })).not.toBe(quote(rule));
+  expect(quote({ ...rule, tiers: [{ upTo: 1, usd: 3 }, { usd: 1 }] })).not.toBe(quote(rule));
+});
+
+test("an approval shows a pricing rule that one rate cannot describe", async () => {
+  const price = { ...metered.price, flatFee: { value: 0.5, currency: "USD" } };
+  setAccount(db(), "monid", "mock-provider-test-only", true);
+  upsert(db(), [monid(metered)]);
+  reply({ ...metered, price });
+  const args = { routeId: monid(metered).routeId, input: { id: "u1" }, requestId: "r1", dryRun: false };
+  await call(db(), args, "ui");
+  expect(history(db()).pending[0]).toMatchObject({ estimateUsd: null, pricing: price });
+});
+
+test("cheapest compares Monid with treg once the page confirms the method", async () => {
+  const path = "/reddit/fetch_subreddit_info";
+  const amount = (value: number) => ({ type: "PER_CALL", amount: { value, currency: "USD" } });
+  const listing = { ...metered, provider: "tikhub", endpoint: path, method: undefined, price: amount(0.01) };
+  const direct = treg({
+    ...agentTool,
+    id: "tikhub.reddit-fetch-subreddit-info",
+    provider: "tikhub",
+    kind: "data",
+    method: "GET",
+    path,
+    cost: { type: "per_call", currency: "USD", usd: 0.001 },
+    input: {},
+  });
+  setAccount(db(), "monid", "mock-provider-test-only", true);
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  upsert(db(), [monid(listing), direct]);
+  const order = async (method: string, sort: string) => {
+    fetcher.mockImplementation(async () => Response.json({ ...listing, method, input: {} }));
+    const query = searchSchema.parse({ query: "fetch subreddit info", sort, details: false });
+    return (await search(db(), query, decisions(db()))).results.map((r) => r.gateway);
+  };
+  const before = await order("GET", "default");
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(before[0]).toBe("monid");
+  expect(await order("GET", "cheapest")).toEqual(["treg", "monid"]);
+  expect(await order("DELETE", "cheapest")).toEqual(["monid", "treg"]);
+});
+
+test("an input named like a credential keeps its definition, and values stay hidden", async () => {
+  const cookie = { type: "string", required: true, note: "Session cookie" };
+  const tool = { ...listTool, input: { bodyType: "json", body: { cookie } } };
+  upsert(db(), [treg(tool)]);
+  reply({ endpoint: { ...tool, token: "leaked-value" } });
+  const { entry } = await inspect(db(), "treg:acme.serp");
+  expect(entry.fields).toMatchObject([{ name: "cookie", type: "string", required: true }]);
+  const result = await run(
+    entry,
+    () => reply({ endpoint: tool }),
+    { cookie: "a=b" },
+    () => reply({ cookie: { value: "leaked-value" } }, { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(JSON.stringify(result)).not.toContain("leaked-value");
 });

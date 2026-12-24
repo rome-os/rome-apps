@@ -2683,7 +2683,7 @@ test("moving a treg input to another slot invalidates the approval", async () =>
     cost: { type: "per_call", currency: "USD", usd: 0.001 },
     input: { queryParams: fields },
   };
-  const changed = { ...valid, input: { body: fields } };
+  const changed = { ...valid, input: { pathParams: fields } };
   setup("treg");
   upsert(db(), [treg(valid)]);
   reply({ endpoint: valid });

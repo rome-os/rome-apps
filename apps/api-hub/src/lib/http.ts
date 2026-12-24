@@ -3,7 +3,7 @@ import { RequestError, record } from "./common.js";
 const maxBytes = 4 * 1024 * 1024;
 
 // Consume the decoded stream with a byte limit, including chunked replies.
-async function readJson(res: Response, key: string | undefined) {
+async function readJson(res: Response, key: string | undefined, definitions: boolean) {
   const reader = res.body?.getReader();
   if (!reader) throw new Error();
   const decoder = new TextDecoder();
@@ -25,7 +25,7 @@ async function readJson(res: Response, key: string | undefined) {
         name,
       )
     )
-      return "[redacted]";
+      return definitions && value && typeof value === "object" ? value : "[redacted]";
     if (typeof value === "string") {
       return value
         .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")
@@ -66,6 +66,8 @@ export async function request(
   const pathname = path.split("?", 1)[0]!;
   const monidRun = host === "monid" && pathname === "/v1/run" && body !== undefined;
   const tregCall = host === "treg" && pathname.startsWith("/call/");
+  // Catalogs describe inputs that are named like credentials. Keep those definitions.
+  const definitions = /^\/(?:catalog|public|v1\/(?:inspect|models))(?:\/|$)/.test(pathname);
   // Providers can work for a while before answering a synchronous call.
   const runs = monidRun || tregCall;
   try {
@@ -91,7 +93,9 @@ export async function request(
       throw new UpstreamError(host, res.status);
     }
     // treg bills some misses via response headers, even with a non-JSON provider body.
-    const data = tregCall ? await readJson(res, key).catch(() => null) : await readJson(res, key);
+    const data = tregCall
+      ? await readJson(res, key, false).catch(() => null)
+      : await readJson(res, key, definitions);
     return { res, data, row: record(data) };
   } catch (e) {
     if (e instanceof RequestError) throw e;
