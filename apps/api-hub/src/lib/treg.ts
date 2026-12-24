@@ -195,6 +195,9 @@ export function treg(value: unknown): Endpoint {
     providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
     biller: "treg / upstream key",
     ...rate,
+    ...(cost.display_suffix === "+" || record(cost.display).variable === true
+      ? { startingPrice: true as const }
+      : {}),
     priceBasis,
     method,
     ...(encoding === "comma" || encoding === "json" ? { arrayEncoding: encoding } : {}),

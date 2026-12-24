@@ -55,7 +55,7 @@ export function Price({ e }: { e: Endpoint }) {
     <span className="shrink-0 font-medium tabular-nums">
       {e.priceUsd === null
         ? t("价格未知", "Price unknown")
-        : (e.fixed ? "" : "≈ ") + priceText(e.priceUsd, e.unit, t)}
+        : (e.startingPrice ? t("至少 ", "From ") : e.fixed ? "" : "≈ ") + priceText(e.priceUsd, e.unit, t)}
     </span>
   );
 }

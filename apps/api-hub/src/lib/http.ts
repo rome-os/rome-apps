@@ -19,7 +19,8 @@ async function readJson(res: Response, key: string | undefined, definitions: boo
     }
     raw += decoder.decode(value, { stream: true });
   }
-  const data: unknown = JSON.parse(raw + decoder.decode(), (name, value) => {
+  raw += decoder.decode();
+  const redact = (name: string, value: unknown) => {
     if (
       /^(?:authorization|proxy-authorization|cookie|set-cookie|password|secret|api[_-]?key|(?:access|refresh)?[_-]?token|sessionid)$/i.test(
         name,
@@ -35,7 +36,16 @@ async function readJson(res: Response, key: string | undefined, definitions: boo
         );
     }
     return value;
-  });
+  };
+  let data: unknown;
+  try {
+    data = JSON.parse(raw, redact);
+  } catch (error) {
+    // Some tools stream NDJSON. Accept it only if every line is complete.
+    const lines = raw.split(/\r?\n/).filter((line) => line.trim());
+    if (definitions || lines.length < 2) throw error;
+    data = lines.map((line) => JSON.parse(line, redact));
+  }
   // Check decoded keys too. Never return an echoed credential even via JSON escapes.
   if (key && JSON.stringify(data).includes(key)) throw new Error();
   return data;

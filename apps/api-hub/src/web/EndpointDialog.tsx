@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rome-os/ui/tabs";
 import { LoaderCircle, Play } from "lucide-react";
 import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
-import type { Field, Input as Params } from "../lib/types";
+import { filled, type Field, type Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { keepInput, parseInput } from "./result";
@@ -98,7 +98,7 @@ export function EndpointDialog({
   const risky = entry.detailed && entry.effect !== "read";
   const missing =
     entry.fields.some((f) => f.required && input[f.name] === undefined) ||
-    (!!entry.identity?.length && !entry.identity.some((k) => input[k] !== undefined));
+    (!!entry.identity?.length && !entry.identity.some((k) => filled(input[k])));
 
   const unfinished = entry.fields.some(
     (f) => f.type === "json" && typeof input[f.name] === "string" && /^\s*[[{]/.test(String(input[f.name])),
@@ -367,7 +367,7 @@ export function EndpointDialog({
               )}
               <DialogFooter className="flex-wrap pt-4">
                 <span className="mr-auto text-sm">
-                  {entry.priceUsd !== null && entry.unit === "call" ? (
+                  {entry.priceUsd !== null && entry.unit === "call" && !entry.startingPrice ? (
                     <span className="font-medium tabular-nums">
                       {t("预计扣费 ", "Estimated cost ") + money(entry.priceUsd)}
                     </span>

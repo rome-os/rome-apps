@@ -1,4 +1,4 @@
-import type { Field, Input, InputValue } from "./types.js";
+import { filled, type Field, type Input, type InputValue } from "./types.js";
 import { callInput, publicInput, record, RequestError, text } from "./common.js";
 
 // Reads the input contract a platform publishes. Nothing here knows about any
@@ -165,7 +165,7 @@ function checkText(value: unknown): void {
 export function validate(fields: Field[], identity: string[] | undefined, input: Input) {
   const unknown = Object.keys(input).find((k) => !fields.some((f) => f.name === k));
   if (unknown !== undefined) throw new RequestError("Unknown parameter " + unknown);
-  if (identity?.length && !identity.some((k) => Object.hasOwn(input, k)))
+  if (identity?.length && !identity.some((k) => Object.hasOwn(input, k) && filled(input[k])))
     throw new RequestError("Provide one of " + identity.join(", "));
   for (const f of fields) {
     const v = input[f.name];

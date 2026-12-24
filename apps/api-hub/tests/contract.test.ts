@@ -12,6 +12,7 @@ import type { Endpoint, Input } from "../src/lib/types";
 import { endpoints, sync } from "../src/db/schema";
 import { keepInput, parseInput } from "../src/web/result";
 import { fits } from "../src/web/submit";
+import { price as approvalPrice } from "../src/lib/approval-text";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -1038,4 +1039,62 @@ test("a Monid tier that differs from the default leaves the price open", () => {
   expect(quoted({ default: per(0.001) })).toEqual([0.001, "page"]);
   // These add up: a start fee plus a rate per result.
   expect(quoted({ tiers: [{ price: per(0.001) }, { price: per(0.001) }] })).toEqual([null, "call"]);
+});
+
+test("a treg price published as the lowest stays marked as such", async () => {
+  const cost = {
+    type: "per_call",
+    currency: "USD",
+    per: 1,
+    unit: "call",
+    display: { unit: "call", variable: true, value: 0.015 },
+    usd: 0.2,
+    display_usd: 0.015,
+    display_unit: "call",
+    display_suffix: "+",
+  };
+  const tool = { ...listTool, cost };
+  expect(treg(tool)).toMatchObject({ priceUsd: 0.015, startingPrice: true, fixed: false });
+  expect(treg({ ...listTool, cost: { ...cost, display: {}, display_suffix: "" } })).not.toHaveProperty(
+    "startingPrice",
+  );
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  upsert(db(), [treg(tool)]);
+  reply({ endpoint: tool });
+  const args = { routeId: "treg:acme.serp", input: { keyword: "a" }, requestId: "r1", dryRun: false };
+  await call(db(), args, "ui");
+  expect(approvalPrice(history(db()).pending[0]!, (_, en) => en)).toBe("From $0.015 / call");
+});
+
+test.each([
+  ['{"url":"a","token":"leaked"}\n{"total":1}\n', "ok"],
+  ['{"url":"a"}\n{"tot', "unknown"],
+  ["not json", "unknown"],
+])("a treg NDJSON reply %j is %s", async (text, status) => {
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () =>
+      fetcher.mockImplementationOnce(
+        async () => new Response(text, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Cost-Micro": "1000" } }),
+      ),
+  );
+  expect(result).toMatchObject({ status, actualUsd: 0.001 });
+  if (status === "ok")
+    expect(result).toMatchObject({ data: [{ url: "a", token: "[redacted]" }, { total: 1 }] });
+});
+
+test("one of several identities needs a value that says something", () => {
+  const input = (type: string) => ({ type, required: false, note: "identity" });
+  const tool = {
+    ...listTool,
+    kind: "routed",
+    input: { body: { q: input("string"), country: input("array") } },
+  };
+  const { fields, identity } = treg(tool);
+  const check = (value: Input) => () => validate(fields, identity, value);
+  for (const value of [{}, { q: "" }, { q: " " }, { country: [] }, { q: "", country: [] }])
+    expect(check(value)).toThrow(/one of/);
+  for (const value of [{ q: "payroll" }, { country: ["DE"] }]) expect(check(value)).not.toThrow();
 });

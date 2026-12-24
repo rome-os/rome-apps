@@ -49,6 +49,8 @@ export type Endpoint = {
   supported: boolean;
   unsupportedReason?: "retired" | "inputs" | "files" | "output";
   priceUsd: number | null;
+  // The platform publishes this as the lowest price. Some inputs cost more.
+  startingPrice?: true;
   priceBasis?: { type: "per_call" | "per_success"; unit: "call"; per: 1; varies?: boolean };
   unit: string;
   fixed: boolean;
@@ -59,6 +61,9 @@ export type Endpoint = {
   arrayEncoding?: "comma" | "json";
   upstreamPath?: string;
 };
+// Whether a value says anything. An empty text or list does not name a subject.
+export const filled = (value: unknown) =>
+  typeof value === "string" ? !!value.trim() : Array.isArray(value) ? value.length > 0 : value !== undefined;
 // The largest request the dashboard API accepts.
 export const maxRequestBytes = 65536;
 export type Policy = {

@@ -143,6 +143,7 @@ export function unpack(
   limitations: string[];
   bounded: boolean;
   estimateUsd?: number | null;
+  startingPrice?: true;
   pricing?: unknown;
 } {
   if (!r.approval || r.status !== "approval" || now - r.created >= approvalTtl)
@@ -377,6 +378,7 @@ async function submit(
                   limitations: e.limitations,
                   bounded: decision.bounded,
                   estimateUsd: e.priceUsd,
+                  startingPrice: e.startingPrice,
                   // The displayed rate can leave out a flat fee, tier or minimum.
                   pricing: e.fixed ? undefined : pricing,
                 }),

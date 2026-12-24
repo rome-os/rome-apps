@@ -263,7 +263,8 @@ function arrange(rows: Candidate[], sort: Search["sort"], found = rows) {
     // Several gateways can resell one provider's endpoint. The provider and its
     // own path identify it without comparing the gateways' descriptions.
     // Reading and deleting one resource share a path, so the method must be known too.
-    if (!row.supported || row.priceUsd === null || !row.upstreamPath || !row.method) return;
+    if (!row.supported || row.priceUsd === null || row.startingPrice || !row.upstreamPath || !row.method)
+      return;
     if (["dynamic", "unknown"].includes(row.provider)) return;
     if ((listings.get(listing(row))?.size ?? 0) > 1) return;
     // So does an input that allows a single value.
