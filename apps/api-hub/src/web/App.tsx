@@ -87,7 +87,7 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const [writes, setWrites] = useState<Record<string, Write>>({});
   const save = async (gateway: string, body: { key?: string | null; enabled: boolean }) => {
     const mark = (write: Write) => setWrites((old) => ({ ...old, [gateway]: write }));
-    const before = state?.connections.find((c) => c.gateway === gateway)?.revision;
+    let known = state?.connections;
     // Reads the connections again before another change is allowed.
     const confirm = async (error: string, saved: NonNullable<Write["saved"]>) => {
       mark({ busy: true, error, saved });
@@ -95,6 +95,23 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
       setWrites((old) => (old[gateway] ? { ...old, [gateway]: { ...old[gateway], busy: false } } : old));
       return !!next?.connections.some((c) => c.gateway === gateway && saved(c));
     };
+    const earlier = writes[gateway];
+    mark({ ...earlier, busy: true });
+    // The state on screen can be older than the last change. Comparing with it could mistake
+    // that change for this one, so read the current state first.
+    if (earlier?.saved)
+      try {
+        known = (await read()).connections;
+      } catch {
+        mark({ ...earlier, busy: false });
+        throw new Error(
+          t(
+            "读不到最新状态，这次修改没有提交。请稍后重试。",
+            "The current state could not be read, so this change was not sent. Try again later.",
+          ),
+        );
+      }
+    const before = known?.find((c) => c.gateway === gateway)?.revision;
     mark({ busy: true });
     try {
       await api("connection", { gateway, ...body });
@@ -221,12 +238,6 @@ function Connection({
     [editing, setEditing] = useState(false),
     task = useTask();
   const busy = task.busy || !!write?.busy;
-  const send = (request: () => Promise<unknown>, success: string) =>
-    task.run(async () => {
-      await request();
-      await reload();
-      return success;
-    });
   return (
     <section className="flex flex-col gap-2 border-t pt-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -244,7 +255,11 @@ function Connection({
             variant="outline"
             disabled={!c.enabled || busy || c.busy}
             onClick={() =>
-              send(() => api("sync", { gateway: c.gateway }), t("API 列表已刷新", "API list refreshed"))
+              // The row shows the new time, or why the platform could not be read.
+              task.run(async () => {
+                await api("sync", { gateway: c.gateway });
+                await reload();
+              })
             }
           >
             {t("刷新 API 列表", "Refresh API list")}
@@ -266,7 +281,11 @@ function Connection({
             variant={c.configured ? "outline" : "default"}
             aria-haspopup="dialog"
             disabled={busy}
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              // An old message here would hide the result of the key change.
+              task.clear();
+              setEditing(true);
+            }}
           >
             {c.configured ? t("配置", "Configure") : t("接入", "Connect")}
           </Button>

@@ -98,10 +98,13 @@ export function useTask() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [note, setNote] = useState("");
-  async function run(fn: () => Promise<void | string>) {
-    setBusy(true);
+  function clear() {
     setError("");
     setNote("");
+  }
+  async function run(fn: () => Promise<void | string>) {
+    setBusy(true);
+    clear();
     try {
       setNote((await fn()) || "");
     } catch (e) {
@@ -110,7 +113,7 @@ export function useTask() {
       setBusy(false);
     }
   }
-  return { busy, error, note, run };
+  return { busy, error, note, run, clear };
 }
 export function Notice({ task }: { task: ReturnType<typeof useTask> }) {
   return task.error ? (
