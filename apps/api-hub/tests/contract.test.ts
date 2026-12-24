@@ -1223,3 +1223,29 @@ test.each([
   expect(result.status).toBe(status);
   if (status === "ok") expect(result).toMatchObject({ data: "a,b\n1,2\n" });
 });
+
+test("an empty search lists the whole catalog, connected platforms first", async () => {
+  const route = (path: string) => monid({ ...metered, endpoint: path });
+  const model = (id: string) => fal({ endpoint_id: "acme/" + id });
+  upsert(db(), [
+    route("/one"),
+    model("a"),
+    model("b"),
+    treg(listTool),
+    treg({ ...listTool, id: "acme.old", status: "retired" }),
+  ]);
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  setAccount(db(), "fal", "mock-provider-test-only", true);
+  const page = (args: object) =>
+    search(db(), searchSchema.parse({ query: "", details: false, ...args }), decisions(db()));
+  const first = await page({ limit: 3 });
+  expect(first).toMatchObject({ total: 5, nextOffset: 3, limited: false });
+  expect(first.corrected).toBeUndefined();
+  expect(first.results.map((r) => r.routeId)).toEqual(["fal:acme/a", "treg:acme.serp", "fal:acme/b"]);
+  const rest = await page({ limit: 3, offset: 3 });
+  expect(rest.nextOffset).toBeNull();
+  expect(rest.results.map((r) => r.routeId)).toEqual(["monid:acme:/one", "treg:acme.old"]);
+  expect((await page({ filters: { gateway: "treg" } })).total).toBe(2);
+  setAccount(db(), "fal", undefined, false);
+  expect((await page({})).total).toBe(3);
+});

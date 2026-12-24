@@ -204,9 +204,10 @@ export const searchSchema = z.strictObject({
   query: z
     .string()
     .trim()
-    .min(1)
     .max(140)
-    .describe("Public task keywords, e.g. douyin.video.detail, XHS, FLUX. No private prompts or URLs."),
+    .describe(
+      "Public task keywords, e.g. douyin.video.detail, XHS, FLUX. No private prompts or URLs. Leave empty to browse everything.",
+    ),
   filters: z
     .strictObject({
       gateway: z.enum(gateways).optional(),
@@ -342,15 +343,8 @@ function vocabulary(db: DrizzleDb) {
     for (const word of terms.split(" ")) counts.set(word, (counts.get(word) ?? 0) + 1);
   return counts;
 }
-function local(db: DrizzleDb, tokens: string[], args: Search) {
-  const alternate = related(tokens);
-  const f = args.filters;
-  const literal = tokens.map((t) => '"' + t + '"*').join(" OR ");
-  const wider = [
-    ...(alternate ? ['"' + alternate + '"*'] : []),
-    ...tokens.flatMap(alternatives).map((t) => '"' + t + '"'),
-  ].join(" OR ");
-  const filter = Object.entries(f ?? {}).map(([k, v]) => {
+function filtered(f: Search["filters"]) {
+  const conditions = Object.entries(f ?? {}).map(([k, v]) => {
     if (v === undefined) return sql.raw("");
     // The gateway is always a biller, even if a listing also names the caller's own key.
     if (k === "biller")
@@ -358,12 +352,35 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
     return sql` and ${match}`;
   });
+  return sql`e.gateway not in (select gateway from api_hub__accounts where enabled=0) ${sql.join(conditions, sql.raw(""))}`;
+}
+const recentUses = () => sql`(select count(*) from api_hub__runs r where r.route_id=e.route_id
+ and r.status='ok' and r.completed>=${Date.now() - 30 * day})`;
+// Without search words, list the whole catalog: connected platforms first, then what is used most.
+// Platforms take turns, so that one large catalog does not hide the others.
+function browse(db: DrizzleDb, args: Search) {
+  const where = filtered(args.filters);
+  const total = db.get<{ n: number }>(sql`select count(*) as n from api_hub__endpoints e where ${where}`)!.n;
+  const rows = db.all<{ entry: string; uses: number }>(sql`select e.entry,${recentUses()} as uses,
+ exists(select 1 from api_hub__accounts a where a.gateway=e.gateway and a.encrypted is not null) as connected,
+ json_extract(e.entry,'$.supported') as supported,
+ row_number() over (partition by e.gateway,json_extract(e.entry,'$.supported') order by e.rowid) as turn
+ from api_hub__endpoints e where ${where}
+ order by supported desc,connected desc,uses desc,turn,e.route_id limit ${args.limit} offset ${args.offset}`);
+  return { total, rows: rows.map(({ entry, uses }) => ({ entry: JSON.parse(entry) as Endpoint, uses })) };
+}
+function local(db: DrizzleDb, tokens: string[], args: Search) {
+  const alternate = related(tokens);
+  const literal = tokens.map((t) => '"' + t + '"*').join(" OR ");
+  const wider = [
+    ...(alternate ? ['"' + alternate + '"*'] : []),
+    ...tokens.flatMap(alternatives).map((t) => '"' + t + '"'),
+  ].join(" OR ");
   const lookup = (needle: string, limit: number) =>
     db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
- (select count(*) from api_hub__runs r where r.route_id=e.route_id and r.status='ok' and r.completed>=${Date.now() - 30 * day}) as uses
+ ${recentUses()} as uses
  from api_hub__search join api_hub__endpoints e on e.rowid=api_hub__search.rowid
- where api_hub__search match ${needle} and e.gateway not in
- (select gateway from api_hub__accounts where enabled=0) ${sql.join(filter, sql.raw(""))}
+ where api_hub__search match ${needle} and ${filtered(args.filters)}
  order by rank,e.route_id limit ${limit}`);
   // Synonyms and related platforms only fill the places that the words typed leave free.
   const rows = lookup(literal, 501);
@@ -399,7 +416,8 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   if (/https?:\/\/|@/i.test(args.query))
     throw new RequestError("Search by topic, without private links or addresses.");
   const typed = words(args.query).slice(0, 12);
-  if (!typed.length) throw new RequestError("Enter search terms.");
+  const browsing = !args.query;
+  if (!typed.length && !browsing) throw new RequestError("Enter search terms.");
   function effective() {
     // Reading every indexed word is slow, so do it only for a word that nothing starts with.
     const unknown = (word: string) =>
@@ -414,7 +432,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     ];
   }
   let tokens = effective();
-  let rows = local(db, tokens, args);
+  let rows = browsing ? { items: [], limited: false } : local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
   const subjects = tokens.filter((s) => lookupWord.test(s));
@@ -483,7 +501,10 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   }
   const items = rows.items.map((r) => candidate(r, r.entry)).sort(relevance);
   // Rank on the catalog alone, so page size cannot change the order.
-  let results = rank(items, args.sort).slice(args.offset, args.offset + args.limit);
+  const all = browsing ? browse(db, args) : undefined;
+  let results = all
+    ? all.rows.map(({ entry, uses }) => candidate({ matches: 0, directHits: 0, primaryHits: 0, uses }, entry))
+    : rank(items, args.sort).slice(args.offset, args.offset + args.limit);
   const offers = results.map(resold);
   // Read the live contract and account price of the visible page only.
   async function enrich(e: Candidate) {
@@ -508,7 +529,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   }
   for (let i = 0; i < results.length; i += 5)
     results.splice(i, 5, ...(await Promise.all(results.slice(i, i + 5).map(enrich))));
-  if (args.sort === "cheapest") results = arrange(results, args.sort, items);
+  if (args.sort === "cheapest") results = arrange(results, args.sort, browsing ? results : items);
   // Account rates affect neither eligibility nor rank. Quote just the
   // visible page in one request, without storing account prices in the index.
   const models = results.filter((e) => e.gateway === "fal" && e.priceUsd === null);
@@ -526,7 +547,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
       issues.push("fal pricing");
     }
   }
-  const total = items.length,
+  const total = all?.total ?? items.length,
     next = args.offset + args.limit;
   return {
     // Nested shapes can be large. Inspect returns them in full.
