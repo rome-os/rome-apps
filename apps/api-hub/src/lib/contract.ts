@@ -56,6 +56,18 @@ export function expand(raw: unknown, root: Record<string, unknown>) {
   return visit(raw, []);
 }
 
+function allowsNull(raw: unknown, root: Record<string, unknown>, depth = 0): boolean {
+  const spec = record(raw);
+  if (depth > 5) return false;
+  if (typeof spec.$ref === "string") return allowsNull(follow({ $ref: spec.$ref }, root), root, depth + 1);
+  const options = [spec.anyOf, spec.oneOf].flatMap((list) => (Array.isArray(list) ? list : []));
+  return (
+    spec.nullable === true ||
+    [spec.type].flat().includes("null") ||
+    options.some((option) => allowsNull(option, root, depth + 1))
+  );
+}
+
 // Every definition that a value refers to, directly or through another one.
 export function definitions(raw: unknown, root: Record<string, unknown>) {
   const found: Record<string, unknown> = {};
@@ -86,6 +98,8 @@ export function readField(
   const guessed = !types[0] && choices.length ? typeof choices[0] : undefined;
   const type = [only, guessed].find((t) => t && basic.includes(t)) ?? "json";
   const field: Field = { name, in: slot, type, required };
+  // An address has no null. There it would be sent as the word.
+  if (slot === "body" && allowsNull(raw, root)) field.nullable = true;
   const description = text(spec.description) || text(spec.note);
   if (description) field.description = description;
   const sample = spec.example ?? (Array.isArray(spec.examples) ? spec.examples[0] : undefined);
@@ -215,9 +229,10 @@ export function validate(fields: Field[], identity: Identity | undefined, input:
   for (const f of fields) {
     const v = input[f.name];
     if (v === undefined && !f.required) continue;
+    if (v === null && f.nullable && !f.whole) continue;
     const typed =
       f.type === "json"
-        ? v !== undefined && (!f.whole || wholeBody(v, record(f.schema).type))
+        ? v !== undefined && v !== null && (!f.whole || wholeBody(v, record(f.schema).type))
         : f.type === "integer"
           ? Number.isSafeInteger(v)
           : f.type === "number"

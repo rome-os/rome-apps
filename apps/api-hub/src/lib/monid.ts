@@ -277,7 +277,7 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     !open &&
     !endsResource(entry.nativeId) &&
     (metersResources(resources, entry.provider) ||
-      /\bmetered usage\b|\bbilled for storage\b|\bbilled per (?:second|minute|hour) of\b|\brent a\b|\brenews monthly\b/i.test(
+      /\bmetered usage\b|\bbilled for storage\b|\bbilled per (?:second|minute|hour) of\b|\brent a\b|\brenews monthly\b|\$[\d.]+ (?:per|an?|each|every) (?:\d+ )?(?:second|minute|hour|day|week|month|year)s?\b/i.test(
         about,
       ));
   // Or miss the whole resource, or its rates. The call's own texts can still say that it keeps costing.

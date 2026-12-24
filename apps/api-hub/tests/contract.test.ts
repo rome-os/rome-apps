@@ -1599,6 +1599,10 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     const other = (path: string) => inspected("/vms/{id}" + path, { provider: "other", method: "POST" });
     expect((await other("/start")).decision.bounded).toBe(false);
     expect((await other("/stop")).decision.bounded).toBe(true);
+    owned.about = "Give your agent a real phone number ($3 per 30 days) that answers its calls.";
+    const calls = await inspected("/numbers/{id}/calls", { provider: "other", method: "PATCH" });
+    expect(calls.decision.bounded).toBe(false);
+    expect(extraCharges(calls.entry.limitations)).toHaveLength(1);
     owned.about = "Upscale a video, billed per second.";
     expect((await other("/start")).decision.bounded).toBe(true);
     owned.about = "";
@@ -2406,6 +2410,12 @@ test("result formats that cannot be read back are not offered", () => {
   expect(() => validate([listed], undefined, { format: "xml" })).toThrow(/format/);
   expect(() => validate([listed], undefined, {})).not.toThrow();
   expect(field({ enum: ["csv", "xlsx"], default: "xlsx" })).toMatchObject({ enum: ["csv"], required: true });
+  const linked = treg({
+    ...agentTool,
+    summary: "Get a signed link to the finished file",
+    input: { queryParams: { format: { type: "string", enum: ["csv", "xlsx"] } } },
+  });
+  expect(linked.fields[0]!.enum).toEqual(["csv", "xlsx"]);
   expect(field({ enum: ["png", "jpeg"] }).enum).toEqual(["png", "jpeg"]);
   expect(field({ note: "json (default) | csv" })).not.toHaveProperty("enum");
 });
@@ -2484,4 +2494,48 @@ test("a JSONP selector is not offered", () => {
     },
   };
   expect(treg({ ...agentTool, input }).fields.map((f) => f.name)).toEqual(["url"]);
+});
+
+test("an explicit null is sent, and is not the same as no value", async () => {
+  const relevant = { type: "boolean", anyOf: [{ type: "boolean" }, { type: "null" }], required: true };
+  const tool = { ...listTool, input: { bodyType: "json", body: { relevant, plain: { type: "string" } } } };
+  const entry = treg(tool);
+  expect(entry.fields).toMatchObject([
+    { name: "relevant", type: "boolean", nullable: true },
+    { name: "plain" },
+  ]);
+  const check = (input: Input) => () => validate(entry.fields, undefined, input);
+  expect(check({})).toThrow(/relevant/);
+  expect(check({ relevant: true, plain: null })).toThrow(/plain/);
+  await run(
+    entry,
+    () => reply({ endpoint: tool }),
+    { relevant: null },
+    () => reply({ ok: true }, { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(sent().body).toEqual({ relevant: null });
+  // In an address, null would be sent as the word.
+  expect(readField("a", { type: ["string", "null"] }, "query", false)).not.toHaveProperty("nullable");
+  expect(readField("a", { $ref: "#/x" }, "body", false, { x: { type: ["string", "null"] } }).nullable).toBe(
+    true,
+  );
+});
+
+test("a creation that is named only in a header keeps that name", async () => {
+  const note = "Success is HTTP 201 with the post URN in the x-restli-id response header, not in the body.";
+  const tool = { ...listTool, input: { ...listTool.input, note } };
+  const publish = (id: string, headers: Record<string, string>) =>
+    run(
+      treg(tool),
+      () => reply({ endpoint: tool }),
+      { keyword: id },
+      () =>
+        fetcher.mockResolvedValueOnce(
+          new Response(null, { status: 201, headers: { "X-Treg-Call-Id": id, ...headers } }),
+        ),
+    );
+  expect(await publish("c1", { "x-restli-id": "urn:li:share:1" })).toMatchObject({
+    status: "ok",
+    data: { "x-restli-id": "urn:li:share:1" },
+  });
 });

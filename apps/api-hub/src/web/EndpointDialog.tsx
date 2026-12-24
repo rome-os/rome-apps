@@ -544,7 +544,7 @@ function Parameter({
   value,
   draft,
   onDraft,
-  disabled,
+  disabled: locked,
   onChange,
 }: {
   field: Field;
@@ -555,6 +555,7 @@ function Parameter({
   onChange: (value: Params[string] | undefined) => void;
 }) {
   const t = useLanguage();
+  const disabled = locked || (value === null && f.type !== "json");
   const choices = f.enum ?? (f.type === "boolean" ? [true, false] : undefined);
   // A single-line input would drop the line breaks of a message or a file.
   const multiline =
@@ -568,7 +569,9 @@ function Parameter({
       : f.example !== undefined
         ? t("例如 ", "e.g. ") + shown(f.example)
         : undefined;
-  return (
+  // Leaving an optional input empty already omits it. Null matters if a value is required or has a default.
+  const clearable = f.nullable && f.type !== "json" && (f.required || (f.default ?? null) !== null);
+  const control = (
     <label className="grid min-w-0 gap-1.5">
       <span className="flex flex-wrap items-baseline gap-x-2">
         <code className="break-all font-medium">{f.name}</code>
@@ -632,5 +635,20 @@ function Parameter({
       )}
       {f.description && <span className="break-words text-xs text-muted-foreground">{f.description}</span>}
     </label>
+  );
+  if (!clearable) return control;
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      {control}
+      <label className="flex items-center gap-2 text-xs">
+        <input
+          type="checkbox"
+          disabled={locked}
+          checked={value === null}
+          onChange={(ev) => onChange(ev.target.checked ? null : undefined)}
+        />
+        {t("提交空值 null（通常表示清除）", "Send null, which usually clears the setting")}
+      </label>
+    </div>
   );
 }

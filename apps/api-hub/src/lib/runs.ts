@@ -21,6 +21,7 @@ export const callSchema = routeSchema.extend({
       z.string().max(60000),
       z.number(),
       z.boolean(),
+      z.null(),
       z.array(z.unknown()),
       z.record(z.string(), z.unknown()),
     ]),

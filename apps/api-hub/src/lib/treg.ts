@@ -214,8 +214,11 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   );
   // Only text tables and JSON can be read back. Some tools list their formats only in the note.
   const unreadableFormat = /^(?:xlsx?|xml|rss|pdf|zip|parquet|avro)$/i;
+  // With a link in the answer, the file itself is never read here.
+  const answersLink =
+    /\b(?:link|url)s? to\b/i.test(text(r.summary)) || /\{[^{}]*\burl\b[^{}]*\}/i.test(text(input.note));
   const readable = (f: Field): Field => {
-    if (f.type !== "string" || !/^(?:output_?)?format$/i.test(f.key ?? f.name)) return f;
+    if (answersLink || f.type !== "string" || !/^(?:output_?)?format$/i.test(f.key ?? f.name)) return f;
     const listed = (f.description ?? "").split("|").map((part) => part.trim().split(/\s/)[0]!);
     const offered = f.enum ?? (listed.length > 1 ? listed : []);
     const kept = offered.filter((v) => !unreadableFormat.test(String(v)));
@@ -429,6 +432,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const prices = tableRange(cost);
   const capability = text(r.capability);
   const followUp = text(result.fetch);
+  const resultHeader = /\bin the ([a-z][\w-]*) response header\b/i.exec(text(input.note))?.[1];
   // A schedule that this creates or resumes is billed again whenever it runs.
   // So is something that keeps running or keeps its storage.
   const later =
@@ -495,6 +499,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     ].filter(Boolean),
     outputSummary: text(r.capability_description) || undefined,
     ...(followUp ? { followUp } : {}),
+    ...(resultHeader ? { resultHeader } : {}),
   };
 }
 export async function tregPage(q: string) {
@@ -710,6 +715,10 @@ export async function runTreg(
   if (!res.ok && (pending || !remoteId || header("Error") === "1" || (!failed && charge === null))) {
     return { status: "unknown", remoteId, actual: null };
   }
+  // Some tools name what they created only in a header. Without it, the outcome stays unknown.
+  const named = e.resultHeader && data === null ? res.headers.get(e.resultHeader) : null;
+  const receipt =
+    named && named.length <= 500 && !named.includes(key) ? { [e.resultHeader!]: named } : undefined;
   return {
     status:
       failed || !res.ok
@@ -719,7 +728,7 @@ export async function runTreg(
             ? "pending"
             : "unknown"
           : // A 204 has no body on purpose. Any other missing body could not be read.
-            data === null && (res.status !== 204 || res.headers.has("X-Treg-Error"))
+            data === null && !receipt && (res.status !== 204 || res.headers.has("X-Treg-Error"))
             ? "unknown"
             : "ok",
     actual: charge,
@@ -728,7 +737,7 @@ export async function runTreg(
     provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,
     ...(Number.isSafeInteger(held) && held > 0 ? { reserved: held } : {}),
     ...(pending ? { retryAfter: interval(res.headers.get("X-Treg-Async")) } : {}),
-    data,
+    data: receipt ?? data,
   };
 }
 export async function checkTreg(key: string) {

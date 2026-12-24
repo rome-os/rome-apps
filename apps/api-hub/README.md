@@ -58,9 +58,9 @@ Basic types, choices, ranges and required values are checked before sending. The
 
 ## Local data
 
-The notes on migrations 0003 to 0010 describe how those versions protected charges. Since migration 0014, a finished run no longer waits for anyone to verify its total. It counts with its receipt or its estimate.
+The notes on migrations 0003 to 0010 describe how those versions protected charges. Since migration 0015, a finished run no longer waits for anyone to verify its total. It counts with its receipt or its estimate.
 
-Migrations 0013 and 0014 add the last balance each platform reported. It is for display only.
+Migrations 0014 and 0015 add the last balance each platform reported. It is for display only.
 
 Migration 0002 adds a policy revision and a per-run lookup lease. Budget saves must include the revision read with the form. A stale save returns HTTP 409 and the dashboard reloads the current policy for review. A dashboard or agent checking a Monid run already being polled gets the last stored state. The lease expires after 30 seconds if the worker stops.
 
@@ -82,7 +82,11 @@ Migration 0010 protects pending workspace attempts whose earlier HTTP status was
 
 If saving an automatic pause fails, the recovered run records the pause with its own policy revision. It blocks submissions even without periodic limits, after settlement and across budget periods. Review the bill, then open **Budget**, clear **Pause all submissions** and save the current policy to resume. An older form cannot clear a newer pause.
 
-Migration 0011 makes cached listings available under the generic contracts and schedules a full catalog refresh. Approvals pending during the upgrade must be requested again.
+Migration 0011 records requests that the dashboard was told were never sent, so that a late delivery is refused. It also gives every connection change its own ID.
+
+Migration 0012 makes cached listings available under the generic contracts and schedules a full catalog refresh. Approvals pending during the upgrade must be requested again.
+
+Migration 0013 stores what each run was for and whether it was metered. Migration 0016 keeps the highest amount that Monid reported and that could be read. Migration 0017 brings an early build of 0.3.0, which was installed without 0011, to the same tables.
 
 Rome refreshes public metadata on startup and daily in batches. Catalog coverage is partial while scans progress. Search can look up known public keywords and refresh selected quotes. Indexing and ranking use no AI credits. Disable a platform to pause its synchronization and calls.
 

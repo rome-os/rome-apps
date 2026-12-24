@@ -3640,7 +3640,9 @@ test("Unicode code points determine input and enum lengths before automatic subm
 test("the action input accepts nested values within the size cap", () => {
   const parse = (value: unknown) => callSchema.safeParse({ ...args, input: { "image-size": value } }).success;
   for (const value of ["🚀".repeat(20000), { width: 1 }, [1, "a"], false]) expect(parse(value)).toBe(true);
-  for (const value of ["x".repeat(60001), null]) expect(parse(value)).toBe(false);
+  // Whether null is a value depends on the field, so validation decides it.
+  expect(parse(null)).toBe(true);
+  for (const value of ["x".repeat(60001), undefined]) expect(parse(value)).toBe(false);
 });
 
 test.each([

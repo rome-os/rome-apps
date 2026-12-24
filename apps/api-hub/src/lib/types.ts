@@ -10,6 +10,8 @@ export type Field = {
   // string, integer, number, boolean, or json for nested and mixed values.
   type: string;
   required: boolean;
+  // Null is a value of its own here, often one that clears a setting. It is not the same as no value.
+  nullable?: true;
   // An empty text or list would be lost here, or would not name anything.
   nonEmpty?: true;
   // A PDF address here would return a file that API Hub cannot keep whole.
@@ -50,6 +52,8 @@ export type Endpoint = {
   outputSummary?: string;
   // Another tool that has to be called for the result of this one.
   followUp?: string;
+  // The response header that names what was created, if the body does not.
+  resultHeader?: string;
   fields: Field[];
   // At least one of these inputs is needed.
   identity?: Identity;
@@ -76,7 +80,11 @@ export type Endpoint = {
 };
 // Whether a value says anything. An empty text or list does not name a subject.
 export const filled = (value: unknown) =>
-  typeof value === "string" ? !!value.trim() : Array.isArray(value) ? value.length > 0 : value !== undefined;
+  typeof value === "string"
+    ? !!value.trim()
+    : Array.isArray(value)
+      ? value.length > 0
+      : value !== undefined && value !== null;
 export const identified = (identity: Identity | undefined, input: Input) =>
   !identity?.length ||
   identity.some((entry) => [entry].flat().every((k) => Object.hasOwn(input, k) && filled(input[k])));
@@ -123,7 +131,7 @@ export type Policy = {
   paused: boolean;
   timeZone: string;
 };
-export type InputValue = string | number | boolean | unknown[] | Record<string, unknown>;
+export type InputValue = string | number | boolean | null | unknown[] | Record<string, unknown>;
 export type Input = Record<string, InputValue>;
 export type RunStatus =
   | "approval"
