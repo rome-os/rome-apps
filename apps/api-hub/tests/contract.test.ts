@@ -9,7 +9,7 @@ import { balanceView, readBalance } from "../src/lib/balance";
 import { fal, falBalance, inspectFal } from "../src/lib/fal";
 import { inspectMonid, monid, monidBalance } from "../src/lib/monid";
 import { readResources } from "../src/lib/resources";
-import { extraCharges } from "../src/lib/types";
+import { purchaseTotal, extraCharges } from "../src/lib/types";
 import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
 import { inspectTreg, treg } from "../src/lib/treg";
 import type { Endpoint, Input } from "../src/lib/types";
@@ -2538,4 +2538,36 @@ test("a creation that is named only in a header keeps that name", async () => {
     status: "ok",
     data: { "x-restli-id": "urn:li:share:1" },
   });
+});
+
+test("a purchase is estimated from the requested quantity", async () => {
+  const cost = { type: "per_result", unit: "credit", currency: "credit", value: 1, usd: 0.001, per: 1 };
+  const tool = {
+    ...listTool,
+    kind: "action",
+    input: {
+      bodyType: "json",
+      body: { credits: { type: "integer", required: true }, ref: { type: "string" } },
+    },
+    cost: { ...cost, reserve: { rows: { param: "body.credits" } } },
+  };
+  const entry = treg(tool);
+  expect(entry).toMatchObject({ priceUsd: 0.001, purchase: { usd: 0.001, field: "credits" } });
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  upsert(db(), [entry]);
+  reply({ endpoint: tool });
+  const args = { routeId: entry.routeId, input: { credits: 100000 }, requestId: "buy", dryRun: false };
+  const { runId } = await call(db(), args, "ui");
+  const [pending] = history(db()).pending;
+  expect(approvalPrice(pending!, (_, en) => en)).toBe("Est. $100.00 ($1.00 / 1K credit)");
+  reply({ endpoint: tool });
+  reply({ added: true }, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Cost-Micro": "0" } });
+  await resolveApproval(db(), runId, true);
+  expect(await getRun(db(), runId)).toMatchObject({ estimateUsd: 100, actualUsd: null, countedUsd: 100 });
+  // Without a declared quantity, the only required number is it. Otherwise the total is unknown.
+  const plain = treg({ ...tool, cost });
+  expect(purchaseTotal(plain, { credits: 5 })).toBe(0.005);
+  const vague = treg({ ...tool, cost, input: { bodyType: "json", body: { ref: { type: "string" } } } });
+  expect(purchaseTotal(vague, { ref: "a" })).toBeNull();
+  expect(purchaseTotal(treg({ ...tool, kind: "data" }), { credits: 5 })).toBeUndefined();
 });

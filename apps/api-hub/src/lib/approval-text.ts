@@ -39,7 +39,9 @@ export function price(r: Pending, t: Translate) {
   if (r.estimateUsd === null) return t("价格待确认", "Price unknown");
   const amount = money(r.estimateUsd);
   if (r.bounded) return t("最高 ", "Max ") + amount;
-  return (r.startingPrice ? t("至少 ", "From ") : t("参考 ", "Est. ")) + priceText(r.estimateUsd, r.unit, t);
+  const rate = priceText(r.estimateUsd, r.unit, t);
+  if (r.totalUsd !== undefined) return t("预计 ", "Est. ") + money(r.totalUsd) + " (" + rate + ")";
+  return (r.startingPrice ? t("至少 ", "From ") : t("参考 ", "Est. ")) + rate;
 }
 
 function unitLabel(unit: string, t: Translate) {

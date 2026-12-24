@@ -432,6 +432,17 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const prices = tableRange(cost);
   const capability = text(r.capability);
   const followUp = text(result.fetch);
+  // An action that is priced per unit sells that unit. The reservation or the only required number
+  // says how many.
+  const numbers = fields.filter((f) => f.in === "body" && f.required && /^(?:integer|number)$/.test(f.type));
+  const reserved = text(record(record(cost.reserve).rows).param);
+  const counted =
+    fields.find((f) => f.in === "body" && reserved === "body." + (f.key ?? f.name)) ??
+    (!reserved && numbers.length === 1 ? numbers[0] : undefined);
+  const purchase =
+    kind === "action" && cost.type === "per_result" && typeof usd === "number" && usd > 0
+      ? { usd, ...(counted ? { field: counted.name } : {}) }
+      : undefined;
   const resultHeader = /\bin the ([a-z][\w-]*) response header\b/i.exec(text(input.note))?.[1];
   // A schedule that this creates or resumes is billed again whenever it runs.
   // So is something that keeps running or keeps its storage.
@@ -500,6 +511,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     outputSummary: text(r.capability_description) || undefined,
     ...(followUp ? { followUp } : {}),
     ...(resultHeader ? { resultHeader } : {}),
+    ...(purchase ? { purchase } : {}),
   };
 }
 export async function tregPage(q: string) {

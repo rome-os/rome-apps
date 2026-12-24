@@ -21,6 +21,7 @@ import {
   filled,
   identified,
   identityNames,
+  purchaseTotal,
   type Field,
   type Input as Params,
 } from "../lib/types";
@@ -103,6 +104,7 @@ export function EndpointDialog({
   // Checking an unconfirmed request uses the price and inputs it was approved with, not the latest.
   const priced = (order && approved) || entry;
   const values = order?.input ?? input;
+  const total = purchaseTotal(priced, values);
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
@@ -447,6 +449,10 @@ export function EndpointDialog({
                 <span className="mr-auto text-sm">
                   {detailError && priced === entry ? (
                     t("价格待重新读取", "Price not available")
+                  ) : total ? (
+                    <span className="font-medium tabular-nums">
+                      {t("预计扣费 ", "Estimated cost ") + money(total)}
+                    </span>
                   ) : priced.priceUsd !== null && priced.unit === "call" && !priced.startingPrice ? (
                     <span className="font-medium tabular-nums">
                       {t("预计扣费 ", "Estimated cost ") + money(priced.priceUsd)}

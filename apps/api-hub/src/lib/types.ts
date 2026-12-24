@@ -52,6 +52,9 @@ export type Endpoint = {
   outputSummary?: string;
   // Another tool that has to be called for the result of this one.
   followUp?: string;
+  // It sells a quantity that the caller chooses, at this price for each. Without the name of the
+  // input that holds the quantity, the total is unknown.
+  purchase?: { usd: number; field?: string };
   // The response header that names what was created, if the body does not.
   resultHeader?: string;
   fields: Field[];
@@ -78,6 +81,14 @@ export type Endpoint = {
   arrayEncoding?: "comma" | "json";
   upstreamPath?: string;
 };
+// What the requested quantity costs. Undefined if this is no purchase, null if it cannot be told.
+export function purchaseTotal(e: Pick<Endpoint, "purchase">, input: Input) {
+  if (!e.purchase) return undefined;
+  const quantity = e.purchase.field === undefined ? undefined : input[e.purchase.field];
+  if (typeof quantity !== "number" || !(quantity > 0)) return null;
+  const total = Math.ceil(Number((quantity * e.purchase.usd * 1e6).toFixed(3))) / 1e6;
+  return total <= 1000000 ? total : null;
+}
 // Whether a value says anything. An empty text or list does not name a subject.
 export const filled = (value: unknown) =>
   typeof value === "string"

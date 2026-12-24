@@ -11,6 +11,7 @@ import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
 import { monidPlatformBiller, platformKey, runMonid } from "./monid.js";
 import { runTreg } from "./treg.js";
+import { purchaseTotal } from "./types.js";
 import type { Endpoint, Outcome } from "./types.js";
 
 export const routeSchema = z.strictObject({ routeId: z.string().min(1).max(700) });
@@ -150,6 +151,8 @@ export function unpack(
   limitations: string[];
   bounded: boolean;
   estimateUsd?: number | null;
+  // What the requested quantity costs, if this buys one.
+  totalUsd?: number;
   startingPrice?: true;
   pricing?: unknown;
 } {
@@ -306,7 +309,13 @@ async function submit(
   if (!e.detailed) throw new RequestError("Connect " + e.gateway + " to load its inputs.");
   validate(e.fields, e.identity, input);
   // The price of thousands of characters says nothing about what one request costs.
-  const estimated = e.priceUsd == null || quotesBulk(e.unit) ? 0 : micro(e.priceUsd);
+  const total = purchaseTotal(e, input);
+  const estimated =
+    total !== undefined
+      ? micro(total ?? 0)
+      : e.priceUsd == null || quotesBulk(e.unit)
+        ? 0
+        : micro(e.priceUsd);
   const initial = check(e, budget(db), args.approvalOnly);
   const exceeds = maxCostUsd !== undefined && (!initial.bounded || estimated > micro(maxCostUsd));
   const reason = "Cannot guarantee the requested ceiling.";
@@ -388,6 +397,7 @@ async function submit(
                   limitations: e.limitations,
                   bounded: decision.bounded,
                   estimateUsd: e.priceUsd,
+                  totalUsd: total ?? undefined,
                   startingPrice: e.startingPrice,
                   // The displayed rate can leave out a flat fee, tier or minimum.
                   pricing: e.fixed ? undefined : pricing,
