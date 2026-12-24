@@ -271,6 +271,25 @@ test("a synonym that may leave the instance is looked up when nothing local matc
   for (const word of ["subtitles", "myprivateword"])
     expect(fetcher.mock.calls.some(([url]) => String(url).includes(word))).toBe(false);
 });
+test("a platform that was down is asked again for a synonym once it recovers", async () => {
+  let down = true;
+  const listing = { ...contract, provider: "acme", endpoint: "/video/transcript", description: "Transcript" };
+  fetcher.mockImplementation(async (url: string) => {
+    if (String(url).includes("monid"))
+      return down ? new Response("", { status: 503 }) : Response.json({ items: [listing], cursor: null });
+    const tool = { ...routed, id: "acme.video.transcript", provider: "acme", kind: "data" };
+    return Response.json({ results: [tool], models: [] });
+  });
+  const find = () => search(db(), searchSchema.parse({ query: "subtitles" }), decisions(db()));
+  const platforms = (page: Awaited<ReturnType<typeof find>>) => page.results.map((r) => r.gateway).sort();
+  expect(platforms(await find())).toEqual(["treg"]);
+  down = false;
+  expect(platforms(await find())).toEqual(["monid", "treg"]);
+  // Nothing is left to look up, so another search asks nobody.
+  const before = fetcher.mock.calls.length;
+  expect(platforms(await find())).toEqual(["monid", "treg"]);
+  expect(fetcher.mock.calls.length).toBe(before);
+});
 test("a large catalog of other platforms does not hide the one that was asked for", async () => {
   fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
   const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
