@@ -1609,6 +1609,9 @@ test("incomplete resource prices are not read as free", async () => {
     { endpoints: [{ endpoint: "/a" }] },
   ])
     expect(read(item)).toBeUndefined();
+  // Rates that cannot be matched to a call must not disappear.
+  expect(read({ provider: " " })).toBeUndefined();
+  expect(read({ endpoints: [{ effects: ["create"] }] })).toBeUndefined();
   const terms = (item: object) => JSON.stringify(read(item)?.get("acme:/inboxes"));
   expect(terms({})).not.toBe(terms({ pricing: { ...pricing, firstPeriodChargedAtCreation: false } }));
   expect(terms({ summary: "Calls cost $0.10." })).not.toBe(terms({ summary: "Calls cost $0.80." }));
@@ -1632,6 +1635,8 @@ test("a Monid endpoint that returns a file as base64 is not offered", () => {
   const reason = (summary: string) => monid({ ...metered, summary }, true).unsupportedReason;
   expect(reason("Read a finished download as base64. Up to 25 MiB.")).toBe("output");
   expect(reason("Returns the name and contentBase64.")).toBe("output");
+  expect(reason("Output is MP3 base64 (audio_base64).")).toBe("output");
+  expect(reason("Clean speech from a recording (MP3, base64).")).toBe("output");
   expect(reason("Upload a file, inline (base64) or from a URL.")).toBeUndefined();
 });
 
@@ -1641,4 +1646,41 @@ test("a treg schedule shows its later charges where it is confirmed", () => {
   const extra = (scope: string) => extraCharges(treg({ ...tool, scope }).limitations);
   expect(extra("own_account").join()).toContain(note);
   expect(extra("any_account")).toEqual([]);
+  for (const note of [
+    "Updating consumes no credits; later ticks remain billable.",
+    "Creating a monitor is free. Its checks (1 credit each) are paid from the watch budget.",
+  ])
+    expect(
+      extraCharges(treg({ ...tool, kind: "action", cost: { ...tool.cost, note } }).limitations),
+    ).toHaveLength(1);
+});
+
+test("a treg tool that passes on an answer is not a declared read", () => {
+  const field = { type: "string", required: false };
+  const effect = (body: object) => treg({ ...listTool, input: { bodyType: "json", body } }).effect;
+  expect(effect({ cursor: field, answer_to: field, answer: field })).toBe("unknown");
+  expect(effect({ cursor: field })).toBe("read");
+});
+
+test("a higher amount first reported on the final Monid receipt counts", async () => {
+  const price = { type: "PER_CALL", amount: { value: 0.004, currency: "USD" } };
+  const contract = { ...metered, price };
+  const { runId } = await run(
+    monid(contract, true),
+    () => reply(contract),
+    { id: "u1" },
+    () =>
+      reply({
+        provider: "acme",
+        endpoint: metered.endpoint,
+        runId: "m1",
+        status: "COMPLETED",
+        price,
+        cost: { value: 0.0090001, currency: "USD" },
+        billing: { actualCost: { value: 0.004, currency: "USD" } },
+        output: [],
+      }),
+  );
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, countedUsd: 0.009001 });
+  expect(budget(db()).daily.spentUsd).toBe(0.009001);
 });

@@ -225,7 +225,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // some create or change records in the account. Their scope or name says so, but their kind does not.
   // An agent that is given a goal can also do more than read.
   const agent = /(?:^|[._-])agent(?:[._-]|$)/.test(nativeId) || /\bbrowser agent\b/i.test(text(r.summary));
-  const changes = r.scope === "own_account" || agent || namesChange(nativeId);
+  // Nor does a tool only read if it also passes on an answer or a reply.
+  const answers = fields.some((f) => /^(?:answer|reply)(?:_|$)/i.test(f.key ?? f.name));
+  const changes = r.scope === "own_account" || agent || answers || namesChange(nativeId);
   const effect =
     // An account tool can delete or restart something through a GET parameter.
     (kind === "data" && method === "POST" && changes) ||
@@ -242,9 +244,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // A schedule that this creates or resumes is billed again whenever it runs.
   const later =
     effect !== "read" &&
-    /\b(?:each|every|subsequent|future|scheduled)\b[^.;]*\b(?:ticks?|checks?|renewals?)\b/i.test(
-      text(cost.note),
-    );
+    /\b(?:ticks?|checks|renewals?|recurring)\b/i.test(text(cost.note)) &&
+    /\b(?:billable|billed|charged|credits?|paid|costs?)\b|\$/i.test(text(cost.note));
   return {
     ...modelInfo(text(r.name), nativeId),
     upstreamPath: text(r.path),

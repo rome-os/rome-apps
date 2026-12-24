@@ -153,7 +153,9 @@ export function monid(value: unknown, live = false): Endpoint {
     : live && text(input.bodyType) === "multipart"
       ? ("files" as const)
       : // API Hub keeps only the first part of a large result, which would leave a broken file.
-        /\breturns?\b[^.;]*base64|\bas base64\b/i.test(text(r.summary))
+        /\b(?:returns?|outputs?)\b[^.;]*base64|\bas base64\b|\bbase64 output\b|\b(?:mp3|wav|png|jpe?g|pdf|mp4),? base64\b/i.test(
+            [r.summary, r.displayDescription, r.description].map(text).join(". "),
+          )
         ? ("output" as const)
         : live && (!method || malformed(r.input) || slots.includes(null))
           ? ("inputs" as const)
@@ -569,10 +571,17 @@ export async function runMonid(
     remoteId,
     status: failed ? "failed" : "ok",
     ...bill,
-    ...(bill.actual === null && losesCeiling(e.biller, row.price, run.reserved)
-      ? { monidEvidence: { monidCeilingLost: true } }
-      : {}),
+    // Without an accepted total, keep what this receipt reported, just as a pending one would.
+    ...(bill.actual === null ? { monidEvidence: finalEvidence(row, e, run) } : {}),
     data: row.output,
+  };
+}
+function finalEvidence(row: Record<string, unknown>, e: Endpoint, run: MonidEvidence & { reserved: number }) {
+  const vendor = row.vendorReportedCost === undefined ? 0 : dollarValue(row.vendorReportedCost);
+  return {
+    ...(losesCeiling(e.biller, row.price, run.reserved) ? { monidCeilingLost: true } : {}),
+    monidGatewayMax: Math.max(run.monidGatewayMax, ...gatewayCharges(row, dollarValue).map(pendingMicro)),
+    monidVendorMax: Math.max(run.monidVendorMax, pendingMicro(vendor)),
   };
 }
 export async function checkMonid(key: string) {

@@ -20,7 +20,11 @@ export function readResources(items: unknown): Resources | undefined {
       const endpoint = record(raw);
       const { effects } = endpoint;
       if (!Array.isArray(effects)) return undefined;
-      const key = text(item.provider) + ":" + text(endpoint.endpoint);
+      const provider = text(item.provider),
+        path = text(endpoint.endpoint);
+      // Without both names, these rates could not be found again for the call they belong to.
+      if (!provider || !path) return undefined;
+      const key = provider + ":" + path;
       const owned = found.get(key) ?? { changes: false, ongoing: [] };
       if (effects.some((effect) => effect !== "read")) owned.changes = true;
       // Creating something, or starting it again, can begin charges that no call price covers.
