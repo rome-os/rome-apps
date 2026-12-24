@@ -192,12 +192,23 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const encodesPdf = [r.summary, input.note, cost.note].some((note) =>
     /\bPDFs?\b[^.;]*\breturn(?:s|ed)?\b[^.;]*\bbase64\b/i.test(text(note)),
   );
+  // Only text tables and JSON can be read back. Some tools list their formats only in the note.
+  const unreadableFormat = /^(?:xlsx?|xml|rss|pdf|zip|parquet|avro)$/i;
+  const readable = (f: Field): Field => {
+    if (f.type !== "string" || !/^(?:output_?)?format$/i.test(f.key ?? f.name)) return f;
+    const listed = (f.description ?? "").split("|").map((part) => part.trim().split(/\s/)[0]!);
+    const offered = f.enum ?? (listed.length > 1 ? listed : []);
+    const kept = offered.filter((v) => !unreadableFormat.test(String(v)));
+    if (!kept.length || kept.length === offered.length) return f;
+    // An unreadable default has to be replaced, so the caller must choose.
+    return { ...f, enum: kept, required: f.required || unreadableFormat.test(String(f.default ?? "")) };
+  };
   const fields = distinct([
     ...path,
-    ...queryFields,
-    ...bodyFields.map((f) =>
-      offersLink(f) ? { ...f, enum: ["url"], required: f.required || f.default !== "url" } : f,
-    ),
+    ...queryFields.map(readable),
+    ...bodyFields
+      .map(readable)
+      .map((f) => (offersLink(f) ? { ...f, enum: ["url"], required: f.required || f.default !== "url" } : f)),
   ]);
   if (encodesPdf)
     for (const f of fields) if (/^(?:urls?|links?)$/i.test(f.key ?? f.name) || f.whole) f.noPdf = true;
@@ -350,7 +361,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const fee =
     typeof cost.call_fee === "number" && Number(base) > 0 ? cost.call_fee * (Number(usd) / Number(base)) : 0;
   // A rate per row that is shown per call is an estimate for a usual page, with the fee in it.
-  const total = fee > 0 && rate.unit === "call" && text(cost.unit) !== "call";
+  // With the same unit, a display price that covers both the rate and the fee holds it too.
+  const covers =
+    typeof cost.display_usd === "number" && cost.display_usd + 1e-9 >= Number(usd) + fee && Number(usd) > 0;
+  const total = fee > 0 && rate.unit === "call" && (text(cost.unit) !== "call" || covers);
   const adds = /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i;
   // Others replace the rate, sometimes with a lower one.
   const replaces =

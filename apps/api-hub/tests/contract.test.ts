@@ -2357,3 +2357,36 @@ test("an input that resumes paid checks is named at confirmation", () => {
   const entry = treg({ ...agentTool, input: { bodyType: "json", body }, cost });
   expect(extraCharges(entry.limitations).join()).toContain("paused");
 });
+
+test("a fee inside a per-call display price is not added again", () => {
+  const cost = {
+    type: "per_success",
+    unit: "call",
+    currency: "USD",
+    value: 0.0006,
+    usd: 0.0006,
+    call_fee: 0.0006,
+  };
+  const notes = (display: object) =>
+    extraCharges(treg({ ...agentTool, cost: { ...cost, ...display } }).limitations);
+  expect(notes({ display_usd: 0.0012, display_unit: "call" })).toEqual([
+    "The price shown is an estimate that already includes a flat fee: $0.0006",
+  ]);
+  expect(notes({ display_usd: 0.0006, display_unit: "call" })).toEqual([
+    "Each call also costs a flat fee: $0.0006",
+  ]);
+});
+
+test("result formats that cannot be read back are not offered", () => {
+  const field = (spec: object) =>
+    treg({ ...agentTool, input: { queryParams: { format: { type: "string", ...spec } } } }).fields.find(
+      (f) => f.name === "format",
+    )!;
+  const listed = field({ note: "json (default) | jsonl | csv | xlsx | xml | rss" });
+  expect(listed.enum).toEqual(["json", "jsonl", "csv"]);
+  expect(() => validate([listed], undefined, { format: "xml" })).toThrow(/format/);
+  expect(() => validate([listed], undefined, {})).not.toThrow();
+  expect(field({ enum: ["csv", "xlsx"], default: "xlsx" })).toMatchObject({ enum: ["csv"], required: true });
+  expect(field({ enum: ["png", "jpeg"] }).enum).toEqual(["png", "jpeg"]);
+  expect(field({ note: "json (default) | csv" })).not.toHaveProperty("enum");
+});
