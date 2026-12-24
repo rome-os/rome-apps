@@ -74,6 +74,8 @@ export function EndpointDialog({
     [input, setInput] = useState<Params>(order?.input ?? {}),
     [run, setRun] = useState<RunView>(),
     [followError, setFollowError] = useState(false);
+  // The definitions the current values were typed for.
+  const typedFor = useRef<Field[]>(restored?.fields ?? []);
   const open = useRef(true),
     outcome = useRef<HTMLDivElement>(null);
   const { container, target } = useFirstField();
@@ -89,16 +91,18 @@ export function EndpointDialog({
     entry.fields.some((f) => f.required && input[f.name] === undefined) ||
     (!!entry.identity?.length && !entry.identity.some((k) => input[k] !== undefined));
 
+  function show(value: Detail) {
+    const before = typedFor.current,
+      { fields } = value.entry;
+    typedFor.current = fields;
+    // An unconfirmed order keeps its own copy as it was sent.
+    setInput((old) => keepInput(old, before, fields));
+    setDetail(value);
+  }
   function load() {
     setDetailError(false);
     api<Detail>("inspect", { routeId: e.routeId }).then(
-      (value) => {
-        if (!open.current) return;
-        // Only a restored order has values yet. Its own copy stays as it was sent.
-        const { fields } = value.entry;
-        setInput((old) => keepInput(old, restored?.fields ?? [], fields));
-        setDetail(value);
-      },
+      (value) => open.current && show(value),
       () => open.current && setDetailError(true),
     );
   }
@@ -130,12 +134,16 @@ export function EndpointDialog({
   }
   // Show the current terms again. Until they are on screen, no order can match them.
   async function refresh() {
-    const next = await api<Detail>("inspect", { routeId: e.routeId });
-    setInput((old) => keepInput(old, entry.fields, next.entry.fields));
-    setDetail(next);
+    try {
+      show(await api<Detail>("inspect", { routeId: e.routeId }));
+    } catch {
+      // The old terms no longer apply. Nothing can run until Retry reads the new ones.
+      setDetail(undefined);
+      setDetailError(true);
+    }
   }
   async function outdated() {
-    await refresh().catch(() => undefined);
+    await refresh();
     return new Error(
       t(
         "价格、接口定义或设置刚刚有变化，这次没有提交。请核对后再运行一次。",

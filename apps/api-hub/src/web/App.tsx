@@ -52,10 +52,14 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
     [offset, setOffset] = useState(0),
     [pendingOffset, setPendingOffset] = useState(0);
   const latest = useRef(0);
+  // A run can finish long after its dialog closed. Reload the pages on screen then, not the old ones.
+  const offsets = useRef({ offset, pendingOffset });
+  offsets.current = { offset, pendingOffset };
   const [state, setState] = useState<State>();
   const task = useTask();
   const reload = async () => {
     const request = ++latest.current;
+    const { offset, pendingOffset } = offsets.current;
     const next = await api<State>("state?offset=" + offset + "&pendingOffset=" + pendingOffset);
     if (request !== latest.current) return;
     setState(next);
