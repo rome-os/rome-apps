@@ -67,6 +67,10 @@ export function readResources(items: unknown): Resources | undefined {
 export const ownsResources = (resources: Resources, provider: string) =>
   [...resources.keys()].some((id) => id.startsWith(provider + ":"));
 
+// Whether one of those things keeps costing money, by rent or by use.
+export const metersResources = (resources: Resources, provider: string) =>
+  [...resources].some(([id, { ongoing }]) => id.startsWith(provider + ":") && ongoing.length > 0);
+
 let cached: { at: number; value: Resources } | undefined;
 // Undefined when the list cannot be read. Nothing may run automatically then.
 // Search can use a recent copy. Anything that leads to a submission needs the current rates.

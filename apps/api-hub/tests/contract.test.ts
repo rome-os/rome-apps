@@ -1554,6 +1554,12 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     expect(screenshot.entry.effect).toBe("read");
     expect(screenshot.decision.bounded).toBe(false);
     expect(extraCharges(screenshot.entry.limitations)).toHaveLength(1);
+    // A call that is missing from the list can start such charges again.
+    owned.open = false;
+    const start = await inspected("/machines/{id}/start", { method: "POST" });
+    owned.open = true;
+    expect(start.decision.bounded).toBe(false);
+    expect(extraCharges(start.entry.limitations)).toHaveLength(1);
     // Unlisted reads of such a provider, or of the workspace's own data, are private too.
     expect((await inspected("/videos/get")).decision.auto).toBe(false);
     const summary = "Status of a monitor in this workspace.";
@@ -1749,7 +1755,8 @@ test("a treg tool that can save or forward its results is not a plain read", () 
     }).effect;
   for (const name of ["saveToList", "webhookURL", "callback_url", "webhookUrl", "notifyEmail"])
     expect(effect(name)).toBe("unknown");
-  for (const name of ["store", "callback", "upload_date"]) expect(effect(name)).toBe("read");
+  expect(effect("hostVideo")).toBe("unknown");
+  for (const name of ["store", "callback", "upload_date", "hostname"]) expect(effect(name)).toBe("read");
 });
 
 test("a task that posts its results back is not a plain read", () => {
@@ -2020,14 +2027,27 @@ test("a cost note is shown at confirmation when the price can vary or is unknown
     1,
   );
   expect(notes({ usd: null, note: "Set by the provider." })).toHaveLength(1);
+  // Other prices for other inputs.
+  expect(notes({ usd: 0.015, display: { variable: true }, note: "$0.2 with a link." })).toHaveLength(1);
+  expect(
+    notes({ usd: 0.0995, usd_min: 0.095, fallback: { value: 0.0995 }, note: "Hosting is extra." }),
+  ).toHaveLength(1);
   expect(notes({ usd: 0.01, note: "One credit per call." })).toEqual([]);
   expect(notes({ type: "free", usd: 0, note: "Free, plus nothing else." })).toEqual([]);
+});
+
+test("a treg tool with an upload address needs a file", () => {
+  const reason = (...path: string[]) =>
+    treg({ ...agentTool, path: ["", ...path].join("/") }).unsupportedReason;
+  expect(reason("upload", "v3", "captions")).toBe("files");
+  expect(reason("upload-from-url")).toBeUndefined();
 });
 
 test("a treg tool that downloads a file itself is unavailable", () => {
   const reason = (summary: string) => treg({ ...agentTool, summary }).unsupportedReason;
   expect(reason("captions.download — Downloads a caption track.")).toBe("output");
   expect(reason("Download DM Media")).toBe("output");
+  expect(reason("Download the PNG of an earlier screenshot")).toBe("output");
   expect(reason("Retrieve the JPEG screenshot captured for one step of a run.")).toBe("output");
   expect(reason("Retrieve a link to the PNG screenshot")).toBeUndefined();
   expect(reason("Capture a public page as a PNG")).toBeUndefined();

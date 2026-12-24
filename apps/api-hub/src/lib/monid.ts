@@ -15,7 +15,7 @@ import {
 } from "./common.js";
 import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
-import { monidResources, openToAnyone, ownsResources } from "./resources.js";
+import { metersResources, monidResources, openToAnyone, ownsResources } from "./resources.js";
 import { ongoingNote, paymentNote, unreadNote } from "./types.js";
 
 export const monidPlatformBiller = "Monid";
@@ -267,7 +267,10 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     /\b(?:fees?|refund(?:s|ed)?|pay(?:s|ments?)?|paid|penalty|purchase|buy|tip|reimburse|escrows?|checkout|book(?:ed)?)\b/i.test(
       [entry.name, texts].join(" "),
     );
-  if (!owned?.ongoing.length && !unread && !pays) return { entry, schema: row.input, pricing: row.price };
+  // The list can miss a call that starts such charges again. Anything open to anyone cannot.
+  const unlisted = !!resources && !owned && !open && metersResources(resources, entry.provider);
+  if (!owned?.ongoing.length && !unread && !pays && !unlisted)
+    return { entry, schema: row.input, pricing: row.price };
   // The call price says nothing about what the resource costs afterwards.
   Object.assign(entry, {
     fixed: false,
@@ -276,7 +279,7 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     biller: entry.biller === monidPlatformBiller ? monidMeteredBiller : entry.biller,
   });
   if (unread) entry.limitations.push(unreadNote);
-  else if (owned?.ongoing.length) entry.limitations.push(ongoingNote);
+  else if (owned?.ongoing.length || unlisted) entry.limitations.push(ongoingNote);
   if (pays) entry.limitations.push(paymentNote);
   return { entry, schema: row.input, pricing: { price: row.price, ongoing: owned?.ongoing ?? null } };
 }
