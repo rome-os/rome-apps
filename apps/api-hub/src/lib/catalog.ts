@@ -361,10 +361,23 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
   const subjects = tokens.filter((t) => subjectNames.includes(t));
   const platforms = [...subjects, ...(alternate ? [alternate] : [])].map((t) => '"' + t + '"').join(" OR ");
   const within = (needle: string) => (subjects.length ? `(${needle}) AND (${platforms})` : needle);
-  // Synonyms and related platforms only fill the places that the words typed leave free.
-  const rows = lookup(within(literal), 501);
-  if (wider && rows.length < 501)
-    rows.push(...lookup(within(`(${wider}) NOT (${literal})`), 501 - rows.length));
+  const typed = tokens.map((t) => '"' + t + '"*').join(" AND ");
+  const every = tokens
+    .map((t) => {
+      const others = [...alternatives(t), ...(alternate && subjects.includes(t) ? [alternate] : [])];
+      return "(" + ['"' + t + '"*', ...others.map((o) => '"' + o + '"')].join(" OR ") + ")";
+    })
+    .join(" AND ");
+  // Each step only fills the places that the better ones leave free: every word as typed, every
+  // word or a synonym, some of the words, and then only synonyms or a related platform.
+  const rows: ReturnType<typeof lookup> = [];
+  const better: string[] = [];
+  for (const step of [typed, every, literal, wider]) {
+    if (!step || rows.length > 500) continue;
+    const needle = better.length ? `(${step}) NOT (${better.map((b) => `(${b})`).join(" OR ")})` : step;
+    rows.push(...lookup(within(needle), 501 - rows.length));
+    better.push(step);
+  }
   const limited = rows.length > 500;
   const items = rows.slice(0, 500).flatMap(({ entry, uses, updated }) => {
     const e: Endpoint = JSON.parse(entry);

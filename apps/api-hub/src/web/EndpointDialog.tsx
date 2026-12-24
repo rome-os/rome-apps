@@ -343,6 +343,14 @@ export function EndpointDialog({
                       )}
                     </p>
                   )}
+                  {run && ["submitting", "pending"].includes(run.status) && !task.busy && !followError && (
+                    <p role="status">
+                      {t(
+                        "这笔请求还在处理，这里已停止自动更新。请到“记录”页点“更新进度”。“再次运行”会另外提交一笔，可能再次扣费。",
+                        "This request is still running, but it is no longer updated here. Use Check status in Activity. Run again submits another request, which can be billed too.",
+                      )}
+                    </p>
+                  )}
                   {stale && (
                     <p role="status">
                       {t(
