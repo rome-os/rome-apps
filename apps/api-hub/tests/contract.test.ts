@@ -1530,6 +1530,13 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
       ["/machines", ["create"]],
       ["/machines/{id}/screenshot", ["read"]],
     ]),
+    {
+      ...resource("Inbox", { rent: { amount: 1 }, rateCard: [] }, [
+        ["/inboxes", ["create"]],
+        ["/drafts", ["read"]],
+      ]),
+      summary: "Rent is $1 per month. Stored mail is also metered.",
+    },
     resource("Number", { rent: { amount: 3 }, rateCard: [] }, [
       ["/numbers", ["create"]],
       ["/list-numbers", ["read"]],
@@ -1595,6 +1602,12 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     owned.open = true;
     expect(unknown.decision.bounded).toBe(false);
     expect(extraCharges(unknown.entry.limitations)).toHaveLength(1);
+    // The rent is listed, but the rate for its use is missing. Only the summary still names it.
+    const draft = await inspected("/drafts", { method: "POST" });
+    expect(draft.decision.bounded).toBe(false);
+    expect(extraCharges(draft.entry.limitations)).toHaveLength(1);
+    expect((await inspected("/drafts")).decision.bounded).toBe(true);
+    expect((await inspected("/list-numbers", { method: "POST" })).decision.bounded).toBe(true);
     // Changing a setting of something that costs money can switch on paid use.
     const setting = await inspected("/list-numbers", { method: "PATCH" });
     expect(setting.decision.bounded).toBe(false);
@@ -2238,6 +2251,8 @@ test.each([
     old.sqlite.exec(
       `insert into ${accounts}(gateway, encrypted, revision, enabled) values('treg', 'sealed', 'r1', 0)`,
     );
+    // #49 already records the last change of a connection.
+    if (last === "0011_late_requests") old.sqlite.exec(`update ${accounts} set change = 'seen'`);
     for (const { tag, when } of all) if (when > from) applyMigration(old.sqlite, tag);
     expect(tables(old.sqlite)).toEqual(tables(sqlite.sqlite));
     expect({ ...old.sqlite.prepare(`select * from ${accounts}`).get() }).toEqual({
@@ -2245,7 +2260,8 @@ test.each([
       encrypted: "sealed",
       revision: "r1",
       enabled: 0,
-      change: null,
+      // A request from before the upgrade must not match any more.
+      change: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
   } finally {
     old.close();

@@ -261,7 +261,15 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   }
   if (owned?.changes) entry.effect = "write";
   // Changing a setting can switch on paid use, such as inbound calls, even where Monid calls it a read.
-  const ongoing = (["PUT", "PATCH"].includes(entry.method ?? "") ? owned?.kept : owned?.ongoing) ?? [];
+  // Any other call that is no plain lookup can add to use that is billed, even if its rate is missing.
+  const method = entry.method ?? "";
+  const ongoing = !owned
+    ? []
+    : ["PUT", "PATCH"].includes(method)
+      ? owned.kept
+      : method === "POST"
+        ? [...new Set([...owned.ongoing, ...owned.kept.filter((term) => term.used)])]
+        : owned.ongoing;
   // Without the list, nothing rules out charges beyond the call price. Reads can be metered too.
   const unread = !resources;
   // Cancelling a booking or paying for one moves money that Monid does not charge itself.

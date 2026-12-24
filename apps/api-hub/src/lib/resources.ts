@@ -3,7 +3,7 @@ import { request } from "./http.js";
 
 // Monid publishes which endpoints work on things an account owns, such as an inbox or a machine,
 // and what those things keep costing after the call.
-type Term = { priced: boolean; [term: string]: unknown };
+type Term = { priced: boolean; used: boolean; [term: string]: unknown };
 // `ongoing` are the charges that a call can start or add to. `kept` are those of the thing itself.
 export type Owned = { changes: boolean; ongoing: Term[]; kept: Term[] };
 export type Resources = Map<string, Owned>;
@@ -27,7 +27,8 @@ export function readResources(items: unknown): Resources | undefined {
     // Rates can be missing by mistake. Only the resource's own text shows that keeping it is free.
     const costs = priced || !/\bfree to hold\b|\bfree,|\bcosts nothing\b/i.test(text(item.summary));
     // Its text can also say that use is billed, so reading from it can cost something.
-    const used = metered || (costs && !priced && /\b(?:billed|metered|usage)\b/i.test(text(item.summary)));
+    const saysUsed = costs && /\b(?:billed|metered|usage)\b/i.test(text(item.summary));
+    const used = metered || (saysUsed && !priced);
     // Without the call that starts them, these prices would be lost. Free resources can leave it out.
     const starts = (raw: unknown) => {
       const { effects } = record(raw);
@@ -52,6 +53,8 @@ export function readResources(items: unknown): Resources | undefined {
       const ends = endsResource(path);
       const term = {
         priced,
+        // Its text says that use is billed, whether or not a rate is listed.
+        used: metered || saysUsed,
         resource: text(item.displayName) || text(item.resource),
         // Some charges, such as inbound calls, are published only here.
         summary: text(item.summary),
