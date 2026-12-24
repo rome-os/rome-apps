@@ -31,6 +31,7 @@ import {
 import { ClipboardCheck, Activity, Network, Search, Wallet, RefreshCw } from "lucide-react";
 import { api, useLanguage } from "./helpers";
 import { ApiError } from "./submit";
+import { answered, change, type Change, type Write } from "./writes";
 import { Explore } from "./Explore";
 import { ApprovalCard } from "./ApprovalCard";
 import { billerText, brandLabel, gatewayName, providerText, statusLabel } from "./labels";
@@ -48,10 +49,7 @@ type State = {
   history: ReturnType<typeof history>;
 };
 type Reload = () => Promise<void>;
-// A key change or toggle that is on its way, or the error of the last one.
-// `saved` tells from a fresh state whether the change arrived. The message stays until it did.
-type Write = { busy: boolean; error?: string; saved?: (c: State["connections"][number]) => boolean };
-type Save = (body: { key?: string | null; enabled: boolean }) => Promise<void>;
+type Save = (body: Change) => Promise<void>;
 export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const t = useLanguage(),
     [path, setPath] = useState(getCurrentAppPath),
@@ -71,9 +69,10 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
     setState(next);
     setWrites((old) =>
       Object.fromEntries(
-        Object.entries(old).filter(
-          ([gateway, write]) => !next.connections.some((c) => c.gateway === gateway && write.saved?.(c)),
-        ),
+        next.connections.flatMap((c) => {
+          const write = old[c.gateway];
+          return write ? [[c.gateway, answered(write, c)]] : [];
+        }),
       ),
     );
     if (next.history.pendingOffset !== pendingOffset) setPendingOffset(next.history.pendingOffset);
@@ -85,63 +84,15 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   // Kept here because a write goes on after its dialog or page is closed. A later change to the
   // same platform must wait for it, or the two could arrive in the wrong order.
   const [writes, setWrites] = useState<Record<string, Write>>({});
-  const save = async (gateway: string, body: { key?: string | null; enabled: boolean }) => {
-    const mark = (write: Write) => setWrites((old) => ({ ...old, [gateway]: write }));
-    let known = state?.connections;
-    // Reads the connections again before another change is allowed.
-    const confirm = async (error: string, saved: NonNullable<Write["saved"]>) => {
-      mark({ busy: true, error, saved });
-      const next = await read().catch(() => undefined);
-      setWrites((old) => (old[gateway] ? { ...old, [gateway]: { ...old[gateway], busy: false } } : old));
-      return !!next?.connections.some((c) => c.gateway === gateway && saved(c));
-    };
-    const earlier = writes[gateway];
-    mark({ ...earlier, busy: true });
-    // The state on screen can be older than the last change. Comparing with it could mistake
-    // that change for this one, so read the current state first.
-    if (earlier?.saved)
-      try {
-        known = (await read()).connections;
-      } catch {
-        mark({ ...earlier, busy: false });
-        throw new Error(
-          t(
-            "读不到最新状态，这次修改没有提交。请稍后重试。",
-            "The current state could not be read, so this change was not sent. Try again later.",
-          ),
-        );
-      }
-    const before = known?.find((c) => c.gateway === gateway)?.revision;
-    mark({ busy: true });
-    try {
-      await api("connection", { gateway, ...body });
-    } catch (error) {
-      if (error instanceof ApiError && error.status < 500) {
-        mark({
-          busy: false,
-          error: t("上次修改没有保存：", "The last change was not saved: ") + error.message,
-        });
-        throw error;
-      }
-      const unclear = t(
-        "连接中断，不确定上次修改是否已保存。如果刷新后仍有这条提示，请重新修改一次。",
-        "The connection dropped, so the last change may not be saved. If this stays after a refresh, make the change again.",
-      );
-      // Connected looks the same with the old and the new key. Only the revision tells them apart.
-      const arrived = await confirm(unclear, (c) =>
-        body.key === undefined ? c.enabled === body.enabled : c.revision !== before,
-      );
-      if (!arrived) throw new Error(unclear);
-      return;
-    }
-    await confirm(
-      t(
-        "修改已保存，但暂时读不到最新状态。请刷新。",
-        "The change was saved, but the state shown is old. Refresh.",
-      ),
-      () => true,
-    );
-  };
+  const save = (gateway: string, body: Change) =>
+    change(body, {
+      shown: state?.connections.find((c) => c.gateway === gateway),
+      write: writes[gateway],
+      update: (next) => setWrites((old) => ({ ...old, [gateway]: next(old[gateway] ?? { busy: false }) })),
+      send: () => api("connection", { gateway, ...body }),
+      read: async () => (await read()).connections.find((c) => c.gateway === gateway),
+      t,
+    });
   useEffect(() => subscribeToAppPath(setPath), []);
   useEffect(() => {
     void task.run(reload);
@@ -268,11 +219,11 @@ function Connection({
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() =>
-              task.run(async () => {
-                await save({ enabled: !c.enabled });
-              })
-            }
+            onClick={() => {
+              task.clear();
+              // The row shows what went wrong, until a fresh state answers it.
+              void save({ enabled: !c.enabled }).catch(() => undefined);
+            }}
           >
             {c.enabled ? t("停用", "Disable") : t("启用", "Enable")}
           </Button>
@@ -304,11 +255,16 @@ function Connection({
       {c.error && <p role="alert">{c.error}</p>}
       <Notice task={task} />
       {/* The dialog shows its own error while it is open. */}
-      {write?.error && !write.busy && !editing && !task.error && (
-        <p role="alert" className="text-destructive">
-          {write.error}
-        </p>
-      )}
+      {!write?.busy &&
+        !editing &&
+        [write?.key, write?.toggle].map(
+          (note, i) =>
+            note && (
+              <p key={i} role="alert" className="text-destructive">
+                {note.error}
+              </p>
+            ),
+        )}
       {editing && <KeyDialog item={c} save={save} onClose={() => setEditing(false)} />}
     </section>
   );
@@ -378,7 +334,11 @@ function KeyDialog({
                 placeholder={c.configured ? t("新密钥", "New key") : t("API 密钥", "API key")}
                 disabled={task.busy}
                 value={key}
-                onChange={(e) => setKey(e.target.value)}
+                onChange={(e) => {
+                  // A test result belongs to the key that was tested.
+                  task.clear();
+                  setKey(e.target.value);
+                }}
               />
             </form>
             <Notice task={task} />
