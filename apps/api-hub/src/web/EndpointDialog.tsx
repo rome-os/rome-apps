@@ -345,8 +345,8 @@ export function EndpointDialog({
                 {entry.followUp && (
                   <p className="text-muted-foreground">
                     {t(
-                      "这个接口只返回任务凭证。完成后要用 treg 的另一个接口领取结果：",
-                      "This endpoint returns a task receipt. Fetch the result afterwards with another treg tool: ",
+                      "这个接口只返回任务凭证。完成后要用 treg 的另一个接口领取结果。API Hub 不一定能运行它，可能要到 treg 里领取：",
+                      "This endpoint returns a task receipt. Fetch the result afterwards with another treg tool. API Hub may not be able to run it, so you may need treg itself: ",
                     )}
                     <code className="break-all">{entry.followUp}</code>
                   </p>

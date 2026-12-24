@@ -99,7 +99,7 @@ const notes: Record<string, string> = {
 // These notes end with a value from the catalog.
 const openNotes = [
   [laterNote, "平台对后续扣费的说明："],
-  [followUpNote, "完成后要用 treg 的另一个接口领取结果："],
+  [followUpNote, "完成后要用 treg 的另一个接口领取结果。API Hub 不一定能运行它，可能要到 treg 里领取："],
   [overflowNote, "treg 自己的账户额度用满时，可能改走其他服务，价格更高："],
 ] as const;
 export function noteText(note: string, t: Translate) {

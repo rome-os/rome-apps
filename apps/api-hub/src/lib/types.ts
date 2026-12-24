@@ -82,7 +82,8 @@ export const laterNote = "The platform says this about later charges: ";
 export const extraCharges = (limitations: string[]) =>
   limitations.filter((note) => note === ongoingNote || note === unreadNote || note.startsWith(laterNote));
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
-export const followUpNote = "The result has to be fetched afterwards with another treg tool: ";
+export const followUpNote =
+  "The result has to be fetched afterwards with another treg tool. API Hub may not be able to run it, so you may need treg itself: ";
 // The largest request the dashboard API accepts.
 export const maxRequestBytes = 65536;
 export type Policy = {
