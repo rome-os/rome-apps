@@ -9,7 +9,7 @@ import { budget, decisions } from "../src/lib/budget";
 import { monid } from "../src/lib/monid";
 import { find, history, quoteOf, unpack } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
-import { ApiError, refused, submitOrder } from "../src/web/submit";
+import { ApiError, keepOrder, refused, settleOrder, submitOrder, unresolvedOrder } from "../src/web/submit";
 import { testDb } from "./sqlite";
 
 vi.mock("../src/lib/secrets", async (orig) => ({
@@ -98,6 +98,41 @@ test("a price that was never on screen is refused before anything is stored", as
   expect(error).toMatchObject({ status: 409 });
   expect(sent).toBe(0);
   expect(history(db()).recent).toEqual([]);
+});
+
+test("replacing the key needs a new look at the terms", async () => {
+  const placed = await order();
+  setAccount(db(), "treg", "another-provider-test-only", true);
+  const error = await submitOrder(api, placed).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 409 });
+  expect(refused(error)).toBe(true);
+  expect(sent).toBe(0);
+  expect(await submitOrder(api, await order())).toMatchObject({ status: "ok" });
+  // A stored run is still found after the key changed.
+  const stored = await order();
+  setAccount(db(), "treg", "third-provider-test-only", true);
+  expect(await submitOrder(api, { ...stored })).toMatchObject({ status: "ok" });
+  expect(sent).toBe(1);
+});
+
+test("a preview reports changed terms before it checks the inputs", async () => {
+  const { quote } = await order();
+  usd = 0.5;
+  const preview = { routeId, input: { unknown: "x" }, dryRun: true };
+  await expect(api("call", { ...preview, quote })).rejects.toMatchObject({ status: 409 });
+  await expect(api("call", preview)).rejects.toMatchObject({ status: 400 });
+});
+
+test("an unconfirmed order outlives the dialog until it is settled", () => {
+  const first = { routeId: "treg:a.b", requestId: "one" };
+  keepOrder(first);
+  expect(unresolvedOrder("treg:a.b")).toBe(first);
+  expect(unresolvedOrder("treg:a.c")).toBeUndefined();
+  // A late answer to an older order leaves the current one alone.
+  settleOrder({ ...first, requestId: "older" });
+  expect(unresolvedOrder("treg:a.b")).toBe(first);
+  settleOrder(first);
+  expect(unresolvedOrder("treg:a.b")).toBeUndefined();
 });
 
 test("a price that rises between submission and approval is refused and withdrawn", async () => {
@@ -339,4 +374,21 @@ test("both pages use the correction that new listings allow", async () => {
   const pages = [await page(0), await page(1)];
   expect(pages.map((p) => p.corrected)).toEqual(["youtube subtitles", "youtube subtitles"]);
   expect(pages.map((p) => p.results[0]?.name)).toEqual(["/youtube/b", "/youtube/a"]);
+});
+
+test("the whole vocabulary is read only for a word nothing starts with", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
+  );
+  upsert(db(), [route("/Users/swan38/projects/c18c4b5b-weather/today", "Forecast")]);
+  const all = vi.spyOn(db(), "all");
+  const scans = async (query: string) => {
+    all.mockClear();
+    await search(db(), searchSchema.parse({ query, offset: 1 }), decisions(db()));
+    return all.mock.calls.filter(([q]) => JSON.stringify(q).includes("select terms from")).length;
+  };
+  expect(await scans("douyin video detail")).toBe(0);
+  expect(await scans("weath")).toBe(0);
+  expect(await scans("waether")).toBe(1);
 });

@@ -20,7 +20,7 @@ import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
 import { exampleInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
-import { ApiError, refused, submitOrder } from "./submit";
+import { ApiError, keepOrder, refused, settleOrder, submitOrder, unresolvedOrder } from "./submit";
 import {
   decisionText,
   dialogClass,
@@ -61,8 +61,8 @@ export function EndpointDialog({
     task = useTask();
   const [detail, setDetail] = useState<Detail>(),
     [detailError, setDetailError] = useState(false),
-    [input, setInput] = useState<Params>({}),
-    [order, setOrder] = useState<Order>(),
+    [order, setOrder] = useState(() => unresolvedOrder<Order>(e.routeId)),
+    [input, setInput] = useState<Params>(order?.input ?? {}),
     [run, setRun] = useState<RunView>(),
     [followError, setFollowError] = useState(false);
   const open = useRef(true),
@@ -73,7 +73,8 @@ export function EndpointDialog({
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
-  const runnable = entry.supported && availability !== "catalog_only";
+  // An unconfirmed request can always be checked.
+  const runnable = !!order || (entry.supported && availability !== "catalog_only");
   // Nothing can run until its current price and terms are on screen.
   const loading = !detail && !detailError;
   const missing =
@@ -105,9 +106,22 @@ export function EndpointDialog({
       return next;
     });
   }
+  function settle(done: Order) {
+    settleOrder(done);
+    setOrder(undefined);
+  }
   // Show the current terms again. Until they are on screen, no order can match them.
   async function refresh() {
     setDetail(await api<Detail>("inspect", { routeId: e.routeId }));
+  }
+  async function outdated() {
+    await refresh().catch(() => undefined);
+    return new Error(
+      t(
+        "价格、接口定义或设置刚刚有变化，这次没有提交。请核对后再运行一次。",
+        "The price, endpoint or your settings just changed, so nothing was sent. Check them and run again.",
+      ),
+    );
   }
   async function follow(result: RunView) {
     setRun(result);
@@ -140,36 +154,25 @@ export function EndpointDialog({
             "It is unclear whether this request was sent. Check your connection and sign-in, then press Check this request. It will not place another.",
           ),
         );
-      setOrder(undefined);
-      if (error instanceof ApiError && error.status === 409) {
-        await refresh().catch(() => undefined);
-        throw new Error(
-          t(
-            "价格、接口定义或设置刚刚有变化，这次没有提交。请核对后再运行一次。",
-            "The price, endpoint or your settings just changed, so nothing was sent. Check them and run again.",
-          ),
-        );
-      }
+      settle(next);
+      if (error instanceof ApiError && error.status === 409) throw await outdated();
       throw error;
     }
-    setOrder(undefined);
+    settle(next);
     await follow(result);
   }
   function start() {
     setRun(undefined);
     setFollowError(false);
     return task.run(async () => {
-      const preview = await api<Preview>("call", { routeId: e.routeId, input, dryRun: true });
+      const quote = detail?.quote;
+      const preview = await api<Preview>("call", { routeId: e.routeId, input, dryRun: true, quote }).catch(
+        async (error: unknown) => {
+          throw error instanceof ApiError && error.status === 409 ? await outdated() : error;
+        },
+      );
       // Only submit the terms that were on screen. The server checks the same quote again.
-      if (preview.quote !== detail?.quote) {
-        await refresh();
-        throw new Error(
-          t(
-            "价格或接口定义刚刚更新，这次没有提交。请核对后再运行。",
-            "The price or endpoint was just updated and nothing was sent. Check it and run again.",
-          ),
-        );
-      }
+      if (preview.quote !== quote) throw await outdated();
       if (!preview.decision.allowed)
         throw new Error(
           decisionText(preview.decision.reason, t) +
@@ -186,6 +189,7 @@ export function EndpointDialog({
         approvalOnly: !preview.decision.auto,
         ...(preview.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
       };
+      keepOrder(next);
       setOrder(next);
       await place(next);
     });
@@ -197,7 +201,10 @@ export function EndpointDialog({
           <DialogTitle className="break-words">{title}</DialogTitle>
           <RouteBadge route={entry} />
         </div>
-        <DialogDescription className="break-words">{subtitle || entry.description}</DialogDescription>
+        {/* About shows the full text. A long one must not push Run off a small screen. */}
+        <DialogDescription className="line-clamp-3 break-words">
+          {subtitle || entry.description}
+        </DialogDescription>
       </DialogHeader>
       <Tabs
         // The Run tab disappears if the live contract turns out to be unusable.
@@ -216,11 +223,12 @@ export function EndpointDialog({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (task.busy || loading || missing || availability === "connect") return;
-                void (order ? task.run(() => place(order)) : start());
+                if (task.busy) return;
+                if (order) void task.run(() => place(order));
+                else if (!loading && !missing && availability !== "connect") void start();
               }}
             >
-              <DialogBody className="grid max-h-[55vh] min-w-0 gap-4 pt-1 text-sm">
+              <DialogBody className="grid max-h-[min(55vh,calc(100dvh-24rem))] min-w-0 gap-4 pt-1 text-sm">
                 {entry.identity && entry.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}
@@ -240,6 +248,14 @@ export function EndpointDialog({
                 ))}
                 <div ref={outcome} className="grid min-w-0 gap-4 empty:hidden">
                   <Notice task={task} />
+                  {order && !task.busy && !task.error && (
+                    <p role="status">
+                      {t(
+                        "上次提交的结果还没确认。点“查询这笔请求”查看，不会重复下单。",
+                        "The last submission is still unconfirmed. Press Check this request. It will not place another.",
+                      )}
+                    </p>
+                  )}
                   {run && <ResultView run={run} />}
                   {followError && (
                     <p role="alert">
@@ -261,7 +277,7 @@ export function EndpointDialog({
                     <Price e={entry} />
                   )}
                 </span>
-                {availability === "connect" ? (
+                {availability === "connect" && !order ? (
                   <Button type="button" onClick={() => navigateToApp("connections")}>
                     {status.label}
                   </Button>
@@ -270,7 +286,7 @@ export function EndpointDialog({
                     <Button
                       type="submit"
                       variant={run && !order ? "outline" : "default"}
-                      disabled={task.busy || loading || missing}
+                      disabled={task.busy || (!order && (loading || missing))}
                     >
                       {task.busy ? <LoaderCircle className="animate-spin" /> : <Play />}
                       {task.busy

@@ -206,6 +206,13 @@ function termsOf(e: Endpoint) {
   ];
 }
 export const quoteOf = (e: Endpoint) => fingerprint(termsOf(e));
+// What the dashboard shows and sends back. Another key can mean another account, so it is included.
+const displayed = (e: Endpoint, revision?: string) => fingerprint([quoteOf(e), revision]);
+export async function inspectForDashboard(db: DrizzleDb, routeId: string) {
+  const revision = account(db, current(db, routeId).gateway)?.revision;
+  const found = await inspect(db, routeId);
+  return { ...found, quote: displayed(found.entry, revision) };
+}
 function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
   if (previous && previous.digest !== digest)
@@ -264,8 +271,9 @@ async function submit(
   const revision = account(db, route.gateway)?.revision;
   const key = credential(db, route.gateway, !dryRun, revision);
   const { entry: e } = await inspect(db, routeId);
-  const terms = quoteOf(e);
-  if (!dryRun && args.quote !== undefined && args.quote !== terms)
+  const terms = displayed(e, revision);
+  // Compare first, so that a new required input is not reported against an outdated form.
+  if (args.quote !== undefined && args.quote !== terms)
     throw new RequestError("The price or terms changed. Review them before running.", 409);
   validate(e, input);
   const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);

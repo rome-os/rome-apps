@@ -9,7 +9,7 @@ import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
 import { words, related } from "./terms.js";
-import { alternatives, correct } from "./expand.js";
+import { alternatives, correct, correctable } from "./expand.js";
 
 const day = 86400000;
 const adapters = {
@@ -389,14 +389,24 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   const typed = words(args.query).slice(0, 12);
   if (!typed.length) throw new RequestError("Enter search terms.");
   function effective() {
-    const dictionary = vocabulary(db);
-    return [...new Set(typed.map((word) => (lookupWord.test(word) ? word : correct(word, dictionary))))];
+    // Reading every indexed word is slow, so do it only for a word that nothing starts with.
+    const unknown = (word: string) =>
+      correctable(word) &&
+      !lookupWord.test(word) &&
+      !db.get(sql`select 1 from api_hub__search where api_hub__search match ${'"' + word + '"*'} limit 1`);
+    let dictionary: Map<string, number> | undefined;
+    return [
+      ...new Set(
+        typed.map((word) => (unknown(word) ? correct(word, (dictionary ??= vocabulary(db))) : word)),
+      ),
+    ];
   }
   let tokens = effective();
   let rows = local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
   const subjects = tokens.filter((s) => lookupWord.test(s));
+  let loaded = false;
   if (!args.offset && subjects.length) {
     await Promise.all(
       gateways.map(async (g) => {
@@ -420,11 +430,14 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         const q = family ?? subjects.slice(0, 3).join(" ");
         try {
           await load(db, g, q);
+          loaded = true;
         } catch {
           issues.push(g);
         }
       }),
     );
+  }
+  if (loaded) {
     // New listings can add words. Later pages read them too, so this page must agree.
     tokens = effective();
     rows = local(db, tokens, args);

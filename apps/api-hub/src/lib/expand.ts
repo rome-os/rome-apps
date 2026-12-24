@@ -37,9 +37,11 @@ export function distance(a: string, b: string) {
   return last[b.length]!;
 }
 
+// Short, mixed and known general words are used as typed.
+export const correctable = (word: string) => /^[a-z]{4,}$/.test(word) && !groups.has(word);
 // Correct a word only when nothing in the catalog starts with it.
 export function correct(word: string, vocabulary: Map<string, number>) {
-  if (!/^[a-z]{4,}$/.test(word) || groups.has(word)) return word;
+  if (!correctable(word)) return word;
   for (const known of vocabulary.keys()) if (known.startsWith(word)) return word;
   const limit = word.length < 8 ? 1 : 2;
   let best = { word, typos: limit + 1, count: 0 };
