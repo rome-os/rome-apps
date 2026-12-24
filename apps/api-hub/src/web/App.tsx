@@ -145,7 +145,11 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
 function Connection({ item: c, reload }: { item: State["connections"][number]; reload: Reload }) {
   const t = useLanguage(),
     [editing, setEditing] = useState(false),
+    // Kept here because a save goes on after its dialog is closed. A later change must wait for it,
+    // or the two could arrive in the wrong order.
+    [saving, setSaving] = useState(false),
     task = useTask();
+  const busy = task.busy || saving;
   const send = (route: string, body: object, success: string) =>
     task.run(async () => {
       await api(route, { gateway: c.gateway, ...body });
@@ -167,7 +171,7 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
           <Button
             size="sm"
             variant="outline"
-            disabled={!c.enabled || task.busy || c.busy}
+            disabled={!c.enabled || busy || c.busy}
             onClick={() => send("sync", {}, t("API 列表已刷新", "API list refreshed"))}
           >
             {t("刷新 API 列表", "Refresh API list")}
@@ -175,7 +179,7 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
           <Button
             size="sm"
             variant="outline"
-            disabled={task.busy}
+            disabled={busy}
             onClick={() => send("connection", { enabled: !c.enabled }, t("已更新", "Updated"))}
           >
             {c.enabled ? t("停用", "Disable") : t("启用", "Enable")}
@@ -184,6 +188,7 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
             size="sm"
             variant={c.configured ? "outline" : "default"}
             aria-haspopup="dialog"
+            disabled={busy}
             onClick={() => setEditing(true)}
           >
             {c.configured ? t("配置", "Configure") : t("接入", "Connect")}
@@ -202,17 +207,21 @@ function Connection({ item: c, reload }: { item: State["connections"][number]; r
       </div>
       {c.error && <p role="alert">{c.error}</p>}
       <Notice task={task} />
-      {editing && <KeyDialog item={c} reload={reload} onClose={() => setEditing(false)} />}
+      {editing && (
+        <KeyDialog item={c} reload={reload} onSaving={setSaving} onClose={() => setEditing(false)} />
+      )}
     </section>
   );
 }
 function KeyDialog({
   item: c,
   reload,
+  onSaving,
   onClose,
 }: {
   item: State["connections"][number];
   reload: Reload;
+  onSaving: (saving: boolean) => void;
   onClose: () => void;
 }) {
   const t = useLanguage(),
@@ -230,7 +239,12 @@ function KeyDialog({
   }, []);
   const save = (body: object) =>
     task.run(async () => {
-      await api("connection", { gateway: c.gateway, ...body });
+      onSaving(true);
+      try {
+        await api("connection", { gateway: c.gateway, ...body });
+      } finally {
+        onSaving(false);
+      }
       setKey("");
       await reload();
       if (open.current) onClose();
