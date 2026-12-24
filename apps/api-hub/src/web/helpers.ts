@@ -27,6 +27,6 @@ export async function api<T>(path: string, args?: unknown): Promise<T> {
         },
   );
   const value = await res.json();
-  if (!res.ok) throw new ApiError(res.status, value.error ?? "HTTP " + res.status);
+  if (!res.ok) throw new ApiError(res.status, value.error ?? "HTTP " + res.status, value.unsent === true);
   return value as T;
 }

@@ -328,9 +328,9 @@ function vocabulary(db: DrizzleDb) {
 function local(db: DrizzleDb, tokens: string[], args: Search) {
   const alternate = related(tokens);
   const f = args.filters;
-  const terms = [...tokens, ...(alternate ? [alternate] : [])];
-  const needle = [
-    ...terms.map((t) => '"' + t + '"*'),
+  const literal = tokens.map((t) => '"' + t + '"*').join(" OR ");
+  const wider = [
+    ...(alternate ? ['"' + alternate + '"*'] : []),
     ...tokens.flatMap(alternatives).map((t) => '"' + t + '"'),
   ].join(" OR ");
   const filter = Object.entries(f ?? {}).map(([k, v]) => {
@@ -341,12 +341,16 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
     return sql` and ${match}`;
   });
-  const rows = db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
+  const lookup = (needle: string, limit: number) =>
+    db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
  (select count(*) from api_hub__runs r where r.route_id=e.route_id and r.status='ok' and r.completed>=${Date.now() - 30 * day}) as uses
  from api_hub__search join api_hub__endpoints e on e.rowid=api_hub__search.rowid
  where api_hub__search match ${needle} and e.gateway not in
  (select gateway from api_hub__accounts where enabled=0) ${sql.join(filter, sql.raw(""))}
- order by rank,e.route_id limit 501`);
+ order by rank,e.route_id limit ${limit}`);
+  // Synonyms and related platforms only fill the places that the words typed leave free.
+  const rows = lookup(literal, 501);
+  if (wider && rows.length < 501) rows.push(...lookup(`(${wider}) NOT (${literal})`, 501 - rows.length));
   const limited = rows.length > 500;
   const items = rows.slice(0, 500).flatMap(({ entry, uses, updated }) => {
     const e: Endpoint = JSON.parse(entry);
@@ -379,11 +383,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     throw new RequestError("Search by topic, without private links or addresses.");
   const typed = words(args.query).slice(0, 12);
   if (!typed.length) throw new RequestError("Enter search terms.");
-  const dictionary = vocabulary(db);
-  const tokens = [
-    ...new Set(typed.map((word) => (lookupWord.test(word) ? word : correct(word, dictionary)))),
-  ];
-  const corrected = tokens.join(" ") !== typed.join(" ") ? tokens.join(" ") : undefined;
+  function effective() {
+    const dictionary = vocabulary(db);
+    return [...new Set(typed.map((word) => (lookupWord.test(word) ? word : correct(word, dictionary))))];
+  }
+  let tokens = effective();
   let rows = local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
@@ -416,8 +420,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         }
       }),
     );
+    // New listings can add words. Later pages read them too, so this page must agree.
+    tokens = effective();
     rows = local(db, tokens, args);
   }
+  const corrected = tokens.join(" ") !== typed.join(" ") ? tokens.join(" ") : undefined;
   function candidate(
     r: Pick<Candidate, "matches" | "directHits" | "primaryHits" | "uses" | "relatedPlatform">,
     e: Endpoint,

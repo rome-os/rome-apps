@@ -251,6 +251,10 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", op
     settled();
   }
 }
+// Whether a refused request is known not to have been sent, now or by an earlier attempt.
+export function unsent(db: DrizzleDb, requestId: string) {
+  return !checking.has(requestId) && !db.select().from(runs).where(eq(runs.requestId, requestId)).get();
+}
 async function submit(
   db: DrizzleDb,
   args: Call,

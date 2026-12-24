@@ -18,7 +18,7 @@ import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
 import type { Field, Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
-import { access, billerText, headings, noteText, providerText, unsupportedText } from "./labels";
+import { access, billerText, headings, noteText, providerText } from "./labels";
 import { parseInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import { ApiError, refused, submitOrder } from "./submit";
@@ -45,7 +45,10 @@ type Order = {
   approvalOnly: boolean;
   maxCostUsd?: number | null;
 };
-type Detail = Awaited<ReturnType<typeof inspect>> & { quote: string };
+type Detail = Awaited<ReturnType<typeof inspect>> & {
+  quote: string;
+  availability: Candidate["availability"];
+};
 
 export function EndpointDialog({
   item: e,
@@ -72,8 +75,10 @@ export function EndpointDialog({
   const { container, target } = useFirstField();
   const entry = detail?.entry ?? e;
   const { title, subtitle } = headings(e);
-  const status = access(e, t);
-  const runnable = e.availability !== "catalog_only";
+  // The live inspection replaces what the search result said.
+  const availability = detail?.availability ?? e.availability;
+  const status = access({ ...e, ...entry, availability }, t);
+  const runnable = availability !== "catalog_only";
   // Nothing can run until its current price and terms are on screen.
   const loading = !detail && !detailError;
   // The platform may change something for good, or leaves open whether it does.
@@ -107,7 +112,6 @@ export function EndpointDialog({
   }, [run, task.error]);
 
   function update(name: string, value: Params[string] | undefined) {
-    setOrder(undefined);
     setAccepted(false);
     setInput((old) => {
       const next = { ...old };
@@ -145,8 +149,15 @@ export function EndpointDialog({
     try {
       result = await submitOrder(api, next);
     } catch (error) {
-      // An explicit refusal needs a fresh quote. A lost response keeps the same request ID.
-      if (refused(error)) setOrder(undefined);
+      // Only a confirmed refusal frees the inputs. Otherwise keep the same request ID.
+      if (!refused(error))
+        throw new Error(
+          t(
+            "暂时无法确认这笔请求是否已提交。请检查网络和登录状态，再点“查询这笔请求”，不会重复下单。",
+            "It is unclear whether this request was sent. Check your connection and sign-in, then press Check this request. It will not place another.",
+          ),
+        );
+      setOrder(undefined);
       if (error instanceof ApiError && error.status === 409) {
         await refresh().catch(() => undefined);
         throw new Error(
@@ -156,13 +167,7 @@ export function EndpointDialog({
           ),
         );
       }
-      if (refused(error)) throw error;
-      throw new Error(
-        t(
-          "连接中断，不确定是否已提交。再次点击只会查询同一笔请求，不会重复下单。",
-          "The connection dropped and the request may have been sent. Press the button again to check the same request without placing another.",
-        ),
-      );
+      throw error;
     }
     setOrder(undefined);
     await follow(result);
@@ -228,7 +233,7 @@ export function EndpointDialog({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (task.busy || loading || blocked || e.availability === "connect") return;
+                if (task.busy || loading || blocked || availability === "connect") return;
                 void (order ? task.run(() => place(order)) : start());
               }}
             >
@@ -248,19 +253,19 @@ export function EndpointDialog({
                       value={input[f.name]}
                       draft={drafts[f.name] ?? ""}
                       onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
-                      disabled={task.busy}
+                      // An unconfirmed request can only be checked, not changed.
+                      disabled={task.busy || !!order}
                       onChange={(value) => update(f.name, value)}
                     />
                   ))}
                 {loading && <p className="text-muted-foreground">{t("正在读取参数…", "Loading inputs…")}</p>}
                 {!loading && !entry.detailed && (
                   <p className="text-muted-foreground">
-                    {e.availability === "connect"
+                    {availability === "connect"
                       ? t("接入平台后才能读取参数。", "Connect the platform to load its inputs.")
                       : t("暂时读不到参数，请稍后重新打开。", "Inputs are unavailable. Reopen this later.")}
                   </p>
                 )}
-                {entry.detailed && !entry.supported && <p role="alert">{unsupportedText(entry, t)}</p>}
                 {entry.detailed && entry.supported && !entry.fields.length && (
                   <p className="text-muted-foreground">{t("这个接口不需要参数。", "No inputs needed.")}</p>
                 )}
@@ -283,7 +288,7 @@ export function EndpointDialog({
                     type="checkbox"
                     className="mt-1"
                     checked={accepted}
-                    disabled={task.busy}
+                    disabled={task.busy || !!order}
                     onChange={(event) => setAccepted(event.target.checked)}
                   />
                   <span>
@@ -309,7 +314,7 @@ export function EndpointDialog({
                     <Price e={entry} />
                   )}
                 </span>
-                {e.availability === "connect" ? (
+                {availability === "connect" ? (
                   <Button type="button" onClick={() => navigateToApp("connections")}>
                     {status.label}
                   </Button>

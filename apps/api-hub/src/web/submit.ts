@@ -4,14 +4,17 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    // The server looked for the request and found that it was never sent.
+    readonly unsent = false,
   ) {
     super(message);
   }
 }
 type Api = <T>(path: string, args?: unknown) => Promise<T>;
 
-// A server error can follow a request that already went out. Only a 4xx is a definite refusal.
-export const refused = (error: unknown) => error instanceof ApiError && error.status < 500;
+// Any other error leaves the outcome open. An expired session, for example, is refused before
+// the server looks for an earlier attempt with the same request ID.
+export const refused = (error: unknown) => error instanceof ApiError && error.unsent;
 
 // Submits one order and approves it, because pressing Run is the guardian's approval.
 // Throws a refusal only when nothing was sent. After any other error the outcome is
@@ -23,7 +26,7 @@ export async function submitOrder(api: Api, order: { requestId: string } & Recor
   try {
     return await api<RunView>("resolve", { runId, approve: true });
   } catch (error) {
-    if (!refused(error)) throw error;
+    if (!(error instanceof ApiError) || error.status >= 500) throw error;
     // An earlier attempt can still be sending this request. Withdrawing it succeeds only if none did.
     try {
       await api("resolve", { runId, approve: false });
@@ -32,6 +35,6 @@ export async function submitOrder(api: Api, order: { requestId: string } & Recor
       if (!latest || latest.status === "approval") throw new Error("Unconfirmed request.");
       if (!["rejected", "expired"].includes(latest.status)) return latest;
     }
-    throw error;
+    throw new ApiError(error.status, error.message, true);
   }
 }
