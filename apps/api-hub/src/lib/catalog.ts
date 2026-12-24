@@ -8,7 +8,7 @@ import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix
 import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
-import { words, related } from "./terms.js";
+import { isTask, words, related } from "./terms.js";
 import { alternatives, correct, correctable } from "./expand.js";
 
 const day = 86400000;
@@ -356,9 +356,15 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
  where api_hub__search match ${needle} and e.gateway not in
  (select gateway from api_hub__accounts where enabled=0) ${sql.join(filter, sql.raw(""))}
  order by rank,e.route_id limit ${limit}`);
+  // A named platform limits the candidates before they are counted. Otherwise a large catalog
+  // fills every place with other platforms, and all of them are dropped below.
+  const subjects = tokens.filter((t) => subjectNames.includes(t));
+  const platforms = [...subjects, ...(alternate ? [alternate] : [])].map((t) => '"' + t + '"').join(" OR ");
+  const within = (needle: string) => (subjects.length ? `(${needle}) AND (${platforms})` : needle);
   // Synonyms and related platforms only fill the places that the words typed leave free.
-  const rows = lookup(literal, 501);
-  if (wider && rows.length < 501) rows.push(...lookup(`(${wider}) NOT (${literal})`, 501 - rows.length));
+  const rows = lookup(within(literal), 501);
+  if (wider && rows.length < 501)
+    rows.push(...lookup(within(`(${wider}) NOT (${literal})`), 501 - rows.length));
   const limited = rows.length > 500;
   const items = rows.slice(0, 500).flatMap(({ entry, uses, updated }) => {
     const e: Endpoint = JSON.parse(entry);
@@ -375,7 +381,6 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
       alternate && core.includes(alternate) && !core.includes(alternate === "tiktok" ? "douyin" : "tiktok")
         ? alternate
         : undefined;
-    const subjects = tokens.filter((t) => subjectNames.includes(t));
     if (subjects.length && !subjects.some((s) => core.includes(s)) && !relatedPlatform) return [];
     return [{ entry: e, uses, updated, primaryHits, matches, directHits, relatedPlatform }];
   });
@@ -396,6 +401,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     const unknown = (word: string) =>
       correctable(word) &&
       !lookupWord.test(word) &&
+      !isTask(word) &&
       !db.get(sql`select 1 from api_hub__search where api_hub__search match ${'"' + word + '"*'} limit 1`);
     let dictionary: Map<string, number> | undefined;
     const fixed = typed.map((word) =>
