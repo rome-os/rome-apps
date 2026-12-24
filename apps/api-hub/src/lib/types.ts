@@ -75,6 +75,7 @@ export const identified = (identity: Identity | undefined, input: Input) =>
   identity.some((entry) => [entry].flat().every((k) => Object.hasOwn(input, k) && filled(input[k])));
 // Written the way a person would read it: "ats + board".
 export const identityNames = (identity: Identity) => identity.map((entry) => [entry].flat().join(" + "));
+export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
 export const followUpNote = "The result has to be fetched afterwards with another treg tool: ";
 // The largest request the dashboard API accepts.
 export const maxRequestBytes = 65536;

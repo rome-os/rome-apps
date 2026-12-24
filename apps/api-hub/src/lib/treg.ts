@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote } from "./types.js";
+import { followUpNote, overflowNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -112,6 +112,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       ? { priceUsd: money(cost.usd), unit: priceBasis.unit }
       : discoveryRate(cost);
   const fixed = priceBasis?.type === "per_call" && !priceBasis.varies;
+  // With its own account full, treg can relay a call through another service at that service's price.
+  const relayed = r.overflow_price_usd;
+  const overflow = typeof relayed === "number" && relayed > (rate.priceUsd ?? 0) ? relayed : undefined;
   const input = record(r.input);
   // Each slot maps a name to its definition, including whether it is required.
   const slot = (raw: unknown, where: Field["in"]) =>
@@ -249,7 +252,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
     biller: upstreamBiller,
     ...rate,
-    ...(cost.display_suffix === "+" || record(cost.display).variable === true
+    ...(overflow !== undefined || cost.display_suffix === "+" || record(cost.display).variable === true
       ? { startingPrice: true as const }
       : {}),
     priceBasis,
@@ -273,6 +276,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       kind === "routed"
         ? "treg may try multiple providers. Result fields depend on the selected provider."
         : "",
+      overflow !== undefined
+        ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
+        : "",
       followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
     ].filter(Boolean),
@@ -288,7 +294,9 @@ export async function tregPage(q: string) {
   return { rows: z.array(z.unknown()).parse(row.results), cursor: null };
 }
 // A routed tool can use any provider in its plan, up to a cap. Leave out their performance figures.
-function pricingOf(cost: unknown, routing: Record<string, unknown>) {
+function pricingOf(endpoint: Record<string, unknown>, routing: Record<string, unknown>) {
+  const { overflow_price_usd: usd, overflow_price_unit: unit, overflow_via: via } = endpoint;
+  const cost = usd == null ? endpoint.cost : { ...record(endpoint.cost), overflow: { usd, unit, via } };
   if (!Array.isArray(routing.plan)) return cost;
   const offers = routing.plan
     .map(record)
@@ -304,7 +312,7 @@ export async function inspectTreg(e: Endpoint) {
   return {
     entry,
     schema: record(row.endpoint).input,
-    pricing: pricingOf(record(row.endpoint).cost, record(row.routing)),
+    pricing: pricingOf(record(row.endpoint), record(row.routing)),
   };
 }
 

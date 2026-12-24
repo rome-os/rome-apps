@@ -1,6 +1,6 @@
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { sql } from "drizzle-orm";
-import { settings } from "../db/schema.js";
+import { settings, type Run } from "../db/schema.js";
 import { dollars, micro, RequestError } from "./common.js";
 import type { Endpoint, Policy } from "./types.js";
 import type { Decision } from "./catalog.js";
@@ -106,6 +106,11 @@ const open = sql`(actual is null and status in ('submitting', 'pending'))`;
 // Ignore an amount beyond the largest one API Hub accepts anywhere. It cannot be a real charge.
 const reported = sql`max(monid_gateway_max, monid_vendor_max)`;
 const estimate = sql`(case when ${reported} <= 1000000000000 then max(reserved, ${reported}) else reserved end)`;
+// The same rule for one run, so that Activity can show what Budget counts.
+export function countedMicro(r: Run) {
+  const highest = Math.max(r.monidGatewayMax, r.monidVendorMax);
+  return r.actual ?? (highest <= 1000000000000 ? Math.max(r.reserved, highest) : r.reserved);
+}
 export function budget(db: DrizzleDb, now = Date.now()) {
   const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);

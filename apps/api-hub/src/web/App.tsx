@@ -614,8 +614,8 @@ function History({
             <span className="ml-auto tabular-nums">
               {r.actualUsd !== null
                 ? money(r.actualUsd)
-                : r.canSettle && r.estimateUsd
-                  ? "≈ " + money(r.estimateUsd)
+                : r.canSettle && r.countedUsd
+                  ? "≈ " + money(r.countedUsd)
                   : ""}
             </span>
           </div>
@@ -714,6 +714,14 @@ function History({
                   <dd>{money(detail.estimateUsd)}</dd>
                 </>
               )}
+              {detail.actualUsd === null &&
+                detail.countedUsd !== null &&
+                detail.countedUsd !== (detail.estimateUsd ?? 0) && (
+                  <>
+                    <dt>{t("预算计入（未确认）", "Counted in Budget (unconfirmed)")}</dt>
+                    <dd>{money(detail.countedUsd)}</dd>
+                  </>
+                )}
               <dt>{t("请求 ID", "Request ID")}</dt>
               <dd className="font-mono">{detail.runId}</dd>
               {detail.remoteId && (

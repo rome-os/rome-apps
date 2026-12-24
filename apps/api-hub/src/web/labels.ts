@@ -1,4 +1,4 @@
-import { followUpNote } from "../lib/types";
+import { followUpNote, overflowNote } from "../lib/types";
 import type { Candidate } from "../lib/catalog";
 import type { Translate } from "./helpers";
 
@@ -94,10 +94,15 @@ const notes: Record<string, string> = {
     "创建或启动的资源会持续计费，直到你释放它。",
   "Listing unavailable at last check.": "上次检查时该接口已不可用。",
 };
-export const noteText = (note: string, t: Translate) =>
-  note.startsWith(followUpNote)
-    ? t("完成后要用 treg 的另一个接口领取结果：" + note.slice(followUpNote.length), note)
-    : t(own(notes, note) ?? note, note);
+// These notes end with a value from the catalog.
+const openNotes = [
+  [followUpNote, "完成后要用 treg 的另一个接口领取结果："],
+  [overflowNote, "treg 自己的账户额度用满时，可能改走其他服务，价格更高："],
+] as const;
+export function noteText(note: string, t: Translate) {
+  const [start, zh] = openNotes.find(([text]) => note.startsWith(text)) ?? [];
+  return t(start ? zh + note.slice(start.length) : (own(notes, note) ?? note), note);
+}
 
 export function statusLabel(status: string, t: Translate) {
   const labels: Record<string, [zh: string, en: string]> = {

@@ -3,7 +3,7 @@ import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
 import { accounts, runs, type Run } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
+import { budget, check, countedMicro, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
 import { dollars, id, micro, RequestError } from "./common.js";
 import { validate } from "./contract.js";
@@ -79,6 +79,8 @@ function info(r: Run) {
     // Nothing is reserved for a free call or for one without a published price.
     estimateUsd: r.reserved ? r.reserved / 1e6 : null,
     actualUsd: r.actual === null ? null : r.actual / 1e6,
+    // What Budget counts or holds. Without a receipt this is not a confirmed charge.
+    countedUsd: r.submitted === null ? null : countedMicro(r) / 1e6,
   };
 }
 // Age only enables a guardian decision. Never infer a result or release funds on a timer.

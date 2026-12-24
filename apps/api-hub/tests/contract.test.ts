@@ -1434,6 +1434,25 @@ test("a higher amount that Monid reported replaces the estimate", () => {
     )
     .run(now, now);
   expect(budget(db()).daily).toMatchObject({ spentUsd: 0.009, heldUsd: 0, unconfirmed: 0 });
+  expect(history(db()).recent[0]).toMatchObject({ estimateUsd: 0.004, actualUsd: null, countedUsd: 0.009 });
+});
+
+test("a treg overflow price is part of the displayed and approved terms", async () => {
+  const at = async (overflow_price_usd?: number) => {
+    const cost = { type: "free", unit: "call", currency: "USD", usd: 0 };
+    const extra = { overflow_price_usd, overflow_price_unit: "call", overflow_via: "other" };
+    const tool = { ...listTool, cost, ...(overflow_price_usd === undefined ? {} : extra) };
+    upsert(db(), [treg(tool)]);
+    reply({ endpoint: tool });
+    const { entry, pricing } = await inspect(db(), "treg:acme.serp");
+    return { entry, pricing, quote: quoteOf(entry, pricing) };
+  };
+  const low = await at(0.01);
+  expect(low.entry).toMatchObject({ priceUsd: 0, startingPrice: true });
+  expect(low.entry.limitations.join()).toContain("$0.01 / call");
+  expect(low.pricing).toMatchObject({ overflow: { usd: 0.01, via: "other" } });
+  expect((await at(0.5)).quote).not.toBe(low.quote);
+  expect((await at()).entry).not.toHaveProperty("startingPrice");
 });
 
 test.each([
