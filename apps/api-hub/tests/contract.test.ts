@@ -307,7 +307,11 @@ test("search lists live inputs without nested shapes and skips them on request",
   setAccount(db(), "monid", "mock-provider-test-only", true);
   upsert(db(), [monid(metered)]);
   const find = (details: boolean) =>
-    search(db(), searchSchema.parse({ query: "acme users", details }), decisions(db()));
+    search(
+      db(),
+      searchSchema.parse({ query: "acme users", details, filters: { gateway: "monid" } }),
+      decisions(db()),
+    );
   expect((await find(false)).results[0]).toMatchObject({ detailed: false, availability: "callable" });
   expect(fetcher).not.toHaveBeenCalled();
   reply({ ...metered, input: { body: { type: "object", properties: { filter: { type: "object" } } } } });
@@ -516,7 +520,7 @@ test("a budget limit does not hide Monid routes whose live quote fits", async ()
   );
   upsert(db(), [monid(quote)]);
   reply(quote);
-  const query = searchSchema.parse({ query: "acme users", details: false });
+  const query = searchSchema.parse({ query: "acme users", details: false, filters: { gateway: "monid" } });
   expect((await search(db(), query, decisions(db()))).results[0]).toMatchObject({ availability: "callable" });
 });
 
@@ -696,6 +700,7 @@ test("cheapest compares Monid with treg once the page confirms the method", asyn
   });
   setAccount(db(), "monid", "mock-provider-test-only", true);
   setAccount(db(), "treg", "mock-provider-test-only", true);
+  setAccount(db(), "fal", null, false);
   upsert(db(), [monid(listing), direct]);
   const order = async (method: string, sort: string) => {
     fetcher.mockImplementation(async () => Response.json({ ...listing, method, input: {} }));
