@@ -106,6 +106,7 @@ describe("response", () => {
     for (const text of [`See ${url}.`, `(${url}), then`, `[doc](${url})`, `见 ${url}。`, `**${url}**`])
       expect(links(text)).toEqual([url]);
     expect(links(JSON.stringify({ url: url + "?q=Who." }))).toEqual([url + "?q=Who."]);
+    expect(links(url + "?q=Hello!")).toEqual([url + "?q=Hello!"]);
     const wiki = "https://en.wikipedia.org/wiki/Mercury_(planet)";
     expect(links(`(${wiki})`)).toEqual([wiki]);
     expect(links(`${url}?q=1&b=x, ${url}/`)).toEqual([url + "?q=1&b=x", url + "/"]);
