@@ -349,21 +349,34 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     }
     return sql` and ${match}`;
   });
-  const lookup = (needle: string, limit: number) =>
+  const lookup = (needle: string, limit: number, offset: number) =>
     db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
  (select count(*) from api_hub__runs r where r.route_id=e.route_id and r.status='ok' and r.completed>=${Date.now() - 30 * day}) as uses
  from api_hub__search join api_hub__endpoints e on e.rowid=api_hub__search.rowid
  where api_hub__search match ${needle} and e.gateway not in
  (select gateway from api_hub__accounts where enabled=0) ${sql.join(filter, sql.raw(""))}
- order by rank,e.route_id limit ${limit}`);
+ order by rank,e.route_id limit ${limit} offset ${offset}`);
   // A named platform limits the candidates before they are counted. Otherwise a large catalog
   // fills every place with other platforms, and all of them are dropped below.
   const subjects = tokens.filter((t) => subjectNames.includes(t));
   // The platform that was asked for fills the places first, and a related one only what is left.
   const asked = subjects.map((t) => '"' + t + '"').join(" OR ");
-  const scopes = !subjects.length
-    ? [""]
-    : [`(${asked})`, ...(alternate ? [`("${alternate}" NOT (${asked}))`] : [])];
+  // The index also holds descriptions, but only a route's own names say which platform it is for.
+  type Scope = { needle: string; fits: (core: string[]) => boolean };
+  const isAsked = (core: string[]) => subjects.some((t) => core.includes(t));
+  const scopes: Scope[] = !subjects.length
+    ? [{ needle: "", fits: () => true }]
+    : [
+        { needle: `(${asked})`, fits: isAsked },
+        ...(alternate
+          ? [
+              {
+                needle: `"${alternate}"`,
+                fits: (core: string[]) => core.includes(alternate) && !isAsked(core),
+              },
+            ]
+          : []),
+      ];
   const typed = tokens.map((t) => '"' + t + '"*').join(" AND ");
   const every = tokens
     .map((t) => {
@@ -373,22 +386,30 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     .join(" AND ");
   // Each step only fills the places that the better ones leave free: every word as typed, every
   // word or a synonym, some of the words, and then only synonyms or a related platform.
-  const rows: ReturnType<typeof lookup> = [];
-  for (const scope of scopes) {
+  const rows: { e: Endpoint; core: string[]; uses: number; updated: number }[] = [];
+  const size = 501;
+  for (const { needle: scope, fits } of scopes) {
     const better: string[] = [];
     for (const step of [typed, every, literal, wider]) {
-      if (!step || rows.length > 500) continue;
+      if (!step || rows.length >= size) continue;
       const within = scope ? `(${step}) AND ${scope}` : step;
       const needle = better.length ? `(${within}) NOT (${better.map((b) => `(${b})`).join(" OR ")})` : within;
-      rows.push(...lookup(needle, 501 - rows.length));
       better.push(step);
+      // Routes that do not fit take no place, so read on until there are enough or no more.
+      for (let offset = 0; rows.length < size; offset += size) {
+        const batch = lookup(needle, size, offset);
+        for (const { entry, uses, updated } of batch) {
+          const e: Endpoint = JSON.parse(entry);
+          const core = primary(e);
+          if (rows.length < size && fits(core)) rows.push({ e, core, uses, updated });
+        }
+        if (batch.length < size) break;
+      }
     }
   }
   const limited = rows.length > 500;
-  const items = rows.slice(0, 500).flatMap(({ entry, uses, updated }) => {
-    const e: Endpoint = JSON.parse(entry);
-    const core = primary(e),
-      all = [...core, ...words(e.description)];
+  const items = rows.slice(0, 500).map(({ e, core, uses, updated }) => {
+    const all = [...core, ...words(e.description)];
     const direct = (set: string[], t: string) => set.some((w) => w.startsWith(t));
     // A synonym finds a route. The words actually typed still rank it first.
     const matches = tokens.filter(
@@ -400,8 +421,7 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
       alternate && core.includes(alternate) && !core.includes(alternate === "tiktok" ? "douyin" : "tiktok")
         ? alternate
         : undefined;
-    if (subjects.length && !subjects.some((s) => core.includes(s)) && !relatedPlatform) return [];
-    return [{ entry: e, uses, updated, primaryHits, matches, directHits, relatedPlatform }];
+    return { entry: e, uses, updated, primaryHits, matches, directHits, relatedPlatform };
   });
   return { items, limited };
 }

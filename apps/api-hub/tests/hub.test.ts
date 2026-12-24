@@ -303,6 +303,16 @@ test("a related platform does not cut off the one that was asked for", async () 
   expect(page.results[0]?.routeId).toBe(wanted.routeId);
   expect(page.results.length).toBeGreaterThan(1);
 });
+test("a platform that is only named in descriptions takes no places", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string, description: string) =>
+    monid({ ...contract, endpoint: "/" + name, displayName: name, description });
+  const others = Array.from({ length: 1100 }, (_, i) => listing("other-" + i, "Export a YouTube video transcript"));
+  const wanted = listing("youtube-video", "YouTube video");
+  upsert(db(), [...others, wanted]);
+  const page = await search(db(), searchSchema.parse({ query: "youtube video subtitles" }), decisions(db()));
+  expect(page.results.map((r) => r.routeId)).toEqual([wanted.routeId]);
+});
 test.each(["ig直播", "ig live"])("a known task word is not corrected to another word (%s)", async (query) => {
   fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
   const listing = (name: string) =>
