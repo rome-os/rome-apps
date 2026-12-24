@@ -170,6 +170,15 @@ function checkText(value: unknown): void {
   } else if (value && typeof value === "object") Object.values(value).forEach(checkText);
 }
 
+// Only an address that names a PDF can be recognized before the call.
+function namesPdf(value: unknown): boolean {
+  if (value && typeof value === "object") return Object.values(value).some(namesPdf);
+  if (typeof value !== "string") return false;
+  const address = value.trim();
+  const url = URL.parse(address) ?? URL.parse("https://" + address);
+  return !!url && /\.pdf\/?$/i.test(url.pathname);
+}
+
 // A body without a declared outer type can be an object or a list.
 const wholeBody = (value: unknown, type: unknown) =>
   !!value &&
@@ -203,5 +212,9 @@ export function validate(fields: Field[], identity: Identity | undefined, input:
     )
       throw new RequestError("Missing or invalid parameter " + f.name);
     checkText(v);
+    if (f.noPdf && namesPdf(v))
+      throw new RequestError(
+        "This tool returns PDFs as encoded files, which API Hub cannot keep. Use a web page.",
+      );
   }
 }

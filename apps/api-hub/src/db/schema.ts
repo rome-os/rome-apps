@@ -73,6 +73,8 @@ export const runs = sqliteTable(
     monidCeilingLost: integer("monid_ceiling_lost", { mode: "boolean" }).notNull().default(false),
     monidGatewayMax: integer("monid_gateway_max").notNull().default(0),
     monidVendorMax: integer("monid_vendor_max").notNull().default(0),
+    // The highest amount that could be read. The two above saturate if any amount could not.
+    monidReportedMax: integer("monid_reported_max").notNull().default(0),
     monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" })
       .notNull()
       .default(false),

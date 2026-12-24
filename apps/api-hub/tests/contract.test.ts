@@ -252,7 +252,9 @@ test("only calls declared as reads can skip approval", () => {
   const hint = (method: string) => decisions(db())(monid({ ...quote, method }, true)).decisionHint;
   expect(["GET", "POST", "DELETE"].map(hint)).toEqual(["auto", "approval", "approval"]);
   const effect = (kind: string, method: string, id = "acme.agents.detail") =>
-    treg({ ...agentTool, id, kind, method }).effect;
+    treg({ ...agentTool, id, kind, method, input: { ...agentTool.input, queryParams: {} } }).effect;
+  // An input that notifies someone is not part of a read.
+  expect(treg({ ...agentTool, kind: "data", method: "POST" }).effect).toBe("unknown");
   expect(effect("data", "POST")).toBe("read");
   expect(effect("data", "POST", "acme.deny-rules.create")).toBe("unknown");
   expect(effect("data", "POST", "acme.posts.created_at")).toBe("read");
@@ -1430,7 +1432,7 @@ test("a higher amount that Monid reported replaces the estimate", () => {
   const now = Date.now();
   sqlite.sqlite
     .prepare(
-      `insert into api_hub__runs(id,request_id,digest,route_id,operation,gateway,provider,biller,revision,created,submitted,status,source,reserved,monid_gateway_max)
+      `insert into api_hub__runs(id,request_id,digest,route_id,operation,gateway,provider,biller,revision,created,submitted,status,source,reserved,monid_reported_max)
        values('r','r','d','monid:a:/b','a.b','monid','a','Monid','v',?,?,'ok','agent',4000,9000)`,
     )
     .run(now, now);
@@ -1611,6 +1613,8 @@ test("incomplete resource prices are not read as free", async () => {
     expect(read(item)).toBeUndefined();
   // Rates that cannot be matched to a call must not disappear.
   expect(read({ provider: " " })).toBeUndefined();
+  for (const effects of [[], ["other"]])
+    expect(read({ endpoints: [{ endpoint: "/inboxes", effects }] })).toBeUndefined();
   expect(read({ endpoints: [{ effects: ["create"] }] })).toBeUndefined();
   const terms = (item: object) => JSON.stringify(read(item)?.get("acme:/inboxes"));
   expect(terms({})).not.toBe(terms({ pricing: { ...pricing, firstPeriodChargedAtCreation: false } }));
@@ -1683,4 +1687,72 @@ test("a higher amount first reported on the final Monid receipt counts", async (
   );
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, countedUsd: 0.009001 });
   expect(budget(db()).daily.spentUsd).toBe(0.009001);
+});
+
+test("an unreadable Monid amount does not hide a readable one", async () => {
+  const price = { type: "PER_CALL", amount: { value: 0.004, currency: "USD" } };
+  const contract = { ...metered, price };
+  const receipt = { provider: "acme", endpoint: metered.endpoint, runId: "m1", price };
+  const { runId } = await run(
+    monid(contract, true),
+    () => reply(contract),
+    { id: "u1" },
+    () =>
+      reply({
+        ...receipt,
+        status: "RUNNING",
+        cost: { value: 0.009, currency: "USD" },
+        billing: { actualCost: null },
+      }),
+  );
+  expect(budget(db()).daily.heldUsd).toBe(0.009);
+  reply({ ...receipt, status: "COMPLETED", cost: null, output: [] });
+  expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, countedUsd: 0.009 });
+});
+
+test("a treg tool that can save or forward its results is not a plain read", () => {
+  const effect = (name: string) =>
+    treg({
+      ...agentTool,
+      kind: "data",
+      method: "POST",
+      id: "acme.people.lookup",
+      scope: "any_account",
+      input: { bodyType: "json", body: { [name]: { type: "string" } } },
+    }).effect;
+  for (const name of ["saveToList", "webhookURL", "callback_url", "webhookUrl", "notifyEmail"])
+    expect(effect(name)).toBe("unknown");
+  for (const name of ["store", "callback", "upload_date"]) expect(effect(name)).toBe("read");
+});
+
+test("a treg tool that answers with a redirect is unavailable", () => {
+  const reason = (note: string) =>
+    treg({ ...agentTool, input: { ...agentTool.input, note } }).unsupportedReason;
+  expect(reason("Answers a 302 to the results host, so a client must follow redirects")).toBe("output");
+  expect(reason("the trailing slash is required; without it Acme 307-redirects")).toBeUndefined();
+});
+
+test("a page tool that encodes PDFs refuses a PDF address before the call", () => {
+  const tool = (note: string) =>
+    treg({
+      ...agentTool,
+      kind: "data",
+      method: "POST",
+      id: "acme.web.scrape",
+      input: { bodyType: "json", note, body: { url: { type: "string" }, urls: { type: "array" } } },
+    });
+  const page = tool("Pass parsers: []; PDF content is then returned as base64.");
+  expect(page.supported).toBe(true);
+  const check =
+    (input: object, entry = page) =>
+    () =>
+      validate(entry.fields, entry.identity, input as never);
+  expect(check({ url: "https://example.com/a" })).not.toThrow();
+  for (const input of [
+    { url: "https://example.com/a.PDF?x=1" },
+    { url: "example.com/a.pdf" },
+    { urls: ["https://example.com", "https://example.com/a.pdf#p2"] },
+  ])
+    expect(check(input)).toThrow("PDF");
+  expect(check({ url: "https://example.com/a.pdf" }, tool("Reads PDFs as text."))).not.toThrow();
 });

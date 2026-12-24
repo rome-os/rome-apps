@@ -6,6 +6,7 @@ import { request } from "./http.js";
 export type Owned = { changes: boolean; ongoing: unknown[] };
 export type Resources = Map<string, Owned>;
 
+const known: unknown[] = ["create", "read", "update", "delete"];
 // Undefined if any record is incomplete. A missing price must not look like a free resource.
 export function readResources(items: unknown): Resources | undefined {
   if (!Array.isArray(items)) return undefined;
@@ -19,7 +20,8 @@ export function readResources(items: unknown): Resources | undefined {
     for (const raw of item.endpoints) {
       const endpoint = record(raw);
       const { effects } = endpoint;
-      if (!Array.isArray(effects)) return undefined;
+      if (!Array.isArray(effects) || !effects.length || !effects.every((effect) => known.includes(effect)))
+        return undefined;
       const provider = text(item.provider),
         path = text(endpoint.endpoint);
       // Without both names, these rates could not be found again for the call they belong to.

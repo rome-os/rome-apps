@@ -162,6 +162,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     f.type === "string" &&
     (f.enum ? f.enum.includes("url") : [f.default, f.example].includes("url"));
   const linked = bodyFields.some(offersLink);
+  // Some page tools return the text of a page, but a PDF as an encoded file.
+  const encodesPdf = [r.summary, input.note, cost.note].some((note) =>
+    /\bPDFs?\b[^.;]*\breturn(?:s|ed)?\b[^.;]*\bbase64\b/i.test(text(note)),
+  );
   const fields = distinct([
     ...path,
     ...queryFields,
@@ -169,6 +173,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       offersLink(f) ? { ...f, enum: ["url"], required: f.required || f.default !== "url" } : f,
     ),
   ]);
+  if (encodesPdf)
+    for (const f of fields) if (/^(?:urls?|links?)$/i.test(f.key ?? f.name) || f.whole) f.noPdf = true;
   // treg reads path values from the query string, so one name cannot carry two values.
   const ambiguous = path.some((p) => queryFields.some((q) => q.name === p.name));
   const unsendable = method === "GET" && bodyFields.length > 0;
@@ -208,7 +214,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
           // API Hub keeps the first part of a large result, which would leave a broken file.
           /\bbinary\b/i.test(text(r.summary)) ||
             (!linked && /\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary))) ||
-            /\binline\b|\bb64|\bbase64\b/i.test(text(result.ttl_note))
+            /\binline\b|\bb64|\bbase64\b/i.test(text(result.ttl_note)) ||
+            // API Hub never follows a redirect, because it could carry the key to another host.
+            /\banswers (?:with )?an? 30[1278]\b|\bmust follow redirects\b/i.test(text(input.note))
           ? ("output" as const)
           : !method ||
               (bodyType && bodyType !== "json") ||
@@ -227,7 +235,11 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const agent = /(?:^|[._-])agent(?:[._-]|$)/.test(nativeId) || /\bbrowser agent\b/i.test(text(r.summary));
   // Nor does a tool only read if it also passes on an answer or a reply.
   const answers = fields.some((f) => /^(?:answer|reply)(?:_|$)/i.test(f.key ?? f.name));
-  const changes = r.scope === "own_account" || agent || answers || namesChange(nativeId);
+  // Or if it can save its results in the account or send them to another address.
+  const forwards = fields.some((f) =>
+    /web_?hook|call_?back_?ur[il]|^save_?to|^notify/i.test(f.key ?? f.name),
+  );
+  const changes = r.scope === "own_account" || agent || answers || forwards || namesChange(nativeId);
   const effect =
     // An account tool can delete or restart something through a GET parameter.
     (kind === "data" && method === "POST" && changes) ||

@@ -60,6 +60,9 @@ function pendingMicro(amount: number | null) {
   if (!Number.isSafeInteger(nearest)) return Number.MAX_SAFE_INTEGER;
   return nearest / 1e6 < amount ? nearest + 1 : nearest;
 }
+// Ignores amounts beyond the largest one API Hub accepts anywhere. They cannot be real charges.
+const highestReadable = (prior: number, amounts: (number | null)[]) =>
+  Math.max(prior, ...amounts.map(pendingMicro).filter((amount) => amount <= 1000000000000));
 function reportedUsd(val: unknown) {
   const a = record(val);
   if (a.currency !== "USD" || typeof a.value !== "number" || !Number.isSafeInteger(a.value)) return null;
@@ -364,6 +367,7 @@ function pendingRun(
       monidCeilingLost: prior.monidCeilingLost || losesCeiling(entry.biller, row.price, prior.reserved),
       monidGatewayMax: Math.max(prior.monidGatewayMax, ...charges.map(pendingMicro)),
       monidVendorMax: Math.max(prior.monidVendorMax, pendingMicro(vendor)),
+      monidReportedMax: highestReadable(prior.monidReportedMax, [...charges, vendor]),
       monidWorkspaceMayCharge:
         prior.monidWorkspaceMayCharge ||
         vendorChargePossible ||
@@ -582,6 +586,7 @@ function finalEvidence(row: Record<string, unknown>, e: Endpoint, run: MonidEvid
     ...(losesCeiling(e.biller, row.price, run.reserved) ? { monidCeilingLost: true } : {}),
     monidGatewayMax: Math.max(run.monidGatewayMax, ...gatewayCharges(row, dollarValue).map(pendingMicro)),
     monidVendorMax: Math.max(run.monidVendorMax, pendingMicro(vendor)),
+    monidReportedMax: highestReadable(run.monidReportedMax, [...gatewayCharges(row, dollarValue), vendor]),
   };
 }
 export async function checkMonid(key: string) {

@@ -103,14 +103,9 @@ export function periods(now: number, timeZone: string) {
 }
 const open = sql`(actual is null and status in ('submitting', 'pending'))`;
 // Without a final receipt, a higher amount that Monid already reported replaces the estimate.
-// Ignore an amount beyond the largest one API Hub accepts anywhere. It cannot be a real charge.
-const reported = sql`max(monid_gateway_max, monid_vendor_max)`;
-const estimate = sql`(case when ${reported} <= 1000000000000 then max(reserved, ${reported}) else reserved end)`;
+const estimate = sql`max(reserved, monid_reported_max)`;
 // The same rule for one run, so that Activity can show what Budget counts.
-export function countedMicro(r: Run) {
-  const highest = Math.max(r.monidGatewayMax, r.monidVendorMax);
-  return r.actual ?? (highest <= 1000000000000 ? Math.max(r.reserved, highest) : r.reserved);
-}
+export const countedMicro = (r: Run) => r.actual ?? Math.max(r.reserved, r.monidReportedMax);
 export function budget(db: DrizzleDb, now = Date.now()) {
   const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);

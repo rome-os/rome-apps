@@ -12,6 +12,8 @@ export type Field = {
   required: boolean;
   // An empty text or list would be lost here, or would not name anything.
   nonEmpty?: true;
+  // A PDF address here would return a file that API Hub cannot keep whole.
+  noPdf?: true;
   description?: string;
   example?: unknown;
   default?: unknown;
@@ -111,6 +113,7 @@ export type MonidEvidence = {
   monidCeilingLost: boolean;
   monidGatewayMax: number;
   monidVendorMax: number;
+  monidReportedMax: number;
   monidWorkspaceMayCharge: boolean;
 };
 export type Outcome = {
