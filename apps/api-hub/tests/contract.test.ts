@@ -1752,6 +1752,16 @@ test("a treg tool that can save or forward its results is not a plain read", () 
   for (const name of ["store", "callback", "upload_date"]) expect(effect(name)).toBe("read");
 });
 
+test("a task that posts its results back is not a plain read", () => {
+  const effect = (name: string) => {
+    const items = { type: "object", properties: { keyword: { type: "string" }, [name]: { type: "string" } } };
+    const input = { bodyType: "json", body: { type: "array", items } };
+    return treg({ ...agentTool, kind: "data", method: "POST", id: "acme.jobs.task-post", input }).effect;
+  };
+  for (const name of ["postback_url", "pingback_url"]) expect(effect(name)).toBe("unknown");
+  expect(effect("language")).toBe("read");
+});
+
 test("a treg tool that answers with a redirect is unavailable", () => {
   const reason = (note: string) =>
     treg({ ...agentTool, input: { ...agentTool.input, note } }).unsupportedReason;
@@ -1993,6 +2003,9 @@ test("a treg tool that downloads a file itself is unavailable", () => {
   const reason = (summary: string) => treg({ ...agentTool, summary }).unsupportedReason;
   expect(reason("captions.download — Downloads a caption track.")).toBe("output");
   expect(reason("Download DM Media")).toBe("output");
+  expect(reason("Retrieve the JPEG screenshot captured for one step of a run.")).toBe("output");
+  expect(reason("Retrieve a link to the PNG screenshot")).toBeUndefined();
+  expect(reason("Capture a public page as a PNG")).toBeUndefined();
   expect(reason("Download bulk enrichment results as JSON or CSV")).toBeUndefined();
   expect(reason("Download a video as a temporary URL")).toBeUndefined();
 });

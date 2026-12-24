@@ -213,6 +213,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         : // Only the summary or the result note says that a tool answers with a file, or with one encoded inside JSON.
           // API Hub keeps the first part of a large result, which would leave a broken file.
           /\bbinary\b/i.test(text(r.summary)) ||
+            // It answers with an image. Tools that return a link to one say so.
+            /^(?:retrieve|fetch|get|read|return)s?\b(?![^.]*\b(?:urls?|links?)\b)[^.]*\b(?:jpe?g|png|webp|gif)\b/i.test(
+              text(r.summary),
+            ) ||
             // It downloads the file itself, not a link to it or a table of results.
             /^(?:[\w.]+ — )?downloads?\b(?![^.]*\b(?:urls?|links?)\b)[^.]*\b(?:captions?|subtitles?|media|files?|images?|videos?|audio)\b/i.test(
               text(r.summary),
@@ -241,7 +245,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const answers = fields.some((f) => /^(?:answer|reply)(?:_|$)/i.test(f.key ?? f.name));
   // Or if it can save its results in the account or send them to another address.
   // The option can be nested, or named only in the note of the input that holds it.
-  const forwards = /web_?hook|call_?back_?ur[il]|"save_?to|"notify|"mcp_?servers?"/i.test(
+  const forwards = /web_?hook|call_?back_?ur[il]|"save_?to|"notify|"mcp_?servers?"|(?:post|ping)back/i.test(
     JSON.stringify([input.pathParams, input.queryParams, input.body]),
   );
   const changes = r.scope === "own_account" || agent || answers || forwards || namesChange(nativeId);
