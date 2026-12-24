@@ -279,6 +279,26 @@ test("a synonym that may leave the instance is looked up when nothing local matc
   for (const word of ["subtitles", "myprivateword"])
     expect(fetcher.mock.calls.some(([url]) => String(url).includes(word))).toBe(false);
 });
+test("a large catalog of other platforms does not hide the one that was asked for", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
+  const others = Array.from({ length: 501 }, (_, i) => listing("video-other-" + i));
+  const wanted = listing("tiktok-web-fetch_one_video");
+  upsert(db(), [...others, wanted]);
+  const find = async (query: string) =>
+    (await search(db(), searchSchema.parse({ query }), decisions(db()))).results.map((r) => r.routeId);
+  expect(await find("douyin video")).toEqual([wanted.routeId]);
+  expect(await find("tiktok video")).toEqual([wanted.routeId]);
+});
+test.each(["ig直播", "ig live"])("a known task word is not corrected to another word (%s)", async (query) => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) =>
+    monid({ ...contract, endpoint: "/instagram-" + name, displayName: "Instagram " + name, description: name });
+  upsert(db(), [listing("like"), listing("user")]);
+  const page = await search(db(), searchSchema.parse({ query }), decisions(db()));
+  expect(page.corrected ?? "").not.toContain("like");
+  expect(page.results.map((r) => r.directHits)).toEqual([1, 1]);
+});
 test("private guardian only, default call previews without making a reservation", async () => {
   setup();
   const action = createAction({ name: "call" } as never, { appContext: ctx() } as never);
