@@ -6,15 +6,20 @@ import { request } from "./http.js";
 export type Owned = { changes: boolean; ongoing: unknown[] };
 export type Resources = Map<string, Owned>;
 
-export function readResources(items: unknown): Resources {
+// Undefined if any record is incomplete. A missing price must not look like a free resource.
+export function readResources(items: unknown): Resources | undefined {
+  if (!Array.isArray(items)) return undefined;
   const found: Resources = new Map();
-  for (const item of Array.isArray(items) ? items.map(record) : []) {
+  for (const item of items.map(record)) {
     const pricing = record(item.pricing);
-    const metered = Array.isArray(pricing.rateCard) && pricing.rateCard.length > 0;
+    if (pricing.rent === undefined || !Array.isArray(pricing.rateCard) || !Array.isArray(item.endpoints))
+      return undefined;
+    const metered = pricing.rateCard.length > 0;
     const costs = !!pricing.rent || metered;
-    for (const raw of Array.isArray(item.endpoints) ? item.endpoints : []) {
+    for (const raw of item.endpoints) {
       const endpoint = record(raw);
-      const effects = Array.isArray(endpoint.effects) ? endpoint.effects : [];
+      const { effects } = endpoint;
+      if (!Array.isArray(effects)) return undefined;
       const key = text(item.provider) + ":" + text(endpoint.endpoint);
       const owned = found.get(key) ?? { changes: false, ongoing: [] };
       if (effects.some((effect) => effect !== "read")) owned.changes = true;
@@ -32,7 +37,9 @@ export function readResources(items: unknown): Resources {
         owned.ongoing.push({
           resource: text(item.displayName) || text(item.resource),
           rent: pricing.rent ?? null,
-          rateCard: pricing.rateCard ?? [],
+          rateCard: pricing.rateCard,
+          // Whether the price of the creating call already covers the first period.
+          firstPeriodChargedAtCreation: pricing.firstPeriodChargedAtCreation ?? null,
         });
       found.set(key, owned);
     }
@@ -52,9 +59,9 @@ export async function monidResources(fresh: boolean): Promise<Resources | undefi
   if (!fresh && cached && Date.now() - cached.at < 3600000) return cached.value;
   try {
     const { row } = await request("monid", "/public/v1/resources");
-    if (!Array.isArray(row.items)) return undefined;
-    cached = { at: Date.now(), value: readResources(row.items) };
-    return cached.value;
+    const value = readResources(row.items);
+    if (value) cached = { at: Date.now(), value };
+    return value;
   } catch {
     return undefined;
   }

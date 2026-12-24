@@ -509,7 +509,8 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   // Read the live contract and account price of the visible page only.
   async function enrich(e: Candidate) {
     const key = account(db, e.gateway)?.encrypted;
-    if (e.detailed || !e.supported || !key) return e;
+    // A treg listing leaves out terms that only its own page has, such as an overflow price.
+    if ((e.detailed && !(e.gateway === "treg" && args.details)) || !e.supported || !key) return e;
     // Public Monid listings never confirm who bills. Under a budget limit they all look
     // blocked, so check those even when the caller skips details.
     // Nor do they name the HTTP method, which a price comparison on this page needs.

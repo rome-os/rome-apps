@@ -1583,7 +1583,7 @@ test("stopping a resource starts no new charges, and submissions read current ra
       ],
     },
   ];
-  const listed = actual.readResources(items(1));
+  const listed = actual.readResources(items(1))!;
   expect(listed.get("acme:/machines/{id}/stop")).toEqual({ changes: true, ongoing: [] });
   expect(listed.get("acme:/machines/{id}/start")!.ongoing).toHaveLength(1);
   const rate = async (fresh: boolean) =>
@@ -1595,4 +1595,33 @@ test("stopping a resource starts no new charges, and submissions read current ra
   expect(await rate(true)).not.toBe(first);
   // A failed fresh read never falls back to the old rates.
   expect(await actual.monidResources(true)).toBeUndefined();
+});
+
+test("incomplete resource prices are not read as free", async () => {
+  const actual = await vi.importActual<typeof import("../src/lib/resources")>("../src/lib/resources");
+  const endpoints = [{ endpoint: "/inboxes", effects: ["create"] }];
+  const pricing = { rent: { amount: 1 }, rateCard: [], firstPeriodChargedAtCreation: true };
+  const read = (item: object) => actual.readResources([{ provider: "acme", endpoints, pricing, ...item }]);
+  for (const item of [
+    { pricing: undefined },
+    { pricing: { rent: null } },
+    { endpoints: [{ endpoint: "/a" }] },
+  ])
+    expect(read(item)).toBeUndefined();
+  const terms = (item: object) => JSON.stringify(read(item)?.get("acme:/inboxes"));
+  expect(terms({})).not.toBe(terms({ pricing: { ...pricing, firstPeriodChargedAtCreation: false } }));
+});
+
+test("a detailed search reads terms that a treg listing leaves out", async () => {
+  const cost = { type: "free", unit: "call", currency: "USD", usd: 0 };
+  setAccount(db(), "treg", "mock-provider-test-only", true);
+  upsert(db(), [treg({ ...listTool, cost })]);
+  fetcher.mockImplementation(async () =>
+    Response.json({ endpoint: { ...listTool, cost, overflow_price_usd: 0.01, overflow_via: "other" } }),
+  );
+  const find = async (details: boolean) =>
+    (await search(db(), searchSchema.parse({ query: "acme serp", details }), decisions(db()))).results[0];
+  expect(await find(false)).not.toHaveProperty("startingPrice");
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(await find(true)).toMatchObject({ startingPrice: true });
 });
