@@ -18,7 +18,7 @@ import type { call } from "../lib/runs";
 import type { Field, Input as Params } from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
-import { exampleInput, keepInput } from "./result";
+import { exampleInput, keepInput, sameInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import {
   ApiError,
@@ -74,6 +74,8 @@ export function EndpointDialog({
     [approved, setApproved] = useState(restored?.approved),
     [input, setInput] = useState<Params>(order?.input ?? {}),
     [run, setRun] = useState<RunView>(),
+    // What the response on screen was requested with.
+    [sent, setSent] = useState<Params>(),
     [followError, setFollowError] = useState(false);
   // The definitions the current values were typed for.
   const typedFor = useRef<Field[]>(restored?.fields ?? []);
@@ -82,8 +84,9 @@ export function EndpointDialog({
   const { container, target } = useFirstField();
   const entry = detail?.entry ?? e;
   const { title, subtitle } = headings(entry);
-  // Checking an unconfirmed request uses the price it was approved at, not the latest one.
+  // Checking an unconfirmed request uses the price and inputs it was approved with, not the latest.
   const priced = (order && approved) || entry;
+  const values = order?.input ?? input;
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
@@ -194,6 +197,7 @@ export function EndpointDialog({
       throw error;
     }
     settle(next);
+    setSent(next.input);
     await follow(result);
   }
   function start() {
@@ -283,17 +287,17 @@ export function EndpointDialog({
               }}
             >
               <DialogBody className="grid max-h-[55vh] min-w-0 gap-4 pt-1 text-sm">
-                {entry.identity && entry.identity.length > 1 && (
+                {priced.identity && priced.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}
-                    {entry.identity.join(t("、", ", "))}
+                    {priced.identity.join(t("、", ", "))}
                   </p>
                 )}
-                {entry.fields.map((f) => (
+                {priced.fields.map((f) => (
                   <Parameter
                     key={f.name}
                     field={f}
-                    value={input[f.name]}
+                    value={values[f.name]}
                     example={exampleInput(detail?.schema, f.name)}
                     // Wait for the live definition. An unconfirmed request can only be checked.
                     disabled={task.busy || !detail || !!order}
@@ -310,6 +314,14 @@ export function EndpointDialog({
                         "The last submission is still unconfirmed. Press Check this request. It will not place another.",
                       )}
                     </p>
+                  )}
+                  {run && sent && !sameInput(sent, input) && (
+                    <div className="grid min-w-0 gap-2">
+                      <span className="font-medium">
+                        {t("这次结果对应的参数", "Inputs of this response")}
+                      </span>
+                      <Json data={sent} />
+                    </div>
                   )}
                   {run && <ResultView run={run} />}
                   {followError && (

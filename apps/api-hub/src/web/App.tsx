@@ -47,9 +47,9 @@ type State = {
 };
 type Reload = () => Promise<void>;
 // A key change or toggle that is on its way, or the error of the last one.
-// Without a clear refusal, the change may have been saved.
-type Write = { busy: boolean; error?: string; unconfirmed?: boolean };
-type Save = (body: object) => Promise<void>;
+// `saved` tells from a fresh state whether the change arrived. The message stays until it did.
+type Write = { busy: boolean; error?: string; saved?: (c: State["connections"][number]) => boolean };
+type Save = (body: { key?: string | null; enabled: boolean }) => Promise<void>;
 export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const t = useLanguage(),
     [path, setPath] = useState(getCurrentAppPath),
@@ -61,38 +61,67 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   offsets.current = { offset, pendingOffset };
   const [state, setState] = useState<State>();
   const task = useTask();
-  const reload = async () => {
+  const read = async () => {
     const request = ++latest.current;
     const { offset, pendingOffset } = offsets.current;
     const next = await api<State>("state?offset=" + offset + "&pendingOffset=" + pendingOffset);
-    if (request !== latest.current) return;
+    if (request !== latest.current) return next;
     setState(next);
-    // The connections on screen are current again, whatever happened to an unconfirmed change.
-    setWrites((old) => Object.fromEntries(Object.entries(old).filter(([, write]) => !write.unconfirmed)));
+    setWrites((old) =>
+      Object.fromEntries(
+        Object.entries(old).filter(
+          ([gateway, write]) => !next.connections.some((c) => c.gateway === gateway && write.saved?.(c)),
+        ),
+      ),
+    );
     if (next.history.pendingOffset !== pendingOffset) setPendingOffset(next.history.pendingOffset);
+    return next;
+  };
+  const reload = async () => {
+    await read();
   };
   // Kept here because a write goes on after its dialog or page is closed. A later change to the
   // same platform must wait for it, or the two could arrive in the wrong order.
   const [writes, setWrites] = useState<Record<string, Write>>({});
-  const save = async (gateway: string, body: object) => {
+  const save = async (gateway: string, body: { key?: string | null; enabled: boolean }) => {
     const mark = (write: Write) => setWrites((old) => ({ ...old, [gateway]: write }));
+    const before = state?.connections.find((c) => c.gateway === gateway)?.revision;
+    // Reads the connections again before another change is allowed.
+    const confirm = async (error: string, saved: NonNullable<Write["saved"]>) => {
+      mark({ busy: true, error, saved });
+      const next = await read().catch(() => undefined);
+      setWrites((old) => (old[gateway] ? { ...old, [gateway]: { ...old[gateway], busy: false } } : old));
+      return !!next?.connections.some((c) => c.gateway === gateway && saved(c));
+    };
     mark({ busy: true });
     try {
       await api("connection", { gateway, ...body });
-      mark({ busy: false });
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
-        mark({ busy: false, error: error.message });
+        mark({
+          busy: false,
+          error: t("上次修改没有保存：", "The last change was not saved: ") + error.message,
+        });
         throw error;
       }
-      await reload().catch(() => undefined);
       const unclear = t(
-        "连接中断，不确定上次修改是否已保存。请刷新后以显示的状态为准。",
-        "The connection dropped, so the last change may or may not be saved. Refresh and go by the state shown.",
+        "连接中断，不确定上次修改是否已保存。如果刷新后仍有这条提示，请重新修改一次。",
+        "The connection dropped, so the last change may not be saved. If this stays after a refresh, make the change again.",
       );
-      mark({ busy: false, error: unclear, unconfirmed: true });
-      throw new Error(unclear);
+      // Connected looks the same with the old and the new key. Only the revision tells them apart.
+      const arrived = await confirm(unclear, (c) =>
+        body.key === undefined ? c.enabled === body.enabled : c.revision !== before,
+      );
+      if (!arrived) throw new Error(unclear);
+      return;
     }
+    await confirm(
+      t(
+        "修改已保存，但暂时读不到最新状态。请刷新。",
+        "The change was saved, but the state shown is old. Refresh.",
+      ),
+      () => true,
+    );
   };
   useEffect(() => subscribeToAppPath(setPath), []);
   useEffect(() => {
@@ -222,7 +251,11 @@ function Connection({
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() => send(() => save({ enabled: !c.enabled }), t("已更新", "Updated"))}
+            onClick={() =>
+              task.run(async () => {
+                await save({ enabled: !c.enabled });
+              })
+            }
           >
             {c.enabled ? t("停用", "Disable") : t("启用", "Enable")}
           </Button>
@@ -250,24 +283,21 @@ function Connection({
       {c.error && <p role="alert">{c.error}</p>}
       <Notice task={task} />
       {/* The dialog shows its own error while it is open. */}
-      {write?.error && !editing && !task.error && (
+      {write?.error && !write.busy && !editing && !task.error && (
         <p role="alert" className="text-destructive">
-          {(write.unconfirmed ? "" : t("上次修改没有保存：", "The last change was not saved: ")) +
-            write.error}
+          {write.error}
         </p>
       )}
-      {editing && <KeyDialog item={c} reload={reload} save={save} onClose={() => setEditing(false)} />}
+      {editing && <KeyDialog item={c} save={save} onClose={() => setEditing(false)} />}
     </section>
   );
 }
 function KeyDialog({
   item: c,
-  reload,
   save: write,
   onClose,
 }: {
   item: State["connections"][number];
-  reload: Reload;
   save: Save;
   onClose: () => void;
 }) {
@@ -284,11 +314,10 @@ function KeyDialog({
       open.current = false;
     };
   }, []);
-  const save = (body: object) =>
+  const save = (body: Parameters<Save>[0]) =>
     task.run(async () => {
       await write(body);
       setKey("");
-      await reload();
       if (open.current) onClose();
     });
   return (

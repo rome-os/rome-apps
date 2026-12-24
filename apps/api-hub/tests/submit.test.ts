@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RomeAppApiRequest, RomeAppContext } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api";
 import { setAccount } from "../src/lib/accounts";
-import { search, searchSchema, upsert } from "../src/lib/catalog";
+import { connections, search, searchSchema, upsert } from "../src/lib/catalog";
 import { budget, decisions } from "../src/lib/budget";
 import { monid } from "../src/lib/monid";
 import { find, history, quoteOf, unpack } from "../src/lib/runs";
@@ -18,7 +18,7 @@ import {
   submitOrder,
   unresolvedOrder,
 } from "../src/web/submit";
-import { keepInput } from "../src/web/result";
+import { keepInput, sameInput } from "../src/web/result";
 import type { Field } from "../src/lib/types";
 import { testDb } from "./sqlite";
 
@@ -489,4 +489,19 @@ test("a corrected query finds the same routes as the correct one", async () => {
   expect(typo.corrected).toBe("youtube subtitles");
   expect(typo.results.map((r) => r.name)).toEqual(["/youtube/b"]);
   expect((await find("yt subtitles")).results.map((r) => r.name)).toEqual(["/youtube/b"]);
+});
+
+test("a connection shows whether its key changed, but not for a toggle", () => {
+  const revision = () => connections(db()).find((c) => c.gateway === "treg")?.revision;
+  const first = revision();
+  setAccount(db(), "treg", undefined, false);
+  expect(revision()).toBe(first);
+  setAccount(db(), "treg", "another-provider-test-only", true);
+  expect(revision()).not.toBe(first);
+});
+
+test("inputs are the same in any order", () => {
+  expect(sameInput({ a: 1, b: [2] }, { b: [2], a: 1 })).toBe(true);
+  expect(sameInput({ a: 1 }, { a: 2 })).toBe(false);
+  expect(sameInput({ a: 1 }, {})).toBe(false);
 });

@@ -75,6 +75,10 @@ describe("search words", () => {
     expect(words("ig analytics")).toEqual(words("instagram analytics"));
     expect(words("yt 热门")).toEqual(words("youtube 热门"));
     expect(words("tt songs")).toEqual(words("tiktok songs"));
+    expect(words("ig直播")).toEqual(words("instagram 直播"));
+    expect(words("yt 下载")).toEqual(words("youtube 下载"));
+    expect(words("ig products")).toEqual(words("instagram products"));
+    expect(words("yt news")).toEqual(words("youtube news"));
     for (const verb of ["search", "find", "lookup"])
       expect(words(verb + " yt subtitles")).toEqual([verb, "youtube", "subtitles"]);
   });
