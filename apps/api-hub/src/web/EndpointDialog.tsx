@@ -327,6 +327,14 @@ export function EndpointDialog({
                     </div>
                   )}
                   {run && <ResultView run={run} />}
+                  {run?.status === "unknown" && !task.busy && (
+                    <p role="alert">
+                      {t(
+                        "这次调用的结果未知，但可能已经扣费。再次运行会重新提交并可能再扣一次，请先到“记录”页或平台核对。",
+                        "The outcome of this call is unknown, but it may have been billed. Running again submits a new request and can be billed again, so check Activity or the provider first.",
+                      )}
+                    </p>
+                  )}
                   {followError && (
                     <p role="alert">
                       {t(
