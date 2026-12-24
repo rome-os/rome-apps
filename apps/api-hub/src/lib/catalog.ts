@@ -8,7 +8,8 @@ import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix
 import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
-import { words, related } from "./terms.js";
+import { isTask, words, related } from "./terms.js";
+import { alternatives, correct, correctable } from "./expand.js";
 
 const day = 86400000;
 const adapters = {
@@ -26,20 +27,23 @@ export function upsert(db: DrizzleDb, entries: Endpoint[], now = Date.now()) {
         const { routeId, gateway } = entry;
         const old = tx.select().from(endpoints).where(eq(endpoints.routeId, routeId)).get();
         const same = old && JSON.stringify(old.entry) === JSON.stringify(entry);
-        if (same) {
-          tx.update(endpoints).set({ updated: now }).where(eq(endpoints.routeId, routeId)).run();
-          continue;
-        }
         const { rowid } = tx
           .insert(endpoints)
           .values({ routeId, gateway, entry, updated: now })
-          .onConflictDoUpdate({ target: endpoints.routeId, set: { entry, updated: now } })
+          .onConflictDoUpdate({
+            target: endpoints.routeId,
+            set: same ? { updated: now } : { entry, updated: now },
+          })
           .returning({ rowid: endpoints.rowid })
           .get();
-        const terms = (e: Endpoint) => [...primary(e), ...words(e.description)].join(" ");
-        if (old && terms(old.entry) === terms(entry)) continue;
+        const terms = [...primary(entry), ...words(entry.description)].join(" ");
+        // Compare what is stored. An update to this app can index the same listing differently.
+        const indexed = tx.get<{ terms: string }>(
+          sql`select terms from api_hub__search where rowid=${rowid}`,
+        );
+        if (indexed?.terms === terms) continue;
         tx.run(sql`delete from api_hub__search where rowid=${rowid}`);
-        tx.run(sql`insert into api_hub__search(rowid,terms) values(${rowid},${terms(entry)})`);
+        tx.run(sql`insert into api_hub__search(rowid,terms) values(${rowid},${terms})`);
       }
     },
     { behavior: "immediate" },
@@ -88,6 +92,9 @@ export function connections(db: DrizzleDb) {
       gateway,
       configured: !!a?.encrypted,
       enabled: a?.enabled ?? true,
+      // Changes with every new or removed key. It says nothing about the key itself.
+      revision: a?.revision,
+      change: a?.change ?? null,
       updated: meta?.updated,
       error: meta?.error,
       count,
@@ -216,6 +223,8 @@ export type Candidate = Endpoint & {
   uses: number;
   exact: boolean;
   matches: number;
+  // Words found as typed, not through a synonym.
+  directHits: number;
   primaryHits: number;
   relatedPlatform?: string;
   availability: string;
@@ -228,6 +237,7 @@ function relevance(a: Candidate, b: Candidate) {
     Number(!!a.relatedPlatform) - Number(!!b.relatedPlatform) ||
     b.matches - a.matches ||
     Number(b.exact) - Number(a.exact) ||
+    b.directHits - a.directHits ||
     b.primaryHits - a.primaryHits
   );
 }
@@ -301,11 +311,34 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
   return ranked;
 }
 
+const subjectNames = [
+  "douyin",
+  "tiktok",
+  "instagram",
+  "xiaohongshu",
+  "youtube",
+  "bilibili",
+  "reddit",
+  "twitter",
+  "kuaishou",
+  "seedance",
+  "seedream",
+];
+// The catalog itself is the dictionary, so new services need no maintenance here.
+function vocabulary(db: DrizzleDb) {
+  const counts = new Map(subjectNames.map((name) => [name, 1]));
+  for (const { terms } of db.all<{ terms: string }>(sql`select terms from api_hub__search`))
+    for (const word of terms.split(" ")) counts.set(word, (counts.get(word) ?? 0) + 1);
+  return counts;
+}
 function local(db: DrizzleDb, tokens: string[], args: Search) {
   const alternate = related(tokens);
   const f = args.filters;
-  const terms = [...tokens, ...(alternate ? [alternate] : [])];
-  const needle = terms.map((t) => '"' + t + '"*').join(" OR ");
+  const literal = tokens.map((t) => '"' + t + '"*').join(" OR ");
+  const wider = [
+    ...(alternate ? ['"' + alternate + '"*'] : []),
+    ...tokens.flatMap(alternatives).map((t) => '"' + t + '"'),
+  ].join(" OR ");
   const filter = Object.entries(f ?? {}).map(([k, v]) => {
     if (v === undefined) return sql.raw("");
     const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
@@ -316,60 +349,139 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     }
     return sql` and ${match}`;
   });
-  const rows = db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
+  const lookup = (needle: string, limit: number, offset: number) =>
+    db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
  (select count(*) from api_hub__runs r where r.route_id=e.route_id and r.status='ok' and r.completed>=${Date.now() - 30 * day}) as uses
  from api_hub__search join api_hub__endpoints e on e.rowid=api_hub__search.rowid
  where api_hub__search match ${needle} and e.gateway not in
  (select gateway from api_hub__accounts where enabled=0) ${sql.join(filter, sql.raw(""))}
- order by rank,e.route_id limit 501`);
+ order by rank,e.route_id limit ${limit} offset ${offset}`);
+  // A named platform limits the candidates before they are counted. Otherwise a large catalog
+  // fills every place with other platforms, and all of them are dropped below.
+  const subjects = tokens.filter((t) => subjectNames.includes(t));
+  // The platform that was asked for fills the places first, and a related one only what is left.
+  const asked = subjects.map((t) => '"' + t + '"').join(" OR ");
+  // The index also holds descriptions, but only a route's own names say which platform it is for.
+  type Scope = { needle: string; fits: (core: string[]) => boolean };
+  const isAsked = (core: string[]) => subjects.some((t) => core.includes(t));
+  const scopes: Scope[] = !subjects.length
+    ? [{ needle: "", fits: () => true }]
+    : [
+        { needle: `(${asked})`, fits: isAsked },
+        ...(alternate
+          ? [
+              {
+                needle: `"${alternate}"`,
+                fits: (core: string[]) => core.includes(alternate) && !isAsked(core),
+              },
+            ]
+          : []),
+      ];
+  const typed = tokens.map((t) => '"' + t + '"*').join(" AND ");
+  const every = tokens
+    .map((t) => {
+      const others = [...alternatives(t), ...(alternate && subjects.includes(t) ? [alternate] : [])];
+      return "(" + ['"' + t + '"*', ...others.map((o) => '"' + o + '"')].join(" OR ") + ")";
+    })
+    .join(" AND ");
+  // Beside a platform, the other words say what is wanted. The platform alone matches all its routes.
+  const wanted = subjects.length ? tokens.filter((t) => !subjects.includes(t)) : [];
+  const wantedTyped = wanted.map((t) => '"' + t + '"*').join(" OR ");
+  const wantedAny = [
+    ...wanted.map((t) => '"' + t + '"*'),
+    ...wanted.flatMap(alternatives).map((t) => '"' + t + '"'),
+  ].join(" OR ");
+  // Each step only fills the places that the better ones leave free: every word as typed, every
+  // word or a synonym, some of the words, and then only synonyms or a platform.
+  const rows: { e: Endpoint; core: string[]; uses: number; updated: number }[] = [];
+  const size = 501;
+  for (const { needle: scope, fits } of scopes) {
+    const better: string[] = [];
+    for (const step of [typed, every, wantedTyped, wantedAny, literal, wider]) {
+      if (!step || rows.length >= size) continue;
+      const within = scope ? `(${step}) AND ${scope}` : step;
+      const needle = better.length ? `(${within}) NOT (${better.map((b) => `(${b})`).join(" OR ")})` : within;
+      better.push(step);
+      // Routes that do not fit take no place, so read on until there are enough or no more.
+      for (let offset = 0; rows.length < size; offset += size) {
+        const batch = lookup(needle, size, offset);
+        for (const { entry, uses, updated } of batch) {
+          const e: Endpoint = JSON.parse(entry);
+          const core = primary(e);
+          if (rows.length < size && fits(core)) rows.push({ e, core, uses, updated });
+        }
+        if (batch.length < size) break;
+      }
+    }
+  }
   const limited = rows.length > 500;
-  const items = rows.slice(0, 500).flatMap(({ entry, uses, updated }) => {
-    const e: Endpoint = JSON.parse(entry);
-    const core = primary(e),
-      all = [...core, ...words(e.description)];
-    const matches = (set: string[]) => tokens.filter((t) => set.some((w) => w.startsWith(t))).length;
+  const items = rows.slice(0, 500).map(({ e, core, uses, updated }) => {
+    const all = [...core, ...words(e.description)];
+    const direct = (set: string[], t: string) => set.some((w) => w.startsWith(t));
+    // A synonym finds a route. The words actually typed still rank it first.
+    const matches = tokens.filter(
+      (t) => direct(all, t) || alternatives(t).some((other) => all.includes(other)),
+    ).length;
+    const directHits = tokens.filter((t) => direct(all, t)).length;
+    const primaryHits = tokens.filter((t) => direct(core, t)).length;
     const relatedPlatform =
       alternate && core.includes(alternate) && !core.includes(alternate === "tiktok" ? "douyin" : "tiktok")
         ? alternate
         : undefined;
-    const subjects = tokens.filter((t) =>
-      [
-        "douyin",
-        "tiktok",
-        "instagram",
-        "xiaohongshu",
-        "youtube",
-        "bilibili",
-        "reddit",
-        "twitter",
-        "kuaishou",
-        "seedance",
-        "seedream",
-      ].includes(t),
-    );
-    if (subjects.length && !subjects.some((s) => core.includes(s)) && !relatedPlatform) return [];
-    return [{ entry: e, uses, updated, primaryHits: matches(core), matches: matches(all), relatedPlatform }];
+    return { entry: e, uses, updated, primaryHits, matches, directHits, relatedPlatform };
   });
   return { items, limited };
+}
+// Public words that may be sent to a catalog. They are known, so they are never treated as typos.
+const lookupWord =
+  /^(douyin|tiktok|xiaohongshu|bilibili|youtube|twitter|reddit|instagram|google|kuaishou|flux|schnell|seedance|seedream|music|whisper|image|video|text|audio|transcription|search|profile|posts|comments|detail|note|transcript|stats|[0-9]{1,2})$/;
+const synonymLookups = new WeakMap<DrizzleDb, Map<string, number>>();
+function askedBefore(db: DrizzleDb) {
+  const asked = synonymLookups.get(db) ?? new Map<string, number>();
+  synonymLookups.set(db, asked);
+  return asked;
 }
 export type Decision = (e: Endpoint) => Pick<Candidate, "availability" | "decisionHint" | "approvalReason">;
 export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   publicInput(args.query);
   if (/https?:\/\/|@/i.test(args.query))
     throw new RequestError("Search by topic, without private links or addresses.");
-  const tokens = words(args.query).slice(0, 12);
-  if (!tokens.length) throw new RequestError("Enter search terms.");
+  const typed = words(args.query).slice(0, 12);
+  if (!typed.length) throw new RequestError("Enter search terms.");
+  function effective() {
+    // Reading every indexed word is slow, so do it only for a word that nothing starts with.
+    const unknown = (word: string) =>
+      correctable(word) &&
+      !lookupWord.test(word) &&
+      !isTask(word) &&
+      !db.get(sql`select 1 from api_hub__search where api_hub__search match ${'"' + word + '"*'} limit 1`);
+    let dictionary: Map<string, number> | undefined;
+    const fixed = typed.map((word) =>
+      unknown(word) ? correct(word, (dictionary ??= vocabulary(db))) : word,
+    );
+    // A corrected word can show that the word before it abbreviates a platform.
+    return fixed.join(" ") === typed.join(" ") ? typed : words(fixed.join(" "));
+  }
+  let tokens = effective();
   let rows = local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
-  const subjects = tokens.filter((s) =>
-    /^(douyin|tiktok|xiaohongshu|bilibili|youtube|twitter|reddit|instagram|google|kuaishou|flux|schnell|seedance|seedream|music|whisper|image|video|text|audio|transcription|search|profile|posts|comments|detail|note|transcript|stats|[0-9]{1,2})$/.test(
-      s,
-    ),
-  );
-  if (!args.offset && subjects.length) {
+  const known = tokens.filter((t) => lookupWord.test(t));
+  // If nothing recent from a platform matches, a word that is not one of them is looked up there through
+  // a synonym that is.
+  const lookups = (g: Gateway) => {
+    const fresh = (r: { matches: number; updated: number }) =>
+      r.matches === tokens.length && Date.now() - r.updated < day;
+    if (rows.items.some((r) => r.entry.gateway === g && fresh(r))) return known;
+    const synonym = (t: string) => alternatives(t).find((s) => lookupWord.test(s)) ?? [];
+    return [...new Set(tokens.flatMap((t) => (lookupWord.test(t) ? t : synonym(t))))];
+  };
+  let loaded = false;
+  if (!args.offset) {
     await Promise.all(
       gateways.map(async (g) => {
+        const subjects = lookups(g);
+        if (!subjects.length) return;
         if (
           g === "fal" &&
           subjects.some((t) =>
@@ -380,24 +492,47 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         if ((args.filters?.gateway && g !== args.filters.gateway) || account(db, g)?.enabled === false)
           return;
         if (
+          // A synonym hit does not show that the words typed were ever looked up.
           rows.items.some(
-            (r) => r.entry.gateway === g && r.matches === tokens.length && Date.now() - r.updated < day,
+            (r) => r.entry.gateway === g && r.directHits === tokens.length && Date.now() - r.updated < day,
           )
         )
           return;
         const family = subjects.find((s) => /^(seedance|seedream|whisper)$/.test(s));
         const q = family ?? subjects.slice(0, 3).join(" ");
-        try {
+        const viaSynonym = subjects.length > known.length;
+        // A synonym that found nothing would be looked up on every search. A failed lookup is not
+        // remembered, so a platform is asked again as soon as it recovers.
+        const asked = askedBefore(db);
+        const ask = async (q: string) => {
+          if (viaSynonym && Date.now() - (asked.get(g + ":" + q) ?? 0) < day) return;
           await load(db, g, q);
+          loaded = true;
+          if (viaSynonym) asked.set(g + ":" + q, Date.now());
+        };
+        try {
+          await ask(q);
+          // The synonym can also narrow the lookup too far. Then ask with the known words alone.
+          if (viaSynonym && known.length && !family) {
+            const found = local(db, tokens, args).items.some(
+              (r) => r.entry.gateway === g && r.matches === tokens.length,
+            );
+            if (!found) await ask(known.slice(0, 3).join(" "));
+          }
         } catch {
           issues.push(g);
         }
       }),
     );
+  }
+  if (loaded) {
+    // New listings can add words. Later pages read them too, so this page must agree.
+    tokens = effective();
     rows = local(db, tokens, args);
   }
+  const corrected = tokens.join(" ") !== typed.join(" ") ? tokens.join(" ") : undefined;
   function candidate(
-    r: Pick<Candidate, "matches" | "primaryHits" | "uses" | "relatedPlatform">,
+    r: Pick<Candidate, "matches" | "directHits" | "primaryHits" | "uses" | "relatedPlatform">,
     e: Endpoint,
   ): Candidate {
     const hint = decision(e);
@@ -408,6 +543,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         (label) => words(label).join(" ") === tokens.join(" "),
       ),
       matches: r.matches,
+      directHits: r.directHits,
       primaryHits: r.primaryHits,
       uses: r.uses,
       relatedPlatform: r.relatedPlatform,
@@ -459,16 +595,22 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     try {
       const key = credential(db, "fal");
       if (key) {
-        const prices = await falPrices(models.map((e) => e.nativeId), key);
+        const prices = await falPrices(
+          models.map((e) => e.nativeId),
+          key,
+        );
         for (const e of models) Object.assign(e, prices.get(e.nativeId));
       }
     } catch {
       issues.push("fal pricing");
     }
   }
+  const total = biller === undefined ? items.length : matches.length;
   return {
     results,
-    nextOffset: (biller === undefined ? items.length : matches.length) > next ? next : null,
+    corrected,
+    total,
+    nextOffset: total > next ? next : null,
     issues: [...new Set(issues)],
     limited: rows.limited,
   };

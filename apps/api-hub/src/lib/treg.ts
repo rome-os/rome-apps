@@ -223,6 +223,7 @@ export function treg(value: unknown): Endpoint {
         ? "Read " + operation(local).replaceAll(".", " ") + " using " + identity.join(" or ") + "."
         : "No summary supplied by treg."),
     provider: r.kind === "routed" ? "dynamic" : provider,
+    providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
     biller: "treg / upstream key",
     ...rate,
     priceBasis,

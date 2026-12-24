@@ -19,6 +19,8 @@ export type Endpoint = {
   operation: string;
   // The provider named by the catalog can be a reseller. Never infer the operator from a model brand.
   provider: string;
+  // Display name from the catalog. Never used for matching, billing or approval.
+  providerName?: string;
   inferenceProvider?: string | null;
   biller: string;
   model?: string;

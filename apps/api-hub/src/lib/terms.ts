@@ -1,3 +1,5 @@
+import { alternatives } from "./expand.js";
+
 // Match Latin aliases as whole words, including next to Chinese text.
 // Keep this small vocabulary local to each independently packaged app.
 const terms: [RegExp, string][] = [
@@ -23,6 +25,22 @@ const terms: [RegExp, string][] = [
   [/字幕|逐字稿|文案提取/g, "transcript"],
   [/用户资料|用户主页|个人主页|主页/g, "profile"],
   [/用户|作者/g, "user"],
+  [/文字转语音|语音合成/g, "text to speech"],
+  [/账号|帐号|博主|达人/g, "user"],
+  [/回复/g, "comments"],
+  [/粉丝/g, "followers"],
+  [/热榜|热搜|热门/g, "trending"],
+  [/图片|照片/g, "image"],
+  [/音乐|歌曲/g, "music"],
+  [/直播/g, "live"],
+  [/文章/g, "article"],
+  [/商品/g, "product"],
+  [/新闻/g, "news"],
+  [/天气/g, "weather"],
+  [/翻译/g, "translate"],
+  [/下载/g, "download"],
+  [/信息/g, "info"],
+  [/生成/g, "generate"],
   [/搜索|搜寻|搜尋|(?:^|\s)搜(?=\s|$)/g, "search"],
 ];
 
@@ -37,7 +55,9 @@ const shortNames = new Map([
   ["x", "twitter"],
 ]);
 const task =
-  /^(?:videos?|notes?|comments?|posts?|details?|transcripts?|profiles?|users?|search|channels?|reels?|hashtags?)$/i;
+  /^(?:videos?|notes?|comments?|posts?|details?|transcripts?|profiles?|users?|search|channels?|reels?|hashtags?|followers?|images?|stats|trending|music|live|downloads?|products?|news|weather|translate|generate)$/i;
+// A synonym of a task word marks a platform abbreviation just as well.
+export const isTask = (word: string) => [word, ...alternatives(word.toLowerCase())].some((w) => task.test(w));
 
 export function catalogQuery(query: string) {
   let text = query.normalize("NFKC");
@@ -48,10 +68,10 @@ export function catalogQuery(query: string) {
     .trim()
     .split(/\s+/);
   // Keep ambiguous tokens literal outside a leading platform or "search <platform>".
-  const index = words[0]?.toLowerCase() === "search" ? 1 : 0;
+  const index = ["search", ...alternatives("search")].includes(words[0]?.toLowerCase() ?? "") ? 1 : 0;
   const platform = shortNames.get(words[index]?.toLowerCase() ?? "");
   const next = words[index + 1];
-  if (platform && (!next || task.test(next))) words[index] = platform;
+  if (platform && (!next || isTask(next))) words[index] = platform;
   return words.join(" ") || query;
 }
 

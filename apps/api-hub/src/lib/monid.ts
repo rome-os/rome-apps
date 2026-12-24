@@ -332,6 +332,7 @@ export function monid(value: unknown, live = false): Endpoint {
         ? "Read " + operation(path).replaceAll(".", " ") + " using " + policy.fields[0]!.name + "."
         : "No summary supplied by Monid."),
     provider,
+    providerName: text(r.providerDisplayName) || undefined,
     platformBillingConfirmed,
     biller: platformBillingConfirmed
       ? monidPlatformBiller

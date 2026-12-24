@@ -1,17 +1,19 @@
 import { z, type RomeAppApiHandler, type RomeAppContext } from "@rome-os/app-runtime";
 import { setAccount, testKey } from "../lib/accounts.js";
 import { budget, decisions, savePolicy } from "../lib/budget.js";
-import { search, searchSchema, connections, inspect, synchronize } from "../lib/catalog.js";
+import { search, searchSchema, connections, synchronize } from "../lib/catalog.js";
 import { RequestError, id, message, dollars } from "../lib/common.js";
 import {
   call,
-  callSchema,
+  dashboardCallSchema,
+  inspectForDashboard,
   routeSchema,
   getRun,
   history,
   resolveApproval,
   retire,
   settle,
+  refuse,
 } from "../lib/runs.js";
 import { waitingForRome } from "../lib/approvals.js";
 import { gateways } from "../lib/types.js";
@@ -51,17 +53,34 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
         switch (route) {
           case "search":
             return Response.json(await search(db, searchSchema.parse(args), decisions(db)));
-          case "inspect":
-            return Response.json(await inspect(db, routeSchema.parse(args).routeId));
-          case "call":
-            return Response.json(await call(db, callSchema.parse(args), "ui"));
+          case "inspect": {
+            const found = await inspectForDashboard(db, routeSchema.parse(args).routeId);
+            const { availability } = decisions(db)(found.entry);
+            return Response.json({ ...found, availability });
+          }
+          case "call": {
+            const order = dashboardCallSchema.parse(args);
+            try {
+              return Response.json(await call(db, order, "ui"));
+            } catch (e) {
+              if (order.dryRun || !order.requestId || !refuse(db, order.requestId)) throw e;
+              const status = e instanceof RequestError ? e.status : 500;
+              return Response.json({ error: message(e), unsent: true }, { status });
+            }
+          }
           case "get_run":
             return Response.json(await getRun(db, z.strictObject({ runId: id }).parse(args).runId));
           case "connection": {
             const v = z
-              .strictObject({ gateway, key: secret.nullable().optional(), enabled: z.boolean() })
+              .strictObject({
+                gateway,
+                key: secret.nullable().optional(),
+                enabled: z.boolean(),
+                id: id.optional(),
+                after: z.string().nullable().optional(),
+              })
               .parse(args);
-            setAccount(db, v.gateway, v.key, v.enabled);
+            setAccount(db, v.gateway, v.key, v.enabled, { id: v.id, after: v.after });
             if (v.key && v.enabled)
               await ctx.runAction("api-hub:sync", {}, { detached: true }).catch(() => undefined);
             break;

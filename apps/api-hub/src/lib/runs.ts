@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
-import { accounts, runs, type Run } from "../db/schema.js";
+import { accounts, runs, type Run, refusals } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
@@ -33,7 +33,9 @@ export const callSchema = routeSchema.extend({
     .describe("Require approval even if the current price qualifies for automatic execution."),
   maxCostUsd: dollars.optional(),
 });
-type Call = z.infer<typeof callSchema>;
+// The dashboard sends back the quote it displayed, so nothing else can be submitted.
+export const dashboardCallSchema = callSchema.extend({ quote: z.string().length(64).optional() });
+type Call = z.infer<typeof dashboardCallSchema>;
 export const approvalTtl = 15 * 60000;
 // A lost response and an abandoned submission both leave the charge unknown.
 const interruptedSubmission = {
@@ -52,6 +54,10 @@ function clean(db: DrizzleDb, now = Date.now()) {
   db.update(runs)
     .set({ output: null })
     .where(and(isNotNull(runs.output), lt(runs.completed, now - 86400000)))
+    .run();
+  // No request is still under way after this long.
+  db.delete(refusals)
+    .where(lt(refusals.created, now - 7 * 86400000))
     .run();
 }
 export function find(db: DrizzleDb, runId: string) {
@@ -181,17 +187,86 @@ export async function resolveApproval(db: DrizzleDb, runId: string, approve: boo
 function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
+// The terms a guardian sees: price, inputs and who runs and bills the call.
+// Stored approvals hash this list with the policy, so its layout must survive an upgrade.
+function termsOf(e: Endpoint) {
+  return [
+    e.routeId,
+    e.operation,
+    e.model,
+    e.version,
+    e.provider,
+    e.biller,
+    e.method,
+    e.priceUsd,
+    e.unit,
+    ...(e.priceBasis ? [e.priceBasis] : []),
+    // Property and choice order are not part of the approved contract.
+    e.fields.map((f) => ({ ...f, enum: canonicalEnum(f.enum) })).sort((a, b) => a.name.localeCompare(b.name)),
+    e.identity,
+    e.fixed,
+    e.platformBillingConfirmed,
+    e.limitations,
+  ];
+}
+export const quoteOf = (e: Endpoint) => fingerprint(termsOf(e));
+// What the dashboard shows and sends back. Another key can mean another account, so it is included.
+const displayed = (e: Endpoint, revision?: string) => fingerprint([quoteOf(e), revision, e.supported]);
+export async function inspectForDashboard(db: DrizzleDb, routeId: string) {
+  const revision = account(db, current(db, routeId).gateway)?.revision;
+  const found = await inspect(db, routeId);
+  return { ...found, quote: displayed(found.entry, revision) };
+}
 function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
   if (previous && previous.digest !== digest)
     throw new RequestError("This request ID was already used for different parameters.", 409);
+  if (!previous && db.select().from(refusals).where(eq(refusals.requestId, requestId)).get())
+    throw new RequestError("This request was already refused. Run it again.", 409);
   return previous;
 }
-export async function call(
+type CallOptions = { approvalId?: string; root?: string; replaying?: boolean };
+// Requests that are being checked but are not stored yet, by request ID.
+const checking = new Map<string, Promise<void>>();
+// After a lost response, a retry can arrive while the first attempt is still reading the live
+// price. It waits until that attempt is stored or refused, so a refusal means nothing was sent.
+export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", options: CallOptions = {}) {
+  const { requestId } = args;
+  if (args.dryRun || !requestId || options.approvalId)
+    return submit(db, args, source, options, () => undefined);
+  while (checking.has(requestId)) await checking.get(requestId);
+  let release = () => {};
+  const turn = new Promise<void>((resolve) => (release = resolve));
+  checking.set(requestId, turn);
+  const settled = () => {
+    if (checking.get(requestId) === turn) checking.delete(requestId);
+    release();
+  };
+  try {
+    return await submit(db, args, source, options, settled);
+  } finally {
+    settled();
+  }
+}
+// Settles that a request was never sent, unless it was or still can be. If it is delivered late,
+// it is refused then too, because the guardian may have placed the order again meanwhile.
+export function refuse(db: DrizzleDb, requestId: string) {
+  if (checking.has(requestId)) return false;
+  return db.transaction(
+    (tx) => {
+      if (tx.select().from(runs).where(eq(runs.requestId, requestId)).get()) return false;
+      tx.insert(refusals).values({ requestId, created: Date.now() }).onConflictDoNothing().run();
+      return true;
+    },
+    { behavior: "immediate" },
+  );
+}
+async function submit(
   db: DrizzleDb,
   args: Call,
   source: "ui" | "agent",
-  { approvalId, root, replaying }: { approvalId?: string; root?: string; replaying?: boolean } = {},
+  { approvalId, root, replaying }: CallOptions,
+  settled: () => void,
 ) {
   const { routeId, input, requestId, dryRun, maxCostUsd } = args;
   const digest = fingerprint([
@@ -211,6 +286,10 @@ export async function call(
   const revision = account(db, route.gateway)?.revision;
   const key = credential(db, route.gateway, !dryRun, revision);
   const { entry: e } = await inspect(db, routeId);
+  const terms = displayed(e, revision);
+  // Compare first, so that a new required input is not reported against an outdated form.
+  if (args.quote !== undefined && args.quote !== terms)
+    throw new RequestError("The price or terms changed. Review them before running.", 409);
   validate(e, input);
   const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
   const initial = check(e, budget(db), args.approvalOnly);
@@ -220,6 +299,7 @@ export async function call(
     return {
       status: "preview" as const,
       entry: e,
+      quote: terms,
       decision: exceeds ? { ...initial, allowed: false, auto: false, reason } : initial,
       configured: !!key,
     };
@@ -235,27 +315,7 @@ export async function call(
         throw new RequestError("Connection changed. Preview again.");
       const state = budget(db);
       const decision = check(e, state, args.approvalOnly);
-      const quote = fingerprint([
-        e.routeId,
-        e.operation,
-        e.model,
-        e.version,
-        e.provider,
-        e.biller,
-        e.method,
-        e.priceUsd,
-        e.unit,
-        ...(e.priceBasis ? [e.priceBasis] : []),
-        // Property and choice order are not part of the approved contract.
-        e.fields
-          .map((f) => ({ ...f, enum: canonicalEnum(f.enum) }))
-          .sort((a, b) => a.name.localeCompare(b.name)),
-        e.identity,
-        e.fixed,
-        e.platformBillingConfirmed,
-        e.limitations,
-        state.policy,
-      ]);
+      const quote = fingerprint([...termsOf(e), state.policy]);
       if (!decision.allowed) throw new RequestError(decision.reason);
       const now = Date.now();
       if (approvalId) {
@@ -319,6 +379,7 @@ export async function call(
     },
     { behavior: "immediate" },
   );
+  settled();
   if (!send) return created && root ? { ...info(row), newApproval: true } : info(row);
   let result: Outcome;
   try {

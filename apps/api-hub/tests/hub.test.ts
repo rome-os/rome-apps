@@ -235,9 +235,147 @@ test.each([null, "replacement-key"])("a toggle preserves a concurrent key change
   const initial = account(db(), "monid");
   expect((await api("connection", { gateway: "monid", enabled: true })).ok).toBe(true);
   expect(changed).toBeDefined();
-  expect(account(db(), "monid")).toEqual({ ...changed, enabled: true });
+  expect(account(db(), "monid")).toEqual({ ...changed, enabled: true, change: expect.any(String) });
   expect(account(db(), "monid")!.revision).not.toBe(initial!.revision);
   expect(credential(db(), "monid")).toBe(next ?? undefined);
+});
+test("a key or toggle that arrives late cannot undo a newer change", async () => {
+  setup();
+  const last = () => connections(db()).find((c) => c.gateway === "monid")!;
+  const change = async (body: object) =>
+    (await api("connection", { gateway: "monid", enabled: true, ...body })).status;
+  const first = last().change;
+  expect(await change({ key: "newer-test-key", after: first })).toBe(200);
+  expect(await change({ key: "delayed-test-key", after: first })).toBe(409);
+  expect(credential(db(), "monid")).toBe("newer-test-key");
+  // The same enabled state and key can come back. A late toggle still belongs to the earlier one.
+  const { revision } = last();
+  expect(await change({ enabled: false, after: last().change })).toBe(200);
+  const disabled = last().change;
+  expect(await change({ after: disabled })).toBe(200);
+  expect(await change({ enabled: false, after: last().change })).toBe(200);
+  expect(await change({ after: disabled })).toBe(409);
+  expect(last()).toMatchObject({ enabled: false, revision });
+  // A platform that was never connected has no change yet.
+  const connect = () => api("connection", { gateway: "fal", key: "fal-test-key", enabled: true, after: null });
+  expect((await connect()).ok).toBe(true);
+  expect((await connect()).status).toBe(409);
+});
+test("a synonym that may leave the instance is looked up when nothing local matches", async () => {
+  fetcher.mockImplementation(async (url: string) =>
+    Response.json(String(url).includes("monid") ? { items: [], cursor: null } : { results: [], models: [] }),
+  );
+  await search(db(), searchSchema.parse({ query: "subtitles myprivateword" }), decisions(db()));
+  const asked = fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("q=transcript"));
+  expect(asked.length).toBeGreaterThan(0);
+  for (const word of ["subtitles", "myprivateword"])
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes(word))).toBe(false);
+});
+test("a platform that was down is asked again for a synonym once it recovers", async () => {
+  let down = true;
+  const listing = { ...contract, provider: "acme", endpoint: "/video/transcript", description: "Transcript" };
+  fetcher.mockImplementation(async (url: string) => {
+    if (String(url).includes("monid"))
+      return down ? new Response("", { status: 503 }) : Response.json({ items: [listing], cursor: null });
+    const tool = { ...routed, id: "acme.video.transcript", provider: "acme", kind: "data" };
+    return Response.json({ results: [tool], models: [] });
+  });
+  const find = () => search(db(), searchSchema.parse({ query: "subtitles" }), decisions(db()));
+  const platforms = (page: Awaited<ReturnType<typeof find>>) => page.results.map((r) => r.gateway).sort();
+  expect(platforms(await find())).toEqual(["treg"]);
+  down = false;
+  expect(platforms(await find())).toEqual(["monid", "treg"]);
+  // Nothing is left to look up, so another search asks nobody.
+  const before = fetcher.mock.calls.length;
+  expect(platforms(await find())).toEqual(["monid", "treg"]);
+  expect(fetcher.mock.calls.length).toBe(before);
+});
+test("a synonym that narrows a lookup too far falls back to the known words", async () => {
+  const listing = { ...contract, endpoint: "/youtube-subtitles", description: "YouTube subtitles" };
+  // This catalog wants every word to match.
+  fetcher.mockImplementation(async (url: string) => {
+    const q = new URL(url).searchParams.get("q");
+    return Response.json({ items: q === "youtube" ? [listing] : [], cursor: null, results: [], models: [] });
+  });
+  const query = searchSchema.parse({ query: "youtube subtitles", filters: { gateway: "monid" } });
+  expect((await search(db(), query, decisions(db()))).results).toHaveLength(1);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect((await search(db(), query, decisions(db()))).results).toHaveLength(1);
+});
+test("a remembered synonym lookup does not skip a fallback that never ran", async () => {
+  const listing = { ...contract, endpoint: "/profile-replies", description: "Profile replies" };
+  fetcher.mockImplementation(async (url: string) => {
+    const q = new URL(url).searchParams.get("q");
+    return Response.json({ items: q === "profile" ? [listing] : [], cursor: null, results: [], models: [] });
+  });
+  const find = async (query: string) =>
+    (await search(db(), searchSchema.parse({ query, filters: { gateway: "monid" } }), decisions(db()))).results;
+  // Both searches expand to "profile comments", but only the second one knows "profile" itself.
+  expect(await find("account comments")).toEqual([]);
+  expect(await find("profile replies")).toHaveLength(1);
+});
+test("an old synonym match does not stop a new lookup", async () => {
+  const listing = (name: string) =>
+    monid({ ...contract, endpoint: "/" + name, displayName: name, description: "Transcript" });
+  const fresh = { ...contract, endpoint: "/transcript-new", description: "Transcript" };
+  fetcher.mockImplementation(async (url: string) =>
+    Response.json(String(url).includes("monid") ? { items: [fresh], cursor: null } : { results: [], models: [] }),
+  );
+  upsert(db(), [listing("transcript-old")], Date.now() - 2 * 86400000);
+  const page = await search(db(), searchSchema.parse({ query: "subtitles" }), decisions(db()));
+  expect(page.results).toHaveLength(2);
+});
+test("a large catalog of other platforms does not hide the one that was asked for", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
+  const others = Array.from({ length: 501 }, (_, i) => listing("video-other-" + i));
+  const wanted = listing("tiktok-web-fetch_one_video");
+  upsert(db(), [...others, wanted]);
+  const find = async (query: string) =>
+    (await search(db(), searchSchema.parse({ query }), decisions(db()))).results.map((r) => r.routeId);
+  expect(await find("douyin video")).toEqual([wanted.routeId]);
+  expect(await find("tiktok video")).toEqual([wanted.routeId]);
+});
+test("a route that matches every word through a synonym is not cut off by partial matches", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
+  const others = Array.from({ length: 501 }, (_, i) => listing("youtube-other-" + i));
+  const wanted = listing("youtube-web-fetch_transcript");
+  upsert(db(), [...others, wanted]);
+  // No route matches "download", so the last one only matches in part.
+  for (const query of ["youtube subtitles", "youtube transcript", "youtube subtitles download"]) {
+    const page = await search(db(), searchSchema.parse({ query }), decisions(db()));
+    expect(page.results[0]?.routeId).toBe(wanted.routeId);
+  }
+});
+test("a related platform does not cut off the one that was asked for", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
+  const others = Array.from({ length: 501 }, (_, i) => listing("tiktok-video-detail-" + i));
+  const wanted = listing("douyin-video-comments");
+  upsert(db(), [...others, wanted]);
+  const page = await search(db(), searchSchema.parse({ query: "douyin video detail" }), decisions(db()));
+  expect(page.results[0]?.routeId).toBe(wanted.routeId);
+  expect(page.results.length).toBeGreaterThan(1);
+});
+test("a platform that is only named in descriptions takes no places", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string, description: string) =>
+    monid({ ...contract, endpoint: "/" + name, displayName: name, description });
+  const others = Array.from({ length: 1100 }, (_, i) => listing("other-" + i, "Export a YouTube video transcript"));
+  const wanted = listing("youtube-video", "YouTube video");
+  upsert(db(), [...others, wanted]);
+  const page = await search(db(), searchSchema.parse({ query: "youtube video subtitles" }), decisions(db()));
+  expect(page.results.map((r) => r.routeId)).toEqual([wanted.routeId]);
+});
+test.each(["ig直播", "ig live"])("a known task word is not corrected to another word (%s)", async (query) => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) =>
+    monid({ ...contract, endpoint: "/instagram-" + name, displayName: "Instagram " + name, description: name });
+  upsert(db(), [listing("like"), listing("user")]);
+  const page = await search(db(), searchSchema.parse({ query }), decisions(db()));
+  expect(page.corrected ?? "").not.toContain("like");
+  expect(page.results.map((r) => r.directHits)).toEqual([1, 1]);
 });
 test("private guardian only, default call previews without making a reservation", async () => {
   setup();
@@ -790,6 +928,7 @@ test("model variants with identical scores give each gateway a place on the firs
   const first = await search(db(), searchSchema.parse({ query: "Seedance 2.5", limit: 3 }), decisions(db()));
   expect(first.results.map((r) => r.gateway)).toEqual(["fal", "monid", "treg"]);
   expect(first.nextOffset).toBe(3);
+  expect(first.total).toBe(variants.length + 2);
   expect(fetcher).not.toHaveBeenCalled();
   const next = await search(
     db(),
