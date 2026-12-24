@@ -27,11 +27,15 @@ vi.mock("../src/lib/balance", async (orig) => ({
   readBalancesSoon: () => undefined,
 }));
 // Monid's resource list is read beside an inspection and tested on its own.
-const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined, open: true }));
+const owned = vi.hoisted(() => ({
+  list: new Map() as Map<string, unknown> | undefined,
+  open: true,
+  about: "",
+}));
 vi.mock("../src/lib/resources", async (orig) => ({
   ...(await orig<typeof import("../src/lib/resources")>()),
   monidResources: async () => owned.list,
-  openToAnyone: async () => owned.open,
+  publicCard: async () => ({ open: owned.open, about: owned.about }),
 }));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),

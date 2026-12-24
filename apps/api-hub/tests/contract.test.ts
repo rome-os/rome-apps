@@ -19,11 +19,15 @@ import { fits } from "../src/web/submit";
 import { price as approvalPrice } from "../src/lib/approval-text";
 
 // Monid's resource list is read beside an inspection and tested on its own.
-const owned = vi.hoisted(() => ({ list: new Map() as Map<string, unknown> | undefined, open: true }));
+const owned = vi.hoisted(() => ({
+  list: new Map() as Map<string, unknown> | undefined,
+  open: true,
+  about: "",
+}));
 vi.mock("../src/lib/resources", async (orig) => ({
   ...(await orig<typeof import("../src/lib/resources")>()),
   monidResources: async () => owned.list,
-  openToAnyone: async () => owned.open,
+  publicCard: async () => ({ open: owned.open, about: owned.about }),
 }));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -1584,6 +1588,16 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     const setting = await inspected("/list-numbers", { method: "PATCH" });
     expect(setting.decision.bounded).toBe(false);
     expect(extraCharges(setting.entry.limitations)).toHaveLength(1);
+    // Nor does a missing provider hide how Monid describes it. Stopping something stays capped.
+    owned.open = false;
+    owned.about = "API calls are free; the machine accrues metered usage for as long as it exists.";
+    const other = (path: string) => inspected("/vms/{id}" + path, { provider: "other", method: "POST" });
+    expect((await other("/start")).decision.bounded).toBe(false);
+    expect((await other("/stop")).decision.bounded).toBe(true);
+    owned.about = "Upscale a video, billed per second.";
+    expect((await other("/start")).decision.bounded).toBe(true);
+    owned.about = "";
+    owned.open = true;
     // Unlisted reads of such a provider, or of the workspace's own data, are private too.
     expect((await inspected("/videos/get")).decision.auto).toBe(false);
     const summary = "Status of a monitor in this workspace.";
@@ -1938,7 +1952,7 @@ test("a paid overflow price is shown where the call is confirmed", () => {
 test("a Monid endpoint is public only if the catalog lets anyone pay for it", async () => {
   const actual = await vi.importActual<typeof import("../src/lib/resources")>("../src/lib/resources");
   const row = { provider: "acme", endpoint: "/trips/get" };
-  const open = () => actual.openToAnyone("acme", "/trips/get");
+  const open = async () => (await actual.publicCard("acme", "/trips/get")).open;
   reply({ ...row, supportedX402Networks: ["eip155:8453"] });
   expect(await open()).toBe(true);
   const asked = String(fetcher.mock.calls.at(-1)![0]);

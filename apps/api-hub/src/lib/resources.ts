@@ -8,6 +8,10 @@ type Term = { priced: boolean; [term: string]: unknown };
 export type Owned = { changes: boolean; ongoing: Term[]; kept: Term[] };
 export type Resources = Map<string, Owned>;
 
+// A call that is named as an end only lowers what a thing keeps costing.
+export const endsResource = (path: string) =>
+  /\/(?:stop|pause|suspend|cancel|close|release|delete)(?:[-/]|$)/.test(path);
+
 const known: unknown[] = ["create", "read", "update", "delete"];
 // Undefined if any record is incomplete. A missing price must not look like a free resource.
 export function readResources(items: unknown): Resources | undefined {
@@ -45,9 +49,7 @@ export function readResources(items: unknown): Resources | undefined {
       // Creating something, or starting it again, can begin charges that no call price covers.
       // Reading from something metered can add to its usage.
       // An update that is named as an end only lowers them.
-      const ends = /\/(?:stop|pause|suspend|cancel|close|release|delete)(?:[-/]|$)/.test(
-        text(endpoint.endpoint),
-      );
+      const ends = endsResource(path);
       const term = {
         priced,
         resource: text(item.displayName) || text(item.resource),
@@ -97,21 +99,22 @@ export async function monidResources(fresh: boolean): Promise<Resources | undefi
   }
 }
 
-// Whether the public catalog lets anyone pay for this call without an account. Monid withholds that
+const unknownCard = { open: false, about: "" };
+// `open` is whether the public catalog lets anyone pay for this call without an account. Monid withholds that
 // from anything tied to a workspace, so it is the one published sign that a read is public.
-export async function openToAnyone(provider: string, path: string) {
+// `about` is what Monid says of the provider, which can include how its resources are billed.
+export async function publicCard(provider: string, path: string) {
   try {
     const { row } = await request(
       "monid",
       "/public/v1/providers/" + encodeURIComponent(provider) + "/endpoints/" + encodeURIComponent(path),
     );
-    return (
-      row.provider === provider &&
-      row.endpoint === path &&
-      Array.isArray(row.supportedX402Networks) &&
-      row.supportedX402Networks.length > 0
-    );
+    if (row.provider !== provider || row.endpoint !== path) return unknownCard;
+    return {
+      open: Array.isArray(row.supportedX402Networks) && row.supportedX402Networks.length > 0,
+      about: typeof row.providerDisplayDescription === "string" ? row.providerDisplayDescription : "",
+    };
   } catch {
-    return false;
+    return unknownCard;
   }
 }

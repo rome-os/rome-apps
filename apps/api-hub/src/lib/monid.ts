@@ -15,7 +15,7 @@ import {
 } from "./common.js";
 import { distinct, malformed, objectFields, split } from "./contract.js";
 import { request, query } from "./http.js";
-import { metersResources, monidResources, openToAnyone, ownsResources } from "./resources.js";
+import { endsResource, metersResources, monidResources, ownsResources, publicCard } from "./resources.js";
 import { ongoingNote, paymentNote, unreadNote } from "./types.js";
 
 export const monidPlatformBiller = "Monid";
@@ -238,9 +238,9 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
   });
   const entry = monid(row, true);
   if (entry.routeId !== e.routeId) throw new RequestError("Monid contract changed.");
-  const [resources, open] = await Promise.all([
+  const [resources, { open, about }] = await Promise.all([
     monidResources(fresh),
-    openToAnyone(entry.provider, entry.nativeId.slice(entry.provider.length + 1)),
+    publicCard(entry.provider, entry.nativeId.slice(entry.provider.length + 1)),
   ]);
   const owned = resources?.get(entry.nativeId);
   // Some reads are missing from Monid's resource list, but their texts say whose data it is.
@@ -270,7 +270,16 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
       [entry.name, texts].join(" "),
     );
   // The list can miss a call that starts such charges again. Anything open to anyone cannot.
-  const unlisted = !!resources && !owned && !open && metersResources(resources, entry.provider);
+  // If the whole provider is missing, its description can still say that what it keeps is metered.
+  const unlisted =
+    !!resources &&
+    !owned &&
+    !open &&
+    !endsResource(entry.nativeId) &&
+    (metersResources(resources, entry.provider) ||
+      /\bmetered usage\b|\bbilled for storage\b|\bbilled per (?:second|minute|hour) of\b|\brent a\b|\brenews monthly\b/i.test(
+        about,
+      ));
   // Or miss the whole resource, or its rates. The call's own texts can still say that it keeps costing.
   const metered =
     !open &&
