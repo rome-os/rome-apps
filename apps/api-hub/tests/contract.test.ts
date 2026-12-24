@@ -1561,6 +1561,13 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     owned.open = true;
     expect(start.decision.bounded).toBe(false);
     expect(extraCharges(start.entry.limitations)).toHaveLength(1);
+    // Nor does a missing resource hide what the call itself says.
+    owned.open = false;
+    const summary0 = "This call is free, but the machine meters itself from the moment it exists.";
+    const unknown = await inspected("/machines", { provider: "other", method: "POST", summary: summary0 });
+    owned.open = true;
+    expect(unknown.decision.bounded).toBe(false);
+    expect(extraCharges(unknown.entry.limitations)).toHaveLength(1);
     // Unlisted reads of such a provider, or of the workspace's own data, are private too.
     expect((await inspected("/videos/get")).decision.auto).toBe(false);
     const summary = "Status of a monitor in this workspace.";
@@ -2164,6 +2171,14 @@ test("a rate for thousands of units is not counted as the cost of one request", 
   expect(await getRun(db(), runId)).toMatchObject({ estimateUsd: null, actualUsd: null, countedUsd: 0 });
   expect(["10,000 characters", "1M UTF-8 bytes", "1,000 records"].every(quotesBulk)).toBe(true);
   expect(["call", "10 results", "started 10 emails"].some(quotesBulk)).toBe(false);
+  // A started block is the least that one request costs, however large it is.
+  const block = { type: "per_result", unit: "character", currency: "USD", usd: 0.00000012, per: 10000 };
+  const started = treg({
+    ...listTool,
+    cost: { ...block, note: "One credit per started 10,000 characters." },
+  });
+  expect(started).toMatchObject({ priceUsd: 0.0012, unit: "started 10,000 characters" });
+  expect(quotesBulk(started.unit)).toBe(false);
 });
 
 test("a flat fee per call is shown beside the rate", () => {
@@ -2173,6 +2188,17 @@ test("a flat fee per call is shown beside the rate", () => {
   expect(notes({ value: 0.008, usd: 0.008, call_fee: 0.004, currency: "USD" })).toEqual([note]);
   expect(notes({ value: 2, usd: 0.02, call_fee: 0.4, currency: "credit" })).toEqual([note]);
   expect(notes({ value: 2, usd: 0.02, call_fee: 0, currency: "credit" })).toEqual([]);
+});
+
+test("a price per call that already holds the flat fee says so", () => {
+  const cost = { type: "per_result", unit: "row", currency: "USD", per: 1, value: 0.000036, usd: 0.000036 };
+  const display = { display_usd: 0.0276, display_unit: "call", display_suffix: "+" };
+  const entry = treg({ ...agentTool, cost: { ...cost, ...display, call_fee: 0.024 } });
+  expect(entry).toMatchObject({ priceUsd: 0.0276, unit: "call" });
+  expect(entry).not.toHaveProperty("startingPrice");
+  expect(extraCharges(entry.limitations)).toEqual([
+    "The price shown is an estimate that already includes a flat fee: $0.024",
+  ]);
 });
 
 test("streams that never end and two-step purchases are unavailable", () => {

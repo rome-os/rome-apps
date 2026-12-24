@@ -269,7 +269,17 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     );
   // The list can miss a call that starts such charges again. Anything open to anyone cannot.
   const unlisted = !!resources && !owned && !open && metersResources(resources, entry.provider);
-  if (!owned?.ongoing.length && !unread && !pays && !unlisted)
+  // Or miss the whole resource, or its rates. The call's own texts can still say that it keeps costing.
+  const metered =
+    !open &&
+    [row.summary, row.description, row.displayDescription].some(
+      (said) =>
+        typeof said === "string" &&
+        /\bmeters? itself\b|\bbilled (?:by the \w+ resource|per (?:started )?(?:second|minute|hour|day|month))\b|\b(?:per|an?) (?:second|minute|hour|day|month)\b[^.]*\b(?:lifetime|alive|idle|renews?)\b|\brent a\b/i.test(
+          said,
+        ),
+    );
+  if (!owned?.ongoing.length && !unread && !pays && !unlisted && !metered)
     return { entry, schema: row.input, pricing: row.price };
   // The call price says nothing about what the resource costs afterwards.
   Object.assign(entry, {
@@ -279,7 +289,7 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
     biller: entry.biller === monidPlatformBiller ? monidMeteredBiller : entry.biller,
   });
   if (unread) entry.limitations.push(unreadNote);
-  else if (owned?.ongoing.length || unlisted) entry.limitations.push(ongoingNote);
+  else if (owned?.ongoing.length || unlisted || metered) entry.limitations.push(ongoingNote);
   if (pays) entry.limitations.push(paymentNote);
   return { entry, schema: row.input, pricing: { price: row.price, ongoing: owned?.ongoing ?? null } };
 }

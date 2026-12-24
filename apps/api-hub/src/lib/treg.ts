@@ -5,6 +5,7 @@ import {
   laterNote,
   overflowNote,
   feeNote,
+  includedFeeNote,
   inputNote,
   priceNote,
   routeNote,
@@ -76,7 +77,9 @@ function discoveryRate(cost: Record<string, unknown>): Pick<Endpoint, "priceUsd"
   // Results are billed in started blocks, so even one costs a whole block.
   if (cost.type === "per_result" && typeof usd === "number" && Number.isSafeInteger(per) && Number(per) > 1) {
     const block = blockRate(usd, unit, [Number(per)]);
-    if (block.priceUsd !== null) return block;
+    // Only a block that is billed as soon as it is started is also the least that a request costs.
+    if (block.priceUsd !== null)
+      return /\bstarted\b/i.test(text(cost.note)) ? { ...block, unit: "started " + block.unit } : block;
   }
   const priceUsd = money(usd);
   // Keep sub-micro rates out of the ledger. Quote a whole block only when
@@ -327,6 +330,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   // Charged once per call on top of the rate, in the same currency.
   const fee =
     typeof cost.call_fee === "number" && Number(base) > 0 ? cost.call_fee * (Number(usd) / Number(base)) : 0;
+  // A rate per row that is shown per call is an estimate for a usual page, with the fee in it.
+  const total = fee > 0 && rate.unit === "call" && text(cost.unit) !== "call";
   const dearer = fields.filter((f) =>
     /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i.test(f.description ?? ""),
   );
@@ -353,12 +358,13 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     providerName: (r.kind !== "routed" && text(r.provider_display)) || undefined,
     biller: upstreamBiller,
     ...rate,
-    ...(overflow !== undefined ||
-    route ||
-    additive ||
-    dearer.length > 0 ||
-    cost.display_suffix === "+" ||
-    record(cost.display).variable === true
+    ...(!total &&
+    (overflow !== undefined ||
+      route ||
+      additive ||
+      dearer.length > 0 ||
+      cost.display_suffix === "+" ||
+      record(cost.display).variable === true)
       ? { startingPrice: true as const }
       : {}),
     priceBasis,
@@ -387,7 +393,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       overflow !== undefined
         ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
         : "",
-      fee > 0 ? feeNote + "$" + Number(fee.toFixed(6)) : "",
+      fee > 0 ? (total ? includedFeeNote : feeNote) + "$" + Number(fee.toFixed(6)) : "",
       ...dearer.map((f) => inputNote + f.name + " (" + f.description!.slice(0, 200) + ")"),
       route ? routeNote + route : "",
       followUp ? followUpNote + followUp : "",

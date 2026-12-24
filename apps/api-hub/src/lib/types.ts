@@ -90,6 +90,7 @@ export const routeNote = "treg's default route can add checks or lookups, each a
 export const usageNote = "The final cost can differ from the price shown";
 export const priceNote = "The platform says this about the price: ";
 export const inputNote = "The platform says this input can cost more: ";
+export const includedFeeNote = "The price shown is an estimate that already includes a flat fee: ";
 export const feeNote = "Each call also costs a flat fee: ";
 export const laterNote = "The platform says this about later charges: ";
 export const overflowNote = "If treg's own account is full, it can relay the call at a higher price: ";
@@ -102,6 +103,7 @@ export const extraCharges = (limitations: string[]) =>
       note.startsWith(usageNote) ||
       note.startsWith(priceNote) ||
       note.startsWith(feeNote) ||
+      note.startsWith(includedFeeNote) ||
       note.startsWith(inputNote) ||
       note.startsWith(routeNote) ||
       note.startsWith(laterNote) ||
