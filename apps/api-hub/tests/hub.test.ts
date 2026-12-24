@@ -290,6 +290,17 @@ test("a large catalog of other platforms does not hide the one that was asked fo
   expect(await find("douyin video")).toEqual([wanted.routeId]);
   expect(await find("tiktok video")).toEqual([wanted.routeId]);
 });
+test("a route that matches every word through a synonym is not cut off by partial matches", async () => {
+  fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
+  const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
+  const others = Array.from({ length: 501 }, (_, i) => listing("youtube-other-" + i));
+  const wanted = listing("youtube-web-fetch_transcript");
+  upsert(db(), [...others, wanted]);
+  for (const query of ["youtube subtitles", "youtube transcript"]) {
+    const page = await search(db(), searchSchema.parse({ query }), decisions(db()));
+    expect(page.results[0]?.routeId).toBe(wanted.routeId);
+  }
+});
 test.each(["ig直播", "ig live"])("a known task word is not corrected to another word (%s)", async (query) => {
   fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
   const listing = (name: string) =>
