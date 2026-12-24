@@ -457,6 +457,12 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
 // Public words that may be sent to a catalog. They are known, so they are never treated as typos.
 const lookupWord =
   /^(douyin|tiktok|xiaohongshu|bilibili|youtube|twitter|reddit|instagram|google|kuaishou|flux|schnell|seedance|seedream|music|whisper|image|video|text|audio|transcription|search|profile|posts|comments|detail|note|transcript|stats|[0-9]{1,2})$/;
+const synonymLookups = new WeakMap<DrizzleDb, Map<string, number>>();
+function askedBefore(db: DrizzleDb) {
+  const asked = synonymLookups.get(db) ?? new Map<string, number>();
+  synonymLookups.set(db, asked);
+  return asked;
+}
 export type Decision = (e: Endpoint) => Pick<Candidate, "availability" | "decisionHint" | "approvalReason">;
 export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   publicInput(args.query);
@@ -483,19 +489,20 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   let rows = browsing ? { items: [], limited: false } : local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
-  // If nothing here matches, a word that is not one of them is looked up through a synonym that is.
-  const missed = !rows.items.some((r) => r.matches === tokens.length);
-  const synonym = (t: string) =>
-    missed
-      ? alternatives(t)
-          .filter((s) => lookupWord.test(s))
-          .slice(0, 1)
-      : [];
-  const subjects = [...new Set(tokens.flatMap((t) => (lookupWord.test(t) ? [t] : synonym(t))))];
+  const known = tokens.filter((t) => lookupWord.test(t));
+  // If nothing from a platform matches, a word that is not one of them is looked up there through
+  // a synonym that is.
+  const lookups = (g: Gateway) => {
+    if (rows.items.some((r) => r.entry.gateway === g && r.matches === tokens.length)) return known;
+    const synonym = (t: string) => alternatives(t).find((s) => lookupWord.test(s)) ?? [];
+    return [...new Set(tokens.flatMap((t) => (lookupWord.test(t) ? t : synonym(t))))];
+  };
   let loaded = false;
-  if (!args.offset && subjects.length) {
+  if (!args.offset) {
     await Promise.all(
       gateways.map(async (g) => {
+        const subjects = lookups(g);
+        if (!subjects.length) return;
         if (
           g === "fal" &&
           subjects.some((t) =>
@@ -514,9 +521,15 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
           return;
         const family = subjects.find((s) => /^(seedance|seedream|whisper)$/.test(s));
         const q = family ?? subjects.slice(0, 3).join(" ");
+        // A synonym that found nothing would be looked up on every search. A failed lookup is not
+        // remembered, so a platform is asked again as soon as it recovers.
+        const viaSynonym = subjects.length > known.length ? g + ":" + q : undefined;
+        const asked = askedBefore(db);
+        if (viaSynonym && Date.now() - (asked.get(viaSynonym) ?? 0) < day) return;
         try {
           await load(db, g, q);
           loaded = true;
+          if (viaSynonym) asked.set(viaSynonym, Date.now());
         } catch {
           issues.push(g);
         }
