@@ -127,6 +127,8 @@ export function treg(value: unknown): Endpoint {
   // treg reads path values from the query string, so one name cannot carry two values.
   const ambiguous = path.some((p) => queryFields.some((q) => q.name === p.name));
   const unsendable = method === "GET" && bodyFields.length > 0;
+  // treg fills some path values itself. With no inputs at all, nobody says who fills them.
+  const unfilled = !fields.length && /\{[^}]+\}/.test(text(r.path));
   // API Hub sends no custom headers, so a tool that needs one cannot run.
   const needsHeader = Object.values(record(input.headers)).some((h) => record(h).required === true);
   const unreadable = [r.input, input.pathParams, input.queryParams, input.body, input.headers].some(
@@ -150,6 +152,7 @@ export function treg(value: unknown): Endpoint {
             unknownEncoding ||
             ambiguous ||
             unsendable ||
+            unfilled ||
             (method !== "GET" && !Object.keys(input).length)
           ? ("inputs" as const)
           : undefined;
@@ -159,7 +162,8 @@ export function treg(value: unknown): Endpoint {
     r.scope === "own_account" ||
     /(?:^|[._-])(?:create|update|upsert|delete|remove|add|send)(?:[._-]|$)/.test(nativeId);
   const effect =
-    kind === "data" && method === "POST" && changes
+    // An account tool can delete or restart something through a GET parameter.
+    (kind === "data" && method === "POST" && changes) || (kind === "account" && method === "GET")
       ? "unknown"
       : (kind !== "action" && method === "GET") ||
           (method === "POST" && (kind === "data" || kind === "routed"))
@@ -398,7 +402,8 @@ export async function runTreg(
           ? remoteId
             ? "pending"
             : "unknown"
-          : data === null
+          : // A 204 has no body on purpose. Any other missing body could not be read.
+            data === null && (res.status !== 204 || res.headers.has("X-Treg-Error"))
             ? "unknown"
             : "ok",
     actual: charge,

@@ -855,3 +855,48 @@ test("a closed schema without properties cannot require an input", () => {
   const quote = { ...metered, method: "GET", input: { queryParams: { ...closed, required: ["id"] } } };
   expect(monid(quote, true).unsupportedReason).toBe("inputs");
 });
+
+test("an account tool that changes something through a GET is not a declared read", () => {
+  const manage = {
+    ...listTool,
+    id: "acme.crawl-manage",
+    kind: "account",
+    method: "GET",
+    input: { queryParams: { name: { type: "string", required: true }, delete: { type: "integer" } } },
+  };
+  expect(treg(manage).effect).toBe("unknown");
+  expect(treg({ ...manage, kind: "data" }).effect).toBe("read");
+});
+
+test("a treg path that nothing can fill is not offered", () => {
+  const post = { ...listTool, method: "GET", path: "/{post_id}", input: null as unknown };
+  expect(treg(post).unsupportedReason).toBe("inputs");
+  expect(treg({ ...post, path: "/me" }).supported).toBe(true);
+  // treg reads path values from the query, and fills its own account ID.
+  const ticker = { queryParams: { post_id: { type: "string", required: true } } };
+  expect(treg({ ...post, input: ticker }).supported).toBe(true);
+  expect(treg({ ...listTool, path: "/{account_id}/search" }).supported).toBe(true);
+});
+
+test.each([
+  [{}, 204, "ok"],
+  [{ "X-Treg-Error": "1" }, 204, "unknown"],
+  [{ "X-Treg-Upstream-Failed": "1" }, 204, "failed"],
+  [{}, 200, "unknown"],
+])("a treg reply without a body, %j and HTTP %s, is %s", async (headers, status, expected) => {
+  const tool = { ...agentTool, method: "DELETE", input: { pathParams: agentTool.input.pathParams } };
+  const result = await run(
+    treg(tool),
+    () => reply({ endpoint: tool }),
+    { id: "v1" },
+    () =>
+      fetcher.mockImplementationOnce(
+        async () =>
+          new Response(null, {
+            status,
+            headers: { "X-Treg-Call-Id": "c1", "X-Treg-Cost-Micro": "1000", ...headers },
+          }),
+      ),
+  );
+  expect(result).toMatchObject({ status: expected, actualUsd: 0.001 });
+});
