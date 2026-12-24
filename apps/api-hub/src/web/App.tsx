@@ -49,7 +49,8 @@ type State = {
 };
 type Reload = () => Promise<void>;
 // A key change or toggle that is on its way, or the error of the last one.
-type Write = { busy: boolean; error?: string };
+// Without a clear refusal, the change may have been saved.
+type Write = { busy: boolean; error?: string; unconfirmed?: boolean };
 type Save = (body: object) => Promise<void>;
 export default function App(_props: { bootstrap: RomeAppBootstrap }) {
   const t = useLanguage(),
@@ -68,6 +69,8 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
     const next = await api<State>("state?offset=" + offset + "&pendingOffset=" + pendingOffset);
     if (request !== latest.current) return;
     setState(next);
+    // The connections on screen are current again, whatever happened to an unconfirmed change.
+    setWrites((old) => Object.fromEntries(Object.entries(old).filter(([, write]) => !write.unconfirmed)));
     if (next.history.pendingOffset !== pendingOffset) setPendingOffset(next.history.pendingOffset);
   };
   // Kept here because a write goes on after its dialog or page is closed. A later change to the
@@ -80,8 +83,17 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
       await api("connection", { gateway, ...body });
       mark({ busy: false });
     } catch (error) {
-      mark({ busy: false, error: error instanceof Error ? error.message : "Request failed" });
-      throw error;
+      if (error instanceof ApiError && error.status < 500) {
+        mark({ busy: false, error: error.message });
+        throw error;
+      }
+      await reload().catch(() => undefined);
+      const unclear = t(
+        "连接中断，不确定上次修改是否已保存。请刷新后以显示的状态为准。",
+        "The connection dropped, so the last change may or may not be saved. Refresh and go by the state shown.",
+      );
+      mark({ busy: false, error: unclear, unconfirmed: true });
+      throw new Error(unclear);
     }
   };
   useEffect(() => subscribeToAppPath(setPath), []);
@@ -242,7 +254,8 @@ function Connection({
       {/* The dialog shows its own error while it is open. */}
       {write?.error && !editing && !task.error && (
         <p role="alert" className="text-destructive">
-          {t("上次修改没有保存：", "The last change was not saved: ") + write.error}
+          {(write.unconfirmed ? "" : t("上次修改没有保存：", "The last change was not saved: ")) +
+            write.error}
         </p>
       )}
       {editing && <KeyDialog item={c} reload={reload} save={save} onClose={() => setEditing(false)} />}
