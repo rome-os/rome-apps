@@ -8,8 +8,8 @@ import { billerText, brandLabel, priceText, providerText } from "./labels";
 import { splitLinks } from "./result";
 export { decisionText, money } from "../lib/approval-text";
 
-// Leave a margin around dialogs on narrow screens.
-export const dialogClass = "w-[calc(100%-2rem)]";
+// Leave a margin around dialogs on small screens, and scroll whatever does not fit.
+export const dialogClass = "max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto";
 
 // The dialog's default focus search walks every control inside Rome's shadow root,
 // which activates each tab on the way. Name the first field explicitly instead.

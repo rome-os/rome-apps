@@ -28,6 +28,13 @@ type Api = <T>(path: string, args?: unknown) => Promise<T>;
 // the server looks for an earlier attempt with the same request ID.
 export const refused = (error: unknown) => error instanceof ApiError && error.unsent;
 
+// Previews an order. Without a result, the dialog was closed meanwhile and must not go on:
+// a reopened one does not know about this order and could place it again.
+export async function previewOrder<T>(api: Api, order: Record<string, unknown>, isOpen: () => boolean) {
+  const preview = await api<T>("call", { ...order, dryRun: true });
+  return isOpen() ? preview : undefined;
+}
+
 // Submits one order and approves it, because pressing Run is the guardian's approval.
 // Throws a refusal only when nothing was sent. After any other error the outcome is
 // unknown, and calling this again with the same request ID checks the same request.
