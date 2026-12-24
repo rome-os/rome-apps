@@ -207,7 +207,7 @@ function termsOf(e: Endpoint) {
 }
 export const quoteOf = (e: Endpoint) => fingerprint(termsOf(e));
 // What the dashboard shows and sends back. Another key can mean another account, so it is included.
-const displayed = (e: Endpoint, revision?: string) => fingerprint([quoteOf(e), revision]);
+const displayed = (e: Endpoint, revision?: string) => fingerprint([quoteOf(e), revision, e.supported]);
 export async function inspectForDashboard(db: DrizzleDb, routeId: string) {
   const revision = account(db, current(db, routeId).gateway)?.revision;
   const found = await inspect(db, routeId);
