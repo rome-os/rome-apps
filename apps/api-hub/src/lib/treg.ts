@@ -250,7 +250,12 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     /web_?hook|call_?back_?ur[il]|"save_?to|"notify|"mcp_?servers?"|"host_?(?:video|media|file|image|audio)s?"|(?:post|ping)back|\bpersists?\b|\bsaves? (?:the |your )?results?\b/i.test(
       JSON.stringify([input.pathParams, input.queryParams, input.body]),
     );
-  const changes = r.scope === "own_account" || agent || answers || forwards || namesChange(nativeId);
+  // Or if it says that it adds to something that is already there.
+  const extendsList = /\bappend(?:s|ed)?\b|\badds?\b[^.;]*\bto (?:an? |the |your )?existing\b/i.test(
+    [r.summary, input.note].map(text).join(". "),
+  );
+  const changes =
+    r.scope === "own_account" || agent || answers || forwards || extendsList || namesChange(nativeId);
   const effect =
     // An account tool can delete or restart something through a GET parameter.
     (kind === "data" && method === "POST" && changes) ||
@@ -268,10 +273,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const { settle, value: base, worst_case: worst, usd } = cost;
   const above = typeof worst === "number" && typeof base === "number" && base > 0 && worst > base;
   const usage = settle === "usage" || above;
-  // Only a published worst case is a limit. A fallback is what treg holds, and the charge can exceed it.
-  const highest = above ? Number(usd) * (worst / base) : cost.fallback !== undefined ? Number(usd) : 0;
-  const most =
-    highest > 0 ? (above ? ", up to $" : ". treg may first hold up to $") + Number(highest.toFixed(6)) : "";
+  // Only a published worst case is a limit. A fallback is not what treg holds for these inputs.
+  const most = above ? ", up to $" + Number((Number(usd) * (worst / base)).toFixed(6)) : "";
   // The price is a base that some inputs add to.
   const additive =
     (above && settle !== "usage") ||

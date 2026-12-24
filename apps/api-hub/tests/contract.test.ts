@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applyMigration, journal, testDb } from "./sqlite";
+import { quotesBulk } from "../src/lib/common";
 import { setAccount } from "../src/lib/accounts";
 import { budget, check, decisions } from "../src/lib/budget";
 import { inspect, rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
@@ -1987,9 +1988,9 @@ test("a treg price that is settled later says so where the call is confirmed", (
     from: true,
     notes: [differs + ", up to $0.15."],
   });
-  // A fallback is only what treg holds.
+  // A fallback says nothing about these inputs.
   const table = { usd: 3.21, usd_min: 0.004, fallback: { value: 3.21 }, settle: "usage" };
-  expect(priced(table).notes).toEqual([differs + ". treg may first hold up to $3.21."]);
+  expect(priced(table).notes).toEqual([differs + "."]);
   expect(priced({ value: 0.1, usd: 0.1, settle: "usage" })).toEqual({
     from: undefined,
     notes: [differs + "."],
@@ -2132,4 +2133,35 @@ test.each([
   } finally {
     old.close();
   }
+});
+
+test("a tool that appends to an existing one is not a plain read", () => {
+  const effect = (summary: string, note = "") =>
+    treg({
+      ...agentTool,
+      kind: "data",
+      method: "POST",
+      id: "acme.segment.mark_domains",
+      summary,
+      input: { bodyType: "json", note, body: { domains: { type: "array" } } },
+    }).effect;
+  expect(effect("Appends domains to the positive or negative set")).toBe("unknown");
+  expect(effect("Mark domains", "Adds them to an existing segmentation")).toBe("unknown");
+  expect(effect("Find similar domains", "true adds the questions")).toBe("read");
+});
+
+test("a rate for thousands of units is not counted as the cost of one request", async () => {
+  const cost = { type: "per_result", unit: "character", currency: "USD", usd: 0.0001, per: 10000 };
+  const tool = { ...listTool, cost: { ...cost, display_usd: 1, display_unit: "10000 characters" } };
+  const entry = treg(tool);
+  expect(entry).toMatchObject({ priceUsd: 1, unit: "10000 characters" });
+  const { runId } = await run(
+    entry,
+    () => reply({ endpoint: tool }),
+    { keyword: "audi" },
+    () => reply({ ok: true }, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Cost-Micro": "0" } }),
+  );
+  expect(await getRun(db(), runId)).toMatchObject({ estimateUsd: null, actualUsd: null, countedUsd: 0 });
+  expect(["10,000 characters", "1M UTF-8 bytes", "1,000 records"].every(quotesBulk)).toBe(true);
+  expect(["call", "10 results", "started 10 emails"].some(quotesBulk)).toBe(false);
 });

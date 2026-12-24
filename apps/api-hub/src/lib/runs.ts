@@ -5,7 +5,7 @@ import { accounts, runs, type Run, refusals } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, countedMicro, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
-import { fingerprint, dollars, id, micro, RequestError } from "./common.js";
+import { fingerprint, quotesBulk, dollars, id, micro, RequestError } from "./common.js";
 import { validate } from "./contract.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
@@ -304,7 +304,8 @@ async function submit(
   if (!e.supported) throw new RequestError("This endpoint cannot run here.");
   if (!e.detailed) throw new RequestError("Connect " + e.gateway + " to load its inputs.");
   validate(e.fields, e.identity, input);
-  const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
+  // The price of thousands of characters says nothing about what one request costs.
+  const estimated = e.priceUsd == null || quotesBulk(e.unit) ? 0 : micro(e.priceUsd);
   const initial = check(e, budget(db), args.approvalOnly);
   const exceeds = maxCostUsd !== undefined && (!initial.bounded || estimated > micro(maxCostUsd));
   const reason = "Cannot guarantee the requested ceiling.";

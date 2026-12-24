@@ -60,6 +60,8 @@ export function blockRate(usd: number, unit: string, blocks: number[]) {
   }
   return { priceUsd: null, unit };
 }
+// Whether a rate is quoted for so many units that only its size makes it readable: "10,000 characters".
+export const quotesBulk = (unit: string) => /^(?:\d[\d,]{3,}|\d+ ?[km])\s/i.test(unit);
 // Verbs in a published name that say a call changes something, whatever its HTTP method.
 export const namesChange = (name: string) =>
   /(?:^|[./_-])(?:create|update|upsert|delete|remove|add|send|register)(?:[./_-]|$)/i.test(name);
