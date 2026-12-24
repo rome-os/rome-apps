@@ -298,6 +298,17 @@ test("a platform that was down is asked again for a synonym once it recovers", a
   expect(platforms(await find())).toEqual(["monid", "treg"]);
   expect(fetcher.mock.calls.length).toBe(before);
 });
+test("an old synonym match does not stop a new lookup", async () => {
+  const listing = (name: string) =>
+    monid({ ...contract, endpoint: "/" + name, displayName: name, description: "Transcript" });
+  const fresh = { ...contract, endpoint: "/transcript-new", description: "Transcript" };
+  fetcher.mockImplementation(async (url: string) =>
+    Response.json(String(url).includes("monid") ? { items: [fresh], cursor: null } : { results: [], models: [] }),
+  );
+  upsert(db(), [listing("transcript-old")], Date.now() - 2 * 86400000);
+  const page = await search(db(), searchSchema.parse({ query: "subtitles" }), decisions(db()));
+  expect(page.results).toHaveLength(2);
+});
 test("a large catalog of other platforms does not hide the one that was asked for", async () => {
   fetcher.mockImplementation(async () => Response.json({ items: [], results: [], models: [], cursor: null }));
   const listing = (name: string) => monid({ ...contract, endpoint: "/" + name, displayName: name, description: name });
@@ -315,7 +326,8 @@ test("a route that matches every word through a synonym is not cut off by partia
   const others = Array.from({ length: 501 }, (_, i) => listing("youtube-other-" + i));
   const wanted = listing("youtube-web-fetch_transcript");
   upsert(db(), [...others, wanted]);
-  for (const query of ["youtube subtitles", "youtube transcript"]) {
+  // No route matches "download", so the last one only matches in part.
+  for (const query of ["youtube subtitles", "youtube transcript", "youtube subtitles download"]) {
     const page = await search(db(), searchSchema.parse({ query }), decisions(db()));
     expect(page.results[0]?.routeId).toBe(wanted.routeId);
   }

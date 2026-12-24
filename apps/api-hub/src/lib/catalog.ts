@@ -413,13 +413,20 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
       return "(" + ['"' + t + '"*', ...others.map((o) => '"' + o + '"')].join(" OR ") + ")";
     })
     .join(" AND ");
+  // Beside a platform, the other words say what is wanted. The platform alone matches all its routes.
+  const wanted = subjects.length ? tokens.filter((t) => !subjects.includes(t)) : [];
+  const wantedTyped = wanted.map((t) => '"' + t + '"*').join(" OR ");
+  const wantedAny = [
+    ...wanted.map((t) => '"' + t + '"*'),
+    ...wanted.flatMap(alternatives).map((t) => '"' + t + '"'),
+  ].join(" OR ");
   // Each step only fills the places that the better ones leave free: every word as typed, every
-  // word or a synonym, some of the words, and then only synonyms or a related platform.
+  // word or a synonym, some of the words, and then only synonyms or a platform.
   const rows: { e: Endpoint; core: string[]; uses: number; updated: number }[] = [];
   const size = 501;
   for (const { needle: scope, fits } of scopes) {
     const better: string[] = [];
-    for (const step of [typed, every, literal, wider]) {
+    for (const step of [typed, every, wantedTyped, wantedAny, literal, wider]) {
       if (!step || rows.length >= size) continue;
       const within = scope ? `(${step}) AND ${scope}` : step;
       const needle = better.length ? `(${within}) NOT (${better.map((b) => `(${b})`).join(" OR ")})` : within;
@@ -490,10 +497,12 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
   const known = tokens.filter((t) => lookupWord.test(t));
-  // If nothing from a platform matches, a word that is not one of them is looked up there through
+  // If nothing recent from a platform matches, a word that is not one of them is looked up there through
   // a synonym that is.
   const lookups = (g: Gateway) => {
-    if (rows.items.some((r) => r.entry.gateway === g && r.matches === tokens.length)) return known;
+    const fresh = (r: { matches: number; updated: number }) =>
+      r.matches === tokens.length && Date.now() - r.updated < day;
+    if (rows.items.some((r) => r.entry.gateway === g && fresh(r))) return known;
     const synonym = (t: string) => alternatives(t).find((s) => lookupWord.test(s)) ?? [];
     return [...new Set(tokens.flatMap((t) => (lookupWord.test(t) ? t : synonym(t))))];
   };
