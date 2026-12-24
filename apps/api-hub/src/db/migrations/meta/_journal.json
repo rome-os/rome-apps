@@ -99,6 +99,13 @@
       "when": 1798092092043,
       "tag": "0013_balances",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798094947233,
+      "tag": "0014_display_balances",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
+import { followUpNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -50,6 +51,12 @@ function discoveryRate(cost: Record<string, unknown>): Pick<Endpoint, "priceUsd"
   ) {
     const label = text(cost.display_unit);
     return { priceUsd: label ? money(cost.display_usd) : null, unit: label || unit };
+  }
+  // A price table can be multiplied by a duration or a number of steps. Keep that unit.
+  const multiplied = text(cost.rate_unit);
+  if (cost.fallback !== undefined && multiplied) {
+    const least = money(cost.rate_usd_min);
+    return { priceUsd: least, unit: multiplied === "s" ? "second" : multiplied, startingPrice: true };
   }
   if (cost.fallback !== undefined) {
     // Here usd is the most a request can cost, which is no estimate. Quote the published minimum.
@@ -198,7 +205,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
             : undefined;
   // treg labels every tool. Actions and account changes write. Data tools read, except that
   // some create or change records in the account. Their scope or name says so, but their kind does not.
-  const changes = r.scope === "own_account" || namesChange(nativeId);
+  // An agent that is given a goal can also do more than read.
+  const agent = /(?:^|[._-])agent(?:[._-]|$)/.test(nativeId) || /\bbrowser agent\b/i.test(text(r.summary));
+  const changes = r.scope === "own_account" || agent || namesChange(nativeId);
   const effect =
     // An account tool can delete or restart something through a GET parameter.
     (kind === "data" && method === "POST" && changes) ||
@@ -234,7 +243,8 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     fixed,
     supported: !unsupportedReason,
     unsupportedReason,
-    detailed: true,
+    // Only an inspection returns the input combinations of a routed tool.
+    detailed: kind !== "routed",
     effect,
     fields,
     identity,
@@ -248,6 +258,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       kind === "routed"
         ? "treg may try multiple providers. Result fields depend on the selected provider."
         : "",
+      followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
     ].filter(Boolean),
     outputSummary: text(r.capability_description) || undefined,
@@ -261,11 +272,25 @@ export async function tregPage(q: string) {
   );
   return { rows: z.array(z.unknown()).parse(row.results), cursor: null };
 }
+// A routed tool can use any provider in its plan, up to a cap. Leave out their performance figures.
+function pricingOf(cost: unknown, routing: Record<string, unknown>) {
+  if (!Array.isArray(routing.plan)) return cost;
+  const offers = routing.plan
+    .map(record)
+    .map(({ endpoint_id, accepts, usd, cost }) => ({ endpoint_id, accepts, usd, cost }))
+    .sort((a, b) => (String(a.endpoint_id) < String(b.endpoint_id) ? -1 : 1));
+  return { cost, max_cost_usd: routing.max_cost_usd, offers };
+}
 export async function inspectTreg(e: Endpoint) {
   const { row } = await request("treg", "/catalog/endpoints/" + e.nativeId);
   const entry = treg(row.endpoint, record(record(row.routing).contract).identity);
   if (entry.routeId !== e.routeId) throw new RequestError("treg contract changed.");
-  return { entry, schema: record(row.endpoint).input, pricing: record(row.endpoint).cost };
+  entry.detailed = true;
+  return {
+    entry,
+    schema: record(row.endpoint).input,
+    pricing: pricingOf(record(row.endpoint).cost, record(row.routing)),
+  };
 }
 
 // Documented uncharged refusals on the initial call at https://treg.to/calling.md.
@@ -341,7 +366,6 @@ export async function runTreg(
   remote?: string,
 ): Promise<Outcome> {
   if (remote) return checkTask(key, remote);
-  const post = e.method === "POST";
   const parts = split(e.fields, input);
   // treg fills path placeholders from the query string.
   const qs = new URLSearchParams();
@@ -417,7 +441,8 @@ export async function runTreg(
     meta.served_by == null &&
     !res.headers.has("X-Treg-Own-Key-Status");
   // A routed 429 can follow multiple vendor attempts. Only a direct tool was stopped at the gateway.
-  const directRateLimit = !post && res.status === 429 && refusal === "provider_rate_limited";
+  const directRateLimit =
+    e.provider !== "dynamic" && res.status === 429 && refusal === "provider_rate_limited";
   if (
     header("Error") === "1" &&
     noDispatchEvidence &&

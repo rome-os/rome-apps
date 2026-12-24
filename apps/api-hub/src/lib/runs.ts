@@ -9,7 +9,7 @@ import { dollars, id, micro, RequestError } from "./common.js";
 import { validate } from "./contract.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
-import { monidPlatformBiller, runMonid } from "./monid.js";
+import { monidPlatformBiller, platformKey, runMonid } from "./monid.js";
 import { runTreg } from "./treg.js";
 import type { Endpoint, Outcome } from "./types.js";
 
@@ -461,9 +461,12 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
   );
 }
 function requiresPause(current: Run, result: Run) {
+  if (result.gateway !== "monid") return false;
+  const changedBiller = current.metered
+    ? platformKey(current.biller) && !platformKey(result.biller)
+    : current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
   // A metered call never had a ceiling to exceed.
-  if (result.gateway !== "monid" || current.metered) return false;
-  const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+  if (current.metered) return changedBiller;
   const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
   const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
   const pendingOverage =

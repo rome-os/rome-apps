@@ -1,3 +1,4 @@
+import { followUpNote } from "../lib/types";
 import type { Candidate } from "../lib/catalog";
 import type { Translate } from "./helpers";
 
@@ -90,7 +91,10 @@ const notes: Record<string, string> = {
     "标价只含 Monid 的费用。使用工作区密钥时，上游账户可能另行扣费。",
   "Listing unavailable at last check.": "上次检查时该接口已不可用。",
 };
-export const noteText = (note: string, t: Translate) => t(own(notes, note) ?? note, note);
+export const noteText = (note: string, t: Translate) =>
+  note.startsWith(followUpNote)
+    ? t("完成后要用 treg 的另一个接口领取结果：" + note.slice(followUpNote.length), note)
+    : t(own(notes, note) ?? note, note);
 
 export function statusLabel(status: string, t: Translate) {
   const labels: Record<string, [zh: string, en: string]> = {

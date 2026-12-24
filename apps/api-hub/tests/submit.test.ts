@@ -24,7 +24,7 @@ import { testDb } from "./sqlite";
 // Balance checks run beside requests and are tested on their own.
 vi.mock("../src/lib/balance", async (orig) => ({
   ...(await orig<typeof import("../src/lib/balance")>()),
-  reconcileSoon: () => undefined,
+  readBalancesSoon: () => undefined,
 }));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),

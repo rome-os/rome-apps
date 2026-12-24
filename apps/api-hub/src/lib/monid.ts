@@ -21,7 +21,8 @@ export const workspaceKeySuffix = " (workspace key)";
 const uncertainBiller = "Monid / workspace key";
 // Usage pricing has no ceiling, so an amount above the estimate is not an overcharge.
 export const monidMeteredBiller = "Monid (metered)";
-const platformKey = (biller: string) => biller === monidPlatformBiller || biller === monidMeteredBiller;
+export const platformKey = (biller: string) =>
+  biller === monidPlatformBiller || biller === monidMeteredBiller;
 
 // https://monid.ai/openapi.json — InspectResponse and EndpointByok. Only authenticated
 // inspections omit byok to indicate Monid's key. Reject partial responses or run receipts.

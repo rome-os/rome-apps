@@ -401,7 +401,7 @@ const signed = (usd: number) => (usd < 0 ? "−" : "+") + money(Math.abs(usd));
 function Balances({ view, reload }: { view: State["balances"]; reload: Reload }) {
   const t = useLanguage(),
     task = useTask();
-  if (!view.platforms.length) return null;
+  if (!view.length) return null;
   return (
     <>
       <div className="flex items-center justify-between gap-3">
@@ -417,19 +417,25 @@ function Balances({ view, reload }: { view: State["balances"]; reload: Reload })
             })
           }
         >
-          {t("立即核对", "Check now")}
+          {t("刷新余额", "Refresh balances")}
         </Button>
       </div>
       <Notice task={task} />
+      <p className="text-muted-foreground">
+        {t(
+          "平台报告的剩余额度，可能有延迟。仅供查看，不影响花费和限额。",
+          "What each platform reports, possibly with a delay. For reference only. It does not affect spending or limits.",
+        )}
+      </p>
       <div className="divide-y border-y">
-        {view.platforms.map((p) => (
+        {view.map((p) => (
           <div key={p.gateway} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2">
             <span className="font-medium">{gatewayName(p.gateway)}</span>
             <span className="text-muted-foreground">
               {p.error === "permission"
                 ? t(
-                    "这个密钥没有读取账单的权限，费用只按估价计入。",
-                    "This key cannot read billing, so charges stay estimates.",
+                    "这个密钥没有读取账单的权限，看不到余额。",
+                    "This key has no permission to read the balance.",
                   )
                 : p.error
                   ? t(
@@ -437,8 +443,8 @@ function Balances({ view, reload }: { view: State["balances"]; reload: Reload })
                       "The balance is unavailable. It is retried automatically.",
                     )
                   : p.checked
-                    ? t("核对于 ", "Checked ") + new Date(p.checked).toLocaleString()
-                    : t("尚未核对", "Not checked yet")}
+                    ? t("更新于 ", "Updated ") + new Date(p.checked).toLocaleString()
+                    : t("尚未读取", "Not read yet")}
             </span>
             <span className="ml-auto tabular-nums">
               {p.balanceUsd === null ? "—" : p.balanceUsd < 0 ? signed(p.balanceUsd) : money(p.balanceUsd)}
@@ -446,26 +452,6 @@ function Balances({ view, reload }: { view: State["balances"]; reload: Reload })
           </div>
         ))}
       </div>
-      {view.adjustments.length > 0 && (
-        <details>
-          <summary className="cursor-pointer">{t("余额补正记录", "Balance corrections")}</summary>
-          <p className="py-2 text-muted-foreground">
-            {t(
-              "平台余额和本地记账的差额。+ 表示多扣，− 表示少扣或充值。",
-              "Differences between the platform balance and local records. + means more was charged, − means less or a top-up.",
-            )}
-          </p>
-          <div className="divide-y border-y">
-            {view.adjustments.map((r) => (
-              <div key={r.id} className="flex flex-wrap items-baseline gap-x-3 py-2">
-                <span>{gatewayName(r.gateway)}</span>
-                <time className="text-muted-foreground">{new Date(r.created).toLocaleString()}</time>
-                <span className="ml-auto tabular-nums">{signed(r.amountUsd)}</span>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
     </>
   );
 }
@@ -486,18 +472,15 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
       {b.monidReceiptPending ? (
         <p role="status">
           {t(
-            "有一笔 Monid 费用待核实，自动调用暂停，查到余额后恢复。",
-            "Automatic calls are on hold until the next Monid balance check.",
+            "有一笔 Monid 调用还在处理，自动调用暂停，完成后恢复。",
+            "Automatic calls are on hold until a running Monid call finishes.",
           )}
         </p>
       ) : (
         b.weekly.unconfirmed > 0 && (
           <p role="status">
             {b.weekly.unconfirmed}{" "}
-            {t(
-              "笔费用先按估价计入，查到余额后自动补正。",
-              "charges are estimates until the next balance check.",
-            )}
+            {t("笔调用还在进行，费用先按估价预占。", "calls are still running. Their estimates are held.")}
           </p>
         )
       )}
@@ -517,12 +500,6 @@ function Budget({ state, reload }: { state: State; reload: Reload }) {
               {t("预占", "Held")} {money(b[k].heldUsd)} · {t("可用", "Available")}{" "}
               {b[k].remainingUsd === null ? t("无限额", "Unlimited") : money(b[k].remainingUsd)}
             </span>
-            {b[k].adjustedUsd !== 0 && (
-              <span className="text-muted-foreground">
-                {t("含余额补正 ", "Includes corrections of ")}
-                {signed(b[k].adjustedUsd)}
-              </span>
-            )}
           </div>
         ))}
       </div>
@@ -676,8 +653,8 @@ function History({
                   if (
                     !window.confirm(
                       t(
-                        "停止本地查单？远端任务不会取消。费用先按估价计入，之后按平台余额自动补正。",
-                        "Stop tracking this job locally? The remote job is not cancelled. Its estimate counts until the platform balance corrects it.",
+                        "停止本地查单？远端任务不会取消。费用按估价计入。",
+                        "Stop tracking this job locally? The remote job is not cancelled. Its estimate counts as spent.",
                       ),
                     )
                   )

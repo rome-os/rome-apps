@@ -32,32 +32,15 @@ export const sync = sqliteTable("api_hub__sync", {
   error: text("error"),
   lease: integer("lease").notNull().default(0),
 });
-// The last balance each platform reported, with what the local ledger held at that moment.
+// The last balance each platform reported. For display only: spending never depends on it.
 export const balances = sqliteTable("api_hub__balances", {
   gateway: text("gateway").primaryKey().$type<Gateway>(),
   revision: text("revision").notNull(),
   balance: integer("balance"),
-  ledger: integer("ledger").notNull().default(0),
   checked: integer("checked"),
   attempted: integer("attempted").notNull(),
   error: text("error", { enum: ["permission", "unavailable"] }),
 });
-// Differences between a balance and the ledger, kept as they are without a cause.
-export const adjustments = sqliteTable(
-  "api_hub__adjustments",
-  {
-    id: integer("id").primaryKey(),
-    gateway: text("gateway").notNull().$type<Gateway>(),
-    revision: text("revision").notNull(),
-    created: integer("created").notNull(),
-    // Positive when more left the balance than the ledger knew about.
-    amount: integer("amount").notNull(),
-    // The part that counts toward spending limits.
-    counted: integer("counted").notNull(),
-    balance: integer("balance").notNull(),
-  },
-  (t) => [index("api_hub__adjusted").on(t.created)],
-);
 export const runs = sqliteTable(
   "api_hub__runs",
   {
@@ -78,8 +61,6 @@ export const runs = sqliteTable(
     reserved: integer("reserved").notNull(),
     actual: integer("actual"),
     confirmedAt: integer("confirmed_at"),
-    // When a balance check took over this estimate. Nobody has to look up its exact charge.
-    reconciled: integer("reconciled"),
     remoteId: text("remote_id"),
     // The approved fal path this job was sent to. A model ID can later point elsewhere.
     target: text("target"),

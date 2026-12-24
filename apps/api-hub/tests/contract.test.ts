@@ -4,7 +4,7 @@ import { setAccount } from "../src/lib/accounts";
 import { budget, decisions } from "../src/lib/budget";
 import { inspect, rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
 import { distinct, objectFields, readField, split, validate } from "../src/lib/contract";
-import { balanceView, reconcile } from "../src/lib/balance";
+import { balanceView, readBalance } from "../src/lib/balance";
 import { fal, falBalance, inspectFal } from "../src/lib/fal";
 import { monid, monidBalance } from "../src/lib/monid";
 import { call, getRun, history, quoteOf, resolveApproval } from "../src/lib/runs";
@@ -1251,119 +1251,58 @@ test("an empty search lists the whole catalog, connected platforms first", async
   expect((await page({})).total).toBe(3);
 });
 
-const treasury = () => {
-  let balance = 1_000_000;
-  let denied = false;
-  fetcher.mockImplementation(async (url: string) =>
-    denied
-      ? Response.json({}, { status: 403 })
-      : Response.json(String(url).includes("/auth/me") ? { org_id: 7 } : { balance_micro: balance }),
-  );
-  return { spend: (micro: number) => (balance -= micro), deny: () => (denied = true) };
-};
-const past = (gateway: "treg", id: string, reserved: number, actual: number | null, status = "ok") => {
-  const revision = sqlite.sqlite
-    .prepare("select revision from api_hub__accounts where gateway=?")
-    .get(gateway)!.revision as string;
-  const now = Date.now();
-  sqlite.sqlite
-    .prepare(
-      `insert into api_hub__runs(id,request_id,digest,route_id,operation,gateway,provider,biller,revision,created,submitted,status,source,reserved,actual)
-       values(?,?,'d','treg:a.b','a.b',?,'a','treg',?,?,?,?,'agent',?,?)`,
-    )
-    .run(id, id, gateway, revision, now, now, status, reserved, actual);
-};
-const corrections = () => balanceView(db()).adjustments.map((r) => r.amountUsd);
-
-test("a balance check corrects the ledger without asking about single calls", async () => {
-  const wallet = treasury();
-  setAccount(db(), "treg", "mock-provider-test-only", true);
-  await reconcile(db(), "treg", true);
-  expect(balanceView(db())).toMatchObject({
-    platforms: [{ gateway: "treg", balanceUsd: 1 }],
-    adjustments: [],
-  });
-  past("treg", "estimated", 10_000, null);
-  past("treg", "receipt", 5_000, 5_000);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.01, spentUsd: 0.005, unconfirmed: 1 });
-  wallet.spend(18_000);
-  await reconcile(db(), "treg", true);
-  expect(corrections()).toEqual([0.003]);
-  expect(budget(db()).daily).toMatchObject({
-    heldUsd: 0,
-    spentUsd: 0.018,
-    adjustedUsd: 0.003,
-    unconfirmed: 0,
-  });
-  // The same balance again changes nothing, and late billing is just another correction.
-  await reconcile(db(), "treg", true);
-  expect(corrections()).toEqual([0.003]);
-  wallet.spend(2_000);
-  await reconcile(db(), "treg", true);
-  expect(corrections()).toEqual([0.002, 0.003]);
-  expect(budget(db()).daily.spentUsd).toBe(0.02);
-  // Too high an estimate is given back.
-  past("treg", "high", 9_000, null);
-  wallet.spend(1_000);
-  await reconcile(db(), "treg", true);
-  expect(budget(db()).daily.spentUsd).toBe(0.021);
-});
-
-test("a top-up is shown but never raises a spending limit", async () => {
-  const wallet = treasury();
-  setAccount(db(), "treg", "mock-provider-test-only", true);
-  await reconcile(db(), "treg", true);
-  past("treg", "receipt", 5_000, 5_000);
-  wallet.spend(5_000 - 20_000_000);
-  await reconcile(db(), "treg", true);
-  expect(corrections()).toEqual([-20]);
-  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.005, adjustedUsd: 0 });
-  // Another key starts over instead of comparing two accounts.
-  setAccount(db(), "treg", "another-provider-test-only", true);
-  wallet.spend(1_000_000);
-  await reconcile(db(), "treg");
-  expect(corrections()).toEqual([-20]);
-});
-
-test("balance checks wait for running jobs and keep their distance", async () => {
+test("a balance is shown as reported and never changes spending", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
-    const wallet = treasury();
+    let micro = 1_000_000;
+    let status = 200;
+    fetcher.mockImplementation(async (url: string) =>
+      Response.json(String(url).endsWith("/me") ? { org_id: 7 } : { balance_micro: micro }, { status }),
+    );
     const later = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60000);
+    const shown = () => balanceView(db())[0];
     setAccount(db(), "treg", "mock-provider-test-only", true);
-    await reconcile(db(), "treg");
-    const calls = () => fetcher.mock.calls.length;
-    expect(calls()).toBe(2);
+    const before = budget(db());
+    await readBalance(db(), "treg");
+    const first = Date.now();
+    expect(shown()).toEqual({ gateway: "treg", balanceUsd: 1, checked: first, error: null });
+    micro = 25_000_000;
     later(4);
-    await reconcile(db(), "treg");
-    expect(calls()).toBe(2);
-    past("treg", "job", 3_000, null, "pending");
-    wallet.spend(3_000);
-    later(10);
-    await reconcile(db(), "treg");
-    expect(calls()).toBe(2);
-    // Constant traffic cannot put it off for more than an hour.
-    later(60);
-    await reconcile(db(), "treg");
-    expect(corrections()).toEqual([0.003]);
-    sqlite.sqlite.exec("update api_hub__runs set status='ok', actual=3000");
-    later(6);
-    await reconcile(db(), "treg");
-    expect(corrections()).toEqual([-0.003, 0.003]);
-    expect(budget(db()).daily.spentUsd).toBe(0.003);
+    await readBalance(db(), "treg");
+    expect(shown()?.balanceUsd).toBe(1);
+    later(2);
+    await readBalance(db(), "treg");
+    expect(shown()?.balanceUsd).toBe(25);
+    // A failure keeps the last known balance and its time.
+    const checked = shown()?.checked;
+    status = 503;
+    await readBalance(db(), "treg", true);
+    expect(shown()).toEqual({ gateway: "treg", balanceUsd: 25, checked, error: "unavailable" });
+    status = 403;
+    await readBalance(db(), "treg", true);
+    expect(shown()?.error).toBe("permission");
+    // Another key can belong to another account.
+    setAccount(db(), "treg", "another-provider-test-only", true);
+    expect(shown()).toMatchObject({ balanceUsd: null, checked: null, error: null });
+    expect(budget(db())).toEqual(before);
   } finally {
     vi.useRealTimers();
   }
 });
 
-test("a key that cannot read its balance keeps the estimates", async () => {
-  const wallet = treasury();
-  wallet.deny();
-  setAccount(db(), "treg", "mock-provider-test-only", true);
-  past("treg", "estimated", 10_000, null);
-  await reconcile(db(), "treg", true);
-  expect(balanceView(db()).platforms).toMatchObject([{ balanceUsd: null, error: "permission" }]);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.01, unconfirmed: 0 });
+test("a finished call without a receipt counts with its estimate and blocks nothing", async () => {
+  const tool = {
+    ...listTool,
+    cost: { type: "per_success", unit: "call", per: 1, currency: "USD", usd: 0.01 },
+  };
+  const result = await run(
+    treg(tool),
+    () => reply({ endpoint: tool }),
+    { keyword: "audi" },
+    () => reply({ ok: true }, { headers: { "X-Treg-Call-Id": "c1" } }),
+  );
+  expect(result).toMatchObject({ status: "ok", actualUsd: null });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.01, heldUsd: 0, unconfirmed: 0 });
 });
 
 test("each platform's balance reply is read in full", async () => {
@@ -1375,4 +1314,77 @@ test("each platform's balance reply is read in full", async () => {
   expect(sent().url.href).toContain("/v1/account/billing?expand=credits");
   reply({ username: "u" });
   await expect(falBalance("k")).rejects.toThrow();
+});
+
+test("an approval covers the providers and cap of a routed treg tool", async () => {
+  const tool = { ...listTool, kind: "routed" };
+  upsert(db(), [treg(tool)]);
+  expect(treg(tool).detailed).toBe(false);
+  const quote = async (usd: number, max: number, hit_rate: number, reverse = false) => {
+    const plan = [
+      { endpoint_id: "a.x", accepts: [["keyword"]], usd, cost: { usd }, hit_rate },
+      { endpoint_id: "b.x", accepts: [["keyword"]], usd: 0.01, cost: { usd: 0.01 }, hit_rate },
+    ];
+    reply({ endpoint: tool, routing: { plan: reverse ? plan.reverse() : plan, max_cost_usd: max } });
+    const { entry, pricing } = await inspect(db(), "treg:acme.serp");
+    expect(entry.detailed).toBe(true);
+    return quoteOf(entry, pricing);
+  };
+  const first = await quote(0.001, 1, 0.9);
+  expect(await quote(0.001, 1, 0.5, true)).toBe(first);
+  expect(await quote(0.15, 1, 0.9)).not.toBe(first);
+  expect(await quote(0.001, 10, 0.9)).not.toBe(first);
+});
+
+test("a treg agent that is given a goal is not a declared read", () => {
+  const effect = (id: string) => treg({ ...listTool, id }).effect;
+  expect(effect("acme.web.agent.run")).toBe("unknown");
+  expect(effect("acme.agents.list")).toBe("read");
+});
+
+test("a treg rate that is multiplied keeps its unit", () => {
+  const cost = { type: "per_success", fallback: { value: 6 }, usd: 6, usd_min: 0.05 };
+  const quoted = (extra: object) => {
+    const { priceUsd, unit, startingPrice } = treg({ ...listTool, cost: { ...cost, ...extra } });
+    return [priceUsd, unit, startingPrice];
+  };
+  expect(quoted({ rate_usd_min: 0.05, rate_unit: "s" })).toEqual([0.05, "second", true]);
+  expect(quoted({ rate_usd_min: 0.016, rate_unit: "step" })).toEqual([0.016, "step", true]);
+});
+
+test("a result that needs another tool is part of the approved terms", () => {
+  const task = (fetch?: string) => treg({ ...listTool, async: { result: { fetch } } });
+  expect(task("acme.get").limitations.join()).toContain("acme.get");
+  expect(quoteOf(task("acme.get"), null)).not.toBe(quoteOf(task(), null));
+});
+
+test("a direct treg POST refused by the rate limit costs nothing", async () => {
+  const refusal = { error: "provider_rate_limited" };
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => reply(refusal, { status: 429, headers: { "X-Treg-Error": "1" } }),
+  );
+  expect(result).toMatchObject({ status: "failed", actualUsd: 0 });
+});
+
+test("a metered Monid call billed to another account pauses spending", async () => {
+  const result = await run(
+    monid(metered, true),
+    () => reply(metered),
+    { id: "u1" },
+    () =>
+      reply({
+        provider: "acme",
+        endpoint: metered.endpoint,
+        runId: "m1",
+        status: "COMPLETED",
+        credentialSource: "workspace",
+        vendorReportedCost: { value: 0.5, currency: "USD" },
+        output: [],
+      }),
+  );
+  expect(result.biller).toMatch(/workspace/);
+  expect(budget(db()).policy.paused).toBe(true);
 });

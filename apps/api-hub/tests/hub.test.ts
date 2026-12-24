@@ -27,7 +27,7 @@ import type { Gateway } from "../src/lib/types";
 // Balance checks run beside requests and are tested on their own.
 vi.mock("../src/lib/balance", async (orig) => ({
   ...(await orig<typeof import("../src/lib/balance")>()),
-  reconcileSoon: () => undefined,
+  readBalancesSoon: () => undefined,
 }));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
@@ -324,18 +324,17 @@ test.each([
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok" });
   expect(fetcher).toHaveBeenCalledTimes(4);
 });
-test("unknown submission holds the entire ceiling and retries reuse the run", async () => {
+test("an unknown submission counts with its estimate and retries reuse the run", async () => {
   setup();
   configure();
   reply(contract);
   expect(await call(db(), args, "ui")).toMatchObject({ status: "unknown" });
   expect(await call(db(), args, "ui")).toMatchObject({ status: "unknown" });
   expect(fetcher).toHaveBeenCalledTimes(2);
-  expect(budget(db()).weekly.heldUsd).toBe(0.004);
-  expect(budget(db()).monidReceiptPending).toBe(true);
+  expect(budget(db()).weekly.spentUsd).toBe(0.004);
+  expect(budget(db()).monidReceiptPending).toBe(false);
 });
-test.each(["automatic", "approved"])("a lost %s Monid response gates reads until reconciliation", async (mode) => {
-  vi.useFakeTimers({ toFake: ["Date"] });
+test.each(["automatic", "approved"])("a lost %s Monid response counts as spent and blocks nothing", async (mode) => {
   setup();
   configure();
   const request = { ...args, approvalOnly: mode === "approved" };
@@ -355,19 +354,14 @@ test.each(["automatic", "approved"])("a lost %s Monid response gates reads until
     : await call(db(), request, "agent");
   expect(first).toMatchObject({ status: "unknown", actualUsd: null, canSettle: true });
   expect(await call(db(), request, "agent")).toMatchObject({ runId: first.runId, status: "unknown" });
-  expect(budget(db())).toMatchObject({ monidReceiptPending: true, daily: { heldUsd: 0.004 } });
-  vi.setSystemTime(Date.now() + 8 * 86400000);
-  reply(contract);
-  expect(await call(db(), { ...args, requestId: "next" }, "agent")).toMatchObject({
-    status: "approval",
-    approvalReason: "An earlier Monid charge is unverified",
+  expect(budget(db())).toMatchObject({
+    monidReceiptPending: false,
+    daily: { spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 },
   });
-  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(1);
-  expect((await api("settle", { runId: first.runId, actualUsd: 0.003 })).status).toBe(200);
-  expect(budget(db()).monidReceiptPending).toBe(false);
   reply(contract);
   reply(done);
   expect(await call(db(), { ...args, requestId: "after" }, "agent")).toMatchObject({ status: "ok" });
+  expect(fetcher.mock.calls.filter(([u]) => new URL(u).pathname === "/v1/run")).toHaveLength(2);
 });
 test("rejects unpublished parameters, changed required inputs and over-ceiling prices", async () => {
   setup();
@@ -798,7 +792,7 @@ test("a zero treg gateway receipt leaves possible upstream charges unconfirmed",
     status: "ok",
     actualUsd: null,
   });
-  expect(budget(db()).daily.unconfirmed).toBe(1);
+  expect(budget(db()).daily.unconfirmed).toBe(0);
 });
 test("an interrupted submission cannot be replayed after recovery", async () => {
   // Keep the interrupted submission and its recovery in the same budget day.
@@ -814,7 +808,7 @@ test("an interrupted submission cannot be replayed after recovery", async () => 
     .run();
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown" });
   expect(fetcher).toHaveBeenCalledTimes(2);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 
 test.each([
@@ -915,7 +909,7 @@ test.each([
   expect(fetcher.mock.calls.every(([url]) => url.endsWith("/inspect"))).toBe(true);
 });
 
-test("unconfirmed workspace charges survive a zero Monid receipt and later budget changes", async () => {
+test("a workspace charge without a total counts with its estimate", async () => {
   setup();
   configure();
   reply(workspace);
@@ -929,9 +923,10 @@ test("unconfirmed workspace charges survive a zero Monid receipt and later budge
     biller: expect.stringContaining("workspace"),
   });
   configure({ weeklyUsd: 1 });
-  expect(budget(db()).weekly).toMatchObject({ unconfirmed: 1, remainingUsd: 0, heldUsd: 0.004 });
+  expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   reply(contract);
-  await expect(call(db(), { ...args, requestId: "second" }, "agent")).rejects.toThrow(/unconfirmed|unknown/);
+  reply(done);
+  expect(await call(db(), { ...args, requestId: "second" }, "agent")).toMatchObject({ status: "ok" });
 });
 
 test("an unexpected workspace receipt cannot settle a verified charge as free", async () => {
@@ -1013,7 +1008,7 @@ test.each([
     : { message: "not found" };
   fetcher.mockResolvedValueOnce(Response.json(payload, { status: 404 }));
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 
 test.each([
@@ -1044,7 +1039,7 @@ test.each([
   reply(contract);
   reply({ ...done, ...evidence, cost: price(0).amount, billing: undefined });
   expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: null });
-  expect(budget(db()).daily.unconfirmed).toBe(1);
+  expect(budget(db()).daily.unconfirmed).toBe(0);
   expect(policy(db()).paused).toBe(true);
 });
 test("a verified zero-charge provider failure releases the reservation", async () => {
@@ -1071,7 +1066,7 @@ test("polling an upstream job with a zero gateway cost cannot turn it into a fre
   expect(await resolveApproval(db(), runId, true)).toMatchObject({ status: "pending" });
   reply({ ...done, cost: price(0).amount, billing: undefined });
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null });
-  expect(budget(db()).daily.unconfirmed).toBe(1);
+  expect(budget(db()).daily.unconfirmed).toBe(0);
 });
 
 const inFlight = {
@@ -1135,7 +1130,7 @@ test.each([
   };
   fetcher.mockResolvedValueOnce(Response.json(receipt, { status: 503 }));
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, spentUsd: 0, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 
 test.each([
@@ -1196,7 +1191,7 @@ test("upgrading retains ambiguous Monid submissions only", async () => {
   applyMigration(sqlite.sqlite, "0009_monid_unverified_receipts");
   const rows = db().select().from(runs).all();
   expect(rows.filter((r) => r.monidPollState).map((r) => r.id)).toEqual(["lost"]);
-  expect(budget(db()).monidReceiptPending).toBe(true);
+  expect(budget(db()).monidReceiptPending).toBe(false);
   expect((await api("settle", { runId: "lost", actualUsd: 0 })).status).toBe(200);
   expect(budget(db()).monidReceiptPending).toBe(false);
 });
@@ -1409,7 +1404,7 @@ test("a failed receipt and recovery write cannot leave a reusable Monid allowanc
   expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
 });
 
-test("uncapped automatic reads wait for an interrupted Monid submission to be reconciled", async () => {
+test("automatic reads wait only while an interrupted Monid submission is open", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   setup();
   configure();
@@ -1422,8 +1417,7 @@ test("uncapped automatic reads wait for an interrupted Monid submission to be re
   expect(budget(db()).monidReceiptPending).toBe(true);
   vi.setSystemTime(Date.now() + 180000);
   const { runId } = history(db()).recent[0]!;
-  reply(contract);
-  expect(await call(db(), { ...args, requestId: "next" }, "agent")).toMatchObject({ status: "approval" });
+  expect(budget(db())).toMatchObject({ monidReceiptPending: false, daily: { spentUsd: 0.004 } });
   expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname === "/v1/run")).toHaveLength(1);
   expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
   expect(budget(db())).toMatchObject({ monidReceiptPending: false, policy: { paused: true } });
@@ -1489,7 +1483,7 @@ test.each([
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: pause ? 0 : 0.004 });
   reply({ ...done, billing: undefined, price: contract.price });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily.unconfirmed).toBe(pause ? 1 : 0);
+  expect(budget(db()).daily.unconfirmed).toBe(0);
 });
 test.each([
   { cost: price(0.009).amount },
@@ -1530,7 +1524,7 @@ test("a usage quote on a completed but unpriced run also keeps the original hold
   const run = await call(db(), args, "agent");
   expect(run).toMatchObject({ status: "ok", actualUsd: null, canSettle: true, biller: "Monid" });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   expect((await api("settle", { runId: run.runId, actualUsd: 0.002 })).status).toBe(200);
   expect(budget(db()).daily).toMatchObject({ unconfirmed: 0, heldUsd: 0, remainingUsd: 0.006 });
 });
@@ -1546,7 +1540,7 @@ test.each([0.004, 0.004001])("Monid compares a 202 charge of %s with the origina
   expect(budget(db()).daily.remainingUsd).toBe(cost > 0.004 ? 0 : 0.004);
   reply({ ...done, billing: undefined, cost: price(0).amount });
   expect(await getRun(db(), run.runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 
 test.each([{ cost: price(0.009).amount }, { price: usageQuote }])(
@@ -1603,7 +1597,7 @@ test.each([
     biller: "Monid / workspace key",
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   reply(contract);
   await expect(call(db(), { ...args, requestId: "blocked" }, "agent")).rejects.toThrow(/paused/);
 });
@@ -1632,7 +1626,7 @@ test.each([
   expect(budget(db()).daily).toMatchObject({ remainingUsd: 0, unconfirmed: 1 });
   reply(receipt);
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
   expect((await api("settle", { runId, actualUsd: 0 })).status).toBe(200);
   configure({ paused: false });
   reply(contract);
@@ -1673,9 +1667,7 @@ test("a Monid poll revealing a workspace key pauses spending before the next aut
   });
   reply({ ...done, billing: undefined, cost: price(0).amount });
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
-  configure({ paused: false });
-  reply(contract);
-  await expect(call(db(), { ...args, requestId: "third" }, "agent")).rejects.toThrow(/unknown/);
+  expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.004, unconfirmed: 0 });
   expect((await api("settle", { runId, actualUsd: 0.006 })).status).toBe(200);
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.006, remainingUsd: 0.002 });
 });
@@ -1702,7 +1694,7 @@ test.each([
   expect(policy(db()).paused).toBe(true);
   reply({ ...done, cost: price(0).amount, billing: undefined });
   expect(await getRun(db(), pending.runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 
 test("a Monid acceptance preserves key evidence but only a final vendor charge can settle it", async () => {
@@ -1757,7 +1749,7 @@ test("dashboard and agent polls share one Monid lookup across SQLite connections
   });
   expect(policy(db()).paused).toBe(true);
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   reply(contract);
   await expect(call(db(), { ...args, requestId: "second" }, "agent")).rejects.toThrow(/paused/);
 });
@@ -1780,7 +1772,7 @@ test.each([
     biller: expect.stringContaining("workspace"),
   });
   configure({ paused: false });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 
 test.each([
@@ -1833,7 +1825,7 @@ test.each([
     canSettle: true,
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
   expect(budget(db()).daily).toMatchObject({ heldUsd: 0, spentUsd: 0.009 });
 });
@@ -1865,7 +1857,7 @@ test.each([
   expect(find(db(), runId).monidVendorMax).toBe(bound);
   reply({ ...done, ...workspace, billing: undefined, vendorReportedCost: price(total).amount });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: expected, canSettle: expected === null });
-  expect(budget(db()).daily.heldUsd).toBe(expected === null ? 0.004 : 0);
+  expect(budget(db()).daily.spentUsd).toBe(expected ?? 0.004);
 });
 
 test.each([
@@ -1881,7 +1873,7 @@ test.each([
   expect(policy(db()).paused).toBe(true);
   reply({ ...done, billing: undefined, cost: price(0.004).amount });
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 
 test.each([0, 0.009])("a final workspace charge of %s must account for the pending charge", async (total) => {
@@ -1928,7 +1920,7 @@ test.each([
     canSettle: expected === null,
     biller: expected === null ? "Monid / workspace key" : "Monid (fallback)",
   });
-  expect(budget(db()).daily.heldUsd).toBe(expected === null ? 0.004 : 0);
+  expect(budget(db()).daily.spentUsd).toBe(expected ?? 0.004);
 });
 
 test.each([
@@ -2059,7 +2051,7 @@ test.each([
   await interruptPoll(runId, "receipt");
   reply(receipt);
   expect(await getRun(db(), runId)).toMatchObject({ actualUsd: null, canSettle: true });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   reply(contract);
   await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/unknown|paused/);
   expect((await api("settle", { runId, actualUsd: 0.009 })).status).toBe(200);
@@ -2094,9 +2086,6 @@ test.each(["all", "receipt"])("an interrupted poll stops uncapped automatic read
   const snapshot = budget(db());
   const resume = { ...snapshot.policy, paused: false, revision: snapshot.policyRevision };
   expect((await api("policy", resume)).status).toBe(200);
-  reply(contract);
-  expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({ decision: { auto: false } });
-  expect((await api("settle", { runId, actualUsd: 0.003 })).status).toBe(200);
   reply(contract);
   expect(await call(db(), { ...args, dryRun: true }, "agent")).toMatchObject({ decision: { auto: true } });
 });
@@ -2243,7 +2232,7 @@ test("a gateway charge without a source cannot confirm a previously observed wor
   await getRun(db(), runId);
   reply(done);
   expect(await getRun(db(), runId)).toMatchObject({ status: "ok", actualUsd: null, canSettle: true });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 
 function sftSearch(name: "reddit" | "x", fields: Record<string, unknown>) {
@@ -2350,7 +2339,7 @@ test.each([404, 200])("treg settles a billable HTTP %i miss even without a JSON 
 test("a bare treg HTTP error cannot settle a reservation", async () => {
   const run = await approvedTreg(Response.json({ message: "unavailable" }, { status: 502 }));
   expect(run).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.002, heldUsd: 0, unconfirmed: 0 });
 });
 
 const timeoutReceipt = {
@@ -2389,7 +2378,7 @@ test.each([
     }
     reply({ ...blocked, runId: done.runId, ...(stage === "final" ? usage : {}) });
     expect(await getRun(db(), runId)).toMatchObject({ status: "unknown", actualUsd: null, canSettle: true });
-    expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, remainingUsd: 0, unconfirmed: 1 });
+    expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
     expect((await api("settle", { runId, actualUsd: 0 })).status).toBe(200);
   }
 });
@@ -2412,7 +2401,7 @@ test.each([
     canSettle: true,
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
   reply(contract);
   await expect(call(db(), { ...args, requestId: "next" }, "agent")).rejects.toThrow(/paused/);
   expect(fetcher).toHaveBeenCalledTimes(3);
@@ -2443,7 +2432,7 @@ test.each([
     canSettle: true,
   });
   expect(policy(db()).paused).toBe(true);
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.004, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 test("a selected workspace key alone does not imply dispatch before a Monid block", async () => {
   setup();
@@ -2560,7 +2549,7 @@ test.each([
   reply(contract);
   fetcher.mockResolvedValueOnce(Response.json(receipt, { status }));
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 test.each([false, true])("large Monid output preserves the receipt (poll=%s)", async (poll) => {
   setup();
@@ -2598,7 +2587,7 @@ test("a verified timeout does not erase potential workspace charges", async () =
   );
   const failed = await resolveApproval(db(), history(db()).pending[0]!.runId, true);
   expect(failed).toMatchObject({ status: "failed", actualUsd: null, remoteId: timeoutReceipt.runId });
-  expect(budget(db()).daily).toMatchObject({ unconfirmed: 1, heldUsd: 0.004 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 
 test("a synchronous treg charge survives unreadable output without boosting route frequency", async () => {
@@ -2664,7 +2653,7 @@ test.each([
 ] as const)("ambiguous treg error keeps the hold (case %#)", async (status, headers, error) => {
   const run = await approvedTreg(Response.json({ error }, { status, headers }));
   expect(run).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.002, heldUsd: 0, unconfirmed: 0 });
 });
 
 test.each([
@@ -2674,7 +2663,7 @@ test.each([
 ])("a contradictory treg refusal cannot erase a reported charge (%j)", async (body) => {
   const run = await approvedTreg(Response.json(body, { status: 402, headers: { "X-Treg-Error": "1" } }));
   expect(run).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.002, heldUsd: 0, unconfirmed: 0 });
 });
 
 test("moving a treg input to another slot invalidates the approval", async () => {
@@ -2803,7 +2792,7 @@ test.each([
   reply(incomplete);
   expect(await call(db(), args, "agent")).toMatchObject({ status: "unknown", actualUsd: null });
   reply(contract);
-  const next = await call(db(), { ...args, requestId: "poll" }, "agent");
+  const next = await call(db(), { ...args, requestId: "poll", approvalOnly: true }, "agent");
   expect(next.status).toBe("approval");
   reply(contract);
   reply({ ...done, status: "RUNNING", billing: undefined });
@@ -2811,7 +2800,7 @@ test.each([
   expect(pending.status).toBe("pending");
   reply(incomplete);
   await expect(getRun(db(), next.runId)).rejects.toThrow(/identity/);
-  expect(budget(db()).weekly.heldUsd).toBe(0.008);
+  expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.004, heldUsd: 0.004 });
 });
 
 test.each([
@@ -2842,7 +2831,7 @@ test.each([
   const run = await resolveApproval(db(), history(db()).pending[0]!.runId, true);
   configure({ weeklyUsd: 2 });
   expect(run.actualUsd).toBe(served ? null : 0);
-  expect(budget(db()).weekly.remainingUsd).toBe(served ? 0 : 2);
+  expect(budget(db()).weekly.remainingUsd).toBe(served ? 1.999 : 2);
 });
 
 const falCall = { ...args, routeId: fal(model).routeId, input: { prompt: "a blue boat" } };
@@ -2887,11 +2876,11 @@ test.each([
   configure({ weeklyUsd: 2 });
   if (error === "Server error") {
     expect(run).toMatchObject({ status: "failed", actualUsd: null });
-    expect(budget(db()).weekly).toMatchObject({ unconfirmed: 1, heldUsd: 0.003, remainingUsd: 0 });
+    expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.003, heldUsd: 0, unconfirmed: 0 });
     expect(fetcher).toHaveBeenCalledTimes(7);
   } else {
     expect(run.actualUsd).toBeNull();
-    expect(budget(db()).weekly.remainingUsd).toBe(0);
+    expect(budget(db()).weekly.remainingUsd).toBe(1.997);
   }
 });
 
@@ -2939,7 +2928,7 @@ test.each([
   expect(budget(db()).weekly).toMatchObject(
     status === 401
       ? { remainingUsd: 2, unconfirmed: 0, heldUsd: 0 }
-      : { remainingUsd: 0, unconfirmed: 1, heldUsd: 0.003 },
+      : { remainingUsd: 1.997, unconfirmed: 0, spentUsd: 0.003, heldUsd: 0 },
   );
   expect(fetcher.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
 });
@@ -2991,7 +2980,7 @@ test.each(["another-run", "", null])("Monid rejects a mismatched submission tag 
   const run = await call(db(), args, "agent");
   expect(run).toMatchObject({ status: "unknown", actualUsd: null });
   expect(run).not.toHaveProperty("data");
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 test("a mismatched tag cannot settle a Monid poll, and a matching tag still works", async () => {
   setup();
@@ -3028,7 +3017,7 @@ test.each([
   reply(contract);
   fetcher.mockResolvedValueOnce(Response.json({ ...provider402, ...evidence }, { status: 502 }));
   expect(await call(db(), args, "agent")).toMatchObject({ status: "failed", actualUsd });
-  expect(budget(db()).daily.heldUsd).toBe(actualUsd === null ? 0.004 : 0);
+  expect(budget(db()).daily.spentUsd).toBe(actualUsd ?? 0.004);
 });
 test("the no-cost Monid provider 402 exception never clears an inspected workspace bill", async () => {
   setup();
@@ -3040,7 +3029,7 @@ test("the no-cost Monid provider 402 exception never clears an inspected workspa
     status: "failed",
     actualUsd: null,
   });
-  expect(budget(db()).daily.unconfirmed).toBe(1);
+  expect(budget(db()).daily.unconfirmed).toBe(0);
 });
 
 test.each([
@@ -3066,7 +3055,10 @@ test.each([
   const run = await approvedTreg(Response.json({ video: "test" }, { headers }));
   expect(run.actualUsd).toBe(actualUsd);
   configure({ dailyUsd: 1 });
-  expect(budget(db()).daily.remainingUsd).toBe(actualUsd === null ? 0 : 1 - actualUsd);
+  expect(budget(db()).daily.remainingUsd).toBe(
+    // A running task still holds back later calls.
+    run.status === "pending" ? 0 : 1 - (actualUsd ?? 0.002),
+  );
 });
 
 test.each([
@@ -3093,7 +3085,7 @@ test.each([
 ] as const)("ambiguous treg 401 retains its hold (case %#)", async (headers, body) => {
   const run = await approvedTreg(Response.json(body, { status: 401, headers }));
   expect(run).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily).toMatchObject({ heldUsd: 0.002, unconfirmed: 1 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.002, heldUsd: 0, unconfirmed: 0 });
 });
 
 test("a 202 block waits for a verified zero-cost receipt before releasing funds", async () => {
@@ -3194,7 +3186,7 @@ test.each([
     remoteId: null,
     actualUsd: null,
   });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 
 test.each([
@@ -3349,7 +3341,7 @@ test.each([
     Response.json({ error: "opted_out", ...evidence }, { status: 451, headers }),
   );
   expect(run.actualUsd).toBeNull();
-  expect(budget(db()).daily.heldUsd).toBe(0.002);
+  expect(budget(db()).daily.spentUsd).toBe(0.002);
 });
 test("a withheld async treg answer does not release a prior reservation", async () => {
   const run = await approvedTreg(
@@ -3386,7 +3378,7 @@ test.each([
   const { runId } = history(db()).recent[0]!;
   reply({ ...provider402, tag: runId, ...extra });
   expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd });
-  expect(budget(db()).daily.heldUsd).toBe(actualUsd === null ? 0.004 : 0);
+  expect(budget(db()).daily.spentUsd).toBe(actualUsd ?? 0.004);
 });
 
 test.each([
@@ -3480,7 +3472,7 @@ test.each([
   reply({ ...done, cost, billing });
   const run = await call(db(), args, "agent");
   expect(run).toMatchObject({ status: "ok", actualUsd: null });
-  expect(budget(db()).daily).toMatchObject({ spentUsd: 0, heldUsd: 0.004, remainingUsd: 0 });
+  expect(budget(db()).daily).toMatchObject({ spentUsd: 0.004, heldUsd: 0, unconfirmed: 0 });
 });
 test("legacy units cannot reduce a live dollar quote or settle a workspace bill", async () => {
   setup();
@@ -3494,7 +3486,7 @@ test("legacy units cannot reduce a live dollar quote or settle a workspace bill"
   reply(contract);
   reply({ ...done, billing: undefined, credentialSource: "workspace", vendorReportedCost: amount });
   expect(await call(db(), args, "agent")).toMatchObject({ actualUsd: null });
-  expect(budget(db()).daily.heldUsd).toBe(0.004);
+  expect(budget(db()).daily.spentUsd).toBe(0.004);
 });
 test("matching Monid amounts in different units settle once on poll", async () => {
   setup();
@@ -3530,7 +3522,7 @@ test.each([
     ),
   );
   expect(result).toMatchObject({ status: "unknown", actualUsd: null });
-  expect(budget(db()).daily.heldUsd).toBe(0.002);
+  expect(budget(db()).daily.spentUsd).toBe(0.002);
 });
 
 // Simulate the two host passes, with the same root id and an engine-owned
@@ -3775,7 +3767,7 @@ test.each([
     ),
   );
   expect(r.actualUsd).toBeNull();
-  expect(budget(db()).daily.heldUsd).toBe(0.002);
+  expect(budget(db()).daily.spentUsd).toBe(0.002);
 });
 test.each([
   400, 410, 422, 429, 503,
@@ -3840,7 +3832,7 @@ test("a completed fal input error can be billed and only a guardian can record t
   });
   expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd: null, canSettle: true });
   configure({ weeklyUsd: 2 });
-  expect(budget(db()).weekly.remainingUsd).toBe(0);
+  expect(budget(db()).weekly.remainingUsd).toBe(1.997);
   expect((await api("settle", total, "loopback")).status).toBe(403);
   for (const actualUsd of [null, -1, 0.0000001, "0", 1000001]) {
     expect((await api("settle", { runId, actualUsd })).status).toBe(400);
@@ -3913,7 +3905,7 @@ test.each([
     actualUsd: null,
     remoteId: "fal-job",
   });
-  expect(budget(db()).weekly).toEqual(before);
+  expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.003, heldUsd: 0, unconfirmed: 0 });
   expect((await retire()).status).toBe(409);
   expect((await api("settle", total)).status).toBe(200);
   expect((await api("settle", total)).status).toBe(409);
@@ -3999,7 +3991,7 @@ test.each([
   fetcher.mockResolvedValueOnce(new Response(null, { status }));
   const terminal = await getRun(db(), runId);
   expect(terminal).toMatchObject({ remoteId: "job", status: outcome, actualUsd: null, canSettle: true });
-  expect(budget(db()).weekly).toMatchObject({ remainingUsd: 0, unconfirmed: 1, heldUsd: 0.003 });
+  expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.003, heldUsd: 0, unconfirmed: 0 });
   expect(await getRun(db(), runId)).toEqual(terminal);
   expect((await api("settle", { runId, actualUsd: 0.0023 })).status).toBe(200);
   expect(budget(db()).weekly).toMatchObject({ remainingUsd: 1.9977, spentUsd: 0.0023, heldUsd: 0 });
@@ -4195,7 +4187,7 @@ test.each([
     actualUsd: null,
   });
   expect((await api("retire", { runId })).status).toBe(409);
-  expect(budget(db()).weekly).toMatchObject({ heldUsd: 0.003, unconfirmed: 1, remainingUsd: 0 });
+  expect(budget(db()).weekly).toMatchObject({ spentUsd: 0.003, heldUsd: 0, unconfirmed: 0 });
   expect((await api("settle", total)).status).toBe(200);
   expect(budget(db()).weekly).toMatchObject({ heldUsd: 0, unconfirmed: 0, remainingUsd: 1.9977 });
   expect(fetcher).toHaveBeenCalledTimes(6);

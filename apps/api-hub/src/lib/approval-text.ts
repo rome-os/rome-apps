@@ -17,8 +17,8 @@ export function decisionText(reason: string, t: Translate) {
     "Insufficient remaining budget.": "剩余预算不足",
     "Spending is paused.": "已暂停提交",
     "Cannot enforce a total cost ceiling with active limits.": "已设置限额，无法保证费用上限的请求已被拦截",
-    "An earlier uncapped charge is still unknown.": "先前的调用仍有费用未确认",
-    "An earlier Monid charge is unverified": "先前的 Monid 费用尚未核实",
+    "An earlier uncapped charge is still unknown.": "有调用还在进行，费用未定",
+    "An earlier Monid charge is unverified": "有一笔 Monid 调用还在处理",
   };
   return t(messages[reason] ?? reason, reason);
 }
