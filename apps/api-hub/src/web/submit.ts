@@ -10,6 +10,18 @@ export class ApiError extends Error {
     super(message);
   }
 }
+// Orders whose outcome is not known yet, by route. They outlive the dialog that placed them,
+// so opening the endpoint again checks the same request instead of placing another.
+const unresolved = new Map<string, { requestId: string }>();
+export const unresolvedOrder = <T extends { requestId: string }>(routeId: string) =>
+  unresolved.get(routeId) as T | undefined;
+export function keepOrder(order: { routeId: string; requestId: string }) {
+  unresolved.set(order.routeId, order);
+}
+export function settleOrder({ routeId, requestId }: { routeId: string; requestId: string }) {
+  if (unresolved.get(routeId)?.requestId === requestId) unresolved.delete(routeId);
+}
+
 type Api = <T>(path: string, args?: unknown) => Promise<T>;
 
 // Any other error leaves the outcome open. An expired session, for example, is refused before

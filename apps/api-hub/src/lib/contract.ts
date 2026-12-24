@@ -105,10 +105,10 @@ export function objectFields(schema: unknown, slot: Slot, root = record(schema))
   if (!Object.keys(spec).length) return Object.keys(record(schema)).length ? null : [];
   const props = record(spec.properties);
   if (spec.type !== undefined && spec.type !== "object") return null;
-  if (!Object.keys(props).length) return spec.additionalProperties === false ? [] : null;
   const required = Array.isArray(spec.required) ? spec.required : [];
   // Never drop a required value that has no published definition.
   if (required.some((name) => typeof name !== "string" || !Object.hasOwn(props, name))) return null;
+  if (!Object.keys(props).length) return spec.additionalProperties === false ? [] : null;
   return Object.entries(props).map(([name, raw]) =>
     readField(name, raw, slot, required.includes(name), root),
   );

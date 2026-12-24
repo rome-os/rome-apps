@@ -847,3 +847,11 @@ test("treg task checks keep to the published interval for every reader", async (
     vi.useRealTimers();
   }
 });
+
+test("a closed schema without properties cannot require an input", () => {
+  const closed = { type: "object", properties: {}, additionalProperties: false };
+  expect(objectFields(closed, "query")).toEqual([]);
+  expect(objectFields({ ...closed, required: ["id"] }, "query")).toBeNull();
+  const quote = { ...metered, method: "GET", input: { queryParams: { ...closed, required: ["id"] } } };
+  expect(monid(quote, true).unsupportedReason).toBe("inputs");
+});

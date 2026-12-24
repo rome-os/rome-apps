@@ -289,7 +289,8 @@ async function submit(
   const key = credential(db, route.gateway, !dryRun, revision);
   const { entry: e, pricing } = await inspect(db, routeId);
   const terms = displayed(e, pricing, revision);
-  if (!dryRun && args.quote !== undefined && args.quote !== terms)
+  // Compare first, so that a new required input is not reported against an outdated form.
+  if (args.quote !== undefined && args.quote !== terms)
     throw new RequestError("The price or terms changed. Review them before running.", 409);
   if (!e.supported) throw new RequestError("This endpoint cannot run here.");
   if (!e.detailed) throw new RequestError("Connect " + e.gateway + " to load its inputs.");
