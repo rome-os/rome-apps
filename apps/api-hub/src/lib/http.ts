@@ -3,7 +3,12 @@ import { RequestError, record } from "./common.js";
 const maxBytes = 4 * 1024 * 1024;
 
 // Consume the decoded stream with a byte limit, including chunked replies.
-async function readJson(res: Response, key: string | undefined, definitions: boolean) {
+async function readJson(
+  res: Response,
+  key: string | undefined,
+  definitions: boolean,
+  keep?: (raw: string) => void,
+) {
   const reader = res.body?.getReader();
   if (!reader) throw new Error();
   const decoder = new TextDecoder();
@@ -20,6 +25,7 @@ async function readJson(res: Response, key: string | undefined, definitions: boo
     raw += decoder.decode(value, { stream: true });
   }
   raw += decoder.decode();
+  keep?.(raw);
   const redact = (name: string, value: unknown) => {
     if (
       /^(?:authorization|proxy-authorization|cookie|set-cookie|password|secret|api[_-]?key|(?:access|refresh)?[_-]?token|sessionid)$/i.test(
@@ -74,6 +80,10 @@ export class UpstreamError extends RequestError {
     super(host + " returned HTTP " + upstreamStatus, 502);
   }
 }
+// Sent exactly as it is, for a check that compares bytes.
+export class RawBody {
+  constructor(readonly text: string) {}
+}
 export async function request(
   host: keyof typeof origins,
   path: string,
@@ -100,7 +110,7 @@ export async function request(
       headers,
       redirect: "error",
       method,
-      body: JSON.stringify(body),
+      body: body instanceof RawBody ? body.text : JSON.stringify(body),
       signal: AbortSignal.timeout(runs ? 100000 : body === undefined ? 10000 : 30000),
     });
     // A synchronous Monid run mirrors the provider status. Its adapter verifies the
@@ -108,14 +118,15 @@ export async function request(
     const tregRefusal = tregCall && res.headers.get("X-Treg-Error") === "1";
     if (!res.ok && !monidRun && !tregRefusal) {
       await res.body?.cancel();
-      if (tregCall) return { res, data: null, row: record(null) };
+      if (tregCall) return { res, data: null, row: record(null), raw: undefined };
       throw new UpstreamError(host, res.status);
     }
+    let raw: string | undefined;
     // treg bills some misses via response headers, even with a non-JSON provider body.
     const data = tregCall
-      ? await readJson(res, key, false).catch(() => null)
+      ? await readJson(res, key, false, (text) => (raw = text)).catch(() => null)
       : await readJson(res, key, definitions);
-    return { res, data, row: record(data) };
+    return { res, data, row: record(data), raw };
   } catch (e) {
     if (e instanceof RequestError) throw e;
     throw new RequestError(host + " is unavailable or returned an unreadable response.", 502);

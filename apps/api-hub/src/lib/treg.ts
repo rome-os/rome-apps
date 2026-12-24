@@ -26,7 +26,7 @@ import {
   namesChange,
 } from "./common.js";
 import { distinct, malformed, readField, split } from "./contract.js";
-import { request, query } from "./http.js";
+import { RawBody, request, query } from "./http.js";
 
 // Even a per_call listing can settle by usage. Only these exact terms count as a
 // plain per-call price. Everything else is shown as an estimate.
@@ -597,6 +597,9 @@ function interval(header: string | null) {
   }
 }
 
+// Any other value is no statement that a failure was free.
+const unbilled = (billed: unknown) => billed == null || billed === false;
+
 // GET /tasks/{call_id} polls once and reads the provider's answer with the task's own
 // descriptor, so every asynchronous tool reports the same states.
 async function checkTask(e: Endpoint, key: string, remote: string): Promise<Outcome> {
@@ -616,8 +619,20 @@ async function checkTask(e: Endpoint, key: string, remote: string): Promise<Outc
   const failed = row.state === "failed";
   // treg refunds its own reservation if a task fails, unless it says that the failure was billed.
   // An upstream key can still have been charged.
-  const refunded = failed && row.billed == null && e.biller !== upstreamBiller;
+  const refunded = failed && unbilled(row.billed) && e.biller !== upstreamBiller;
   return { status: failed ? "failed" : "unknown", remoteId: remote, actual: refunded ? 0 : null };
+}
+
+// An asynchronous tool can also answer at once, without starting a task. treg reads the first answer
+// with the task's own descriptor, without asking the provider. If it cannot be asked, the task is
+// taken as pending, and polling settles it.
+async function firstAnswer(key: string, remote: string, raw: string) {
+  try {
+    const { row } = await request("treg", "/tasks/" + remote, key, new RawBody(raw));
+    return row.call_id === remote ? { state: text(row.state), unbilled: unbilled(row.billed) } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function runTreg(
@@ -638,7 +653,7 @@ export async function runTreg(
       else for (const item of items) qs.append(k, item);
     } else qs.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
   const empty = e.method === "GET" || (e.method === "DELETE" && !e.fields.some((f) => f.in === "body"));
-  const { res, data, row } = await request(
+  const { res, data, row, raw } = await request(
     "treg",
     "/call/" + e.nativeId + (qs.size ? "?" + qs : ""),
     key,
@@ -656,17 +671,24 @@ export async function runTreg(
   }
   const cost = header("Cost-Micro"),
     served = header("Served-By");
+  const remoteId = id.safeParse(header("Call-Id")).data;
   // A direct tool can answer 202 itself. Only treg's own headers, or a routed 202, name a task.
-  const pending =
+  const submitted =
     res.headers.has("X-Treg-Async") ||
     (res.status === 202 && (res.headers.has("X-Treg-Reserved-Micro") || e.provider === "dynamic"));
+  const first =
+    res.ok && remoteId && raw && res.headers.has("X-Treg-Async")
+      ? await firstAnswer(key, remoteId, raw)
+      : undefined;
+  const pending = submitted && !["succeeded", "failed", "error"].includes(first?.state ?? "");
   // On a pending job both headers state the amount treg holds, not a charge.
-  const held = pending ? Number(header("Reserved-Micro") ?? cost) : 0;
+  const reservation = header("Reserved-Micro");
+  const held = pending ? Number(reservation ?? cost) : submitted ? Number(reservation ?? 0) : 0;
   const failed =
+    first?.state === "failed" ||
     res.headers.has("X-Treg-Upstream-Failed") ||
     header("Result-State") === "empty" ||
     record(row._treg).incomplete === true;
-  const remoteId = id.safeParse(header("Call-Id")).data;
   const via = header("Served-Via");
   const fallback = via === "own-key-fallback" || via?.startsWith("overflow:");
   // Only a confirmed archive hit rules out an upstream charge on a zero-cost response.
@@ -683,6 +705,7 @@ export async function runTreg(
   // A replay or a team key can report zero gateway cost for a paid upstream operation.
   const charge =
     !pending &&
+    !(submitted && reservation) &&
     !res.headers.has("X-Treg-Idempotent-Replay") &&
     cost &&
     /^\d+$/.test(cost) &&
@@ -731,6 +754,8 @@ export async function runTreg(
   const named = e.resultHeader && data === null ? res.headers.get(e.resultHeader) : null;
   const receipt =
     named && named.length <= 500 && !named.includes(key) ? { [e.resultHeader!]: named } : undefined;
+  // treg releases what it held for a task that failed at once, unless the failure is billed.
+  const released = first?.state === "failed" && first.unbilled && held > 0;
   return {
     status:
       failed || !res.ok
@@ -740,10 +765,11 @@ export async function runTreg(
             ? "pending"
             : "unknown"
           : // A 204 has no body on purpose. Any other missing body could not be read.
-            data === null && !receipt && (res.status !== 204 || res.headers.has("X-Treg-Error"))
+            first?.state === "error" ||
+              (data === null && !receipt && (res.status !== 204 || res.headers.has("X-Treg-Error")))
             ? "unknown"
             : "ok",
-    actual: charge,
+    actual: released ? 0 : charge,
     biller: fallback ? "treg (fallback)" : charge !== null || held > 0 ? "treg" : undefined,
     remoteId,
     provider: served && /^[\w.:-]{1,160}$/.test(served) ? served : undefined,

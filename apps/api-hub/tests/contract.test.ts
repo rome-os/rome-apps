@@ -851,7 +851,10 @@ test("treg task checks keep to the published interval for every reader", async (
       { keyword: "audi" },
       () => reply({}, { headers: { "X-Treg-Call-Id": "c1", "X-Treg-Async": '{"interval":30}' } }),
     );
-    const checks = () => fetcher.mock.calls.filter(([url]) => String(url).includes("/tasks/")).length;
+    // The first answer is sent back once for reading. That asks no provider, so it is no check.
+    const checks = () =>
+      fetcher.mock.calls.filter(([url, init]) => String(url).includes("/tasks/") && init.method !== "POST")
+        .length;
     const wait = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
     wait(29);
     expect((await getRun(db(), runId)).status).toBe("pending");
@@ -2588,4 +2591,57 @@ test("a purchase is estimated from the requested quantity", async () => {
   const vague = treg({ ...tool, cost, input: { bodyType: "json", body: { ref: { type: "string" } } } });
   expect(purchaseTotal(vague, { ref: "a" })).toBeNull();
   expect(purchaseTotal(treg({ ...tool, kind: "data" }), { credits: 5 })).toBeUndefined();
+});
+
+test.each([
+  // The provider started no job, so the first answer is the final one.
+  ["succeeded", { "X-Treg-Cost-Micro": "26000" }, { status: "ok", actualUsd: 0.026, data: { id: "x" } }],
+  ["failed", { "X-Treg-Reserved-Micro": "100000" }, { status: "failed", actualUsd: 0 }],
+  // Nothing can be polled, and nobody knows what happened.
+  ["error", { "X-Treg-Reserved-Micro": "100000" }, { status: "unknown", actualUsd: null }],
+  ["pending", { "X-Treg-Reserved-Micro": "100000" }, { status: "pending", actualUsd: null }],
+])("a treg task whose first answer is %s is recorded as such", async (state, headers, expected) => {
+  const result = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => {
+      fetcher.mockResolvedValueOnce(
+        new Response('{ "id":  "x" }', {
+          headers: {
+            "Content-Type": "application/json",
+            "X-Treg-Call-Id": "c1",
+            "X-Treg-Async": "{}",
+            ...headers,
+          },
+        }),
+      );
+      reply({ call_id: "c1", state, billed: state === "failed" ? false : null });
+    },
+  );
+  expect(result).toMatchObject(expected);
+  // The answer is sent back byte for byte, or treg would refuse to read it.
+  const [url, init] = fetcher.mock.calls.at(-1)!;
+  expect(String(url).split("/").slice(-2)).toEqual(["tasks", "c1"]);
+  expect(init).toMatchObject({ method: "POST", body: '{ "id":  "x" }' });
+});
+
+test.each([
+  [false, 0],
+  [null, 0],
+  [true, null],
+])("a failed treg task with billed %s counts accordingly", async (billed, actualUsd) => {
+  const headers = { "X-Treg-Call-Id": "c1", "X-Treg-Async": "{}", "X-Treg-Reserved-Micro": "100000" };
+  const { runId } = await run(
+    treg(listTool),
+    () => reply({ endpoint: listTool }),
+    { keyword: "audi" },
+    () => {
+      reply({ id: "x" }, { headers });
+      reply({ call_id: "c1", state: "pending" });
+    },
+  );
+  reply({ call_id: "c1", state: "failed", billed });
+  sqlite.sqlite.exec("update api_hub__runs set poll_until = 0");
+  expect(await getRun(db(), runId)).toMatchObject({ status: "failed", actualUsd });
 });
