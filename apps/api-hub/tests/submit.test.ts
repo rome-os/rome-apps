@@ -1,12 +1,13 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RomeAppApiRequest, RomeAppContext } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api";
 import { setAccount } from "../src/lib/accounts";
 import { search, searchSchema, upsert } from "../src/lib/catalog";
-import { decisions } from "../src/lib/budget";
+import { budget, decisions } from "../src/lib/budget";
 import { monid } from "../src/lib/monid";
-import { history } from "../src/lib/runs";
+import { find, history, quoteOf, unpack } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import { ApiError, refused, submitOrder } from "../src/web/submit";
 import { testDb } from "./sqlite";
@@ -136,6 +137,75 @@ test("a retry that loses to its first attempt reports that attempt", async () =>
   expect(sent).toBe(1);
 });
 
+test("a retry waits for a first attempt that is still being checked", async () => {
+  const placed = await order();
+  let proceed = () => {};
+  const held = new Promise<void>((resolve) => (proceed = resolve));
+  // The first attempt has read the old price but has not stored anything.
+  onInspect = async () => {
+    onInspect = undefined;
+    await held;
+  };
+  const first = api<{ runId: string }>("call", { ...placed, dryRun: false });
+  await vi.waitFor(() => expect(onInspect).toBeUndefined());
+  const retry = submitOrder(api, placed);
+  usd = 0.5;
+  proceed();
+  // The reply of the first attempt carries the old price, so it is stored. The retry finds it.
+  const [stored] = await Promise.all([first, retry.catch(() => undefined)]);
+  expect(find(db(), stored.runId)).toMatchObject({ requestId: "order-1" });
+  expect(history(db()).recent).toHaveLength(1);
+});
+
+test("a retry can only be refused after its first attempt was refused too", async () => {
+  const placed = await order();
+  let proceed = () => {};
+  const held = new Promise<void>((resolve) => (proceed = resolve));
+  onInspect = async () => {
+    onInspect = undefined;
+    await held;
+  };
+  usd = 0.5;
+  const outcomes: string[] = [];
+  const track = (name: string, attempt: Promise<unknown>) =>
+    attempt.catch((e: ApiError) => outcomes.push(name + " " + e.status));
+  const first = track("first", api("call", { ...placed, dryRun: false }));
+  await vi.waitFor(() => expect(onInspect).toBeUndefined());
+  const retry = track("retry", submitOrder(api, placed));
+  await new Promise((done) => setTimeout(done, 20));
+  expect(outcomes).toEqual([]);
+  proceed();
+  await Promise.all([first, retry]);
+  expect(outcomes).toEqual(["first 409", "retry 409"]);
+  expect(sent).toBe(0);
+});
+
+test("an approval stored by 0.1.0 still matches unchanged terms", async () => {
+  const { runId } = await api<{ runId: string }>("call", { ...(await order()), dryRun: false });
+  const e = treg(tool());
+  const stored = [
+    e.routeId,
+    e.operation,
+    e.model,
+    e.version,
+    e.provider,
+    e.biller,
+    e.method,
+    e.priceUsd,
+    e.unit,
+    ...(e.priceBasis ? [e.priceBasis] : []),
+    e.fields,
+    e.identity,
+    e.fixed,
+    e.platformBillingConfirmed,
+    e.limitations,
+    budget(db()).policy,
+  ];
+  const hash = createHash("sha256").update(JSON.stringify(stored)).digest("hex");
+  expect(unpack(find(db(), runId)).quote).toBe(hash);
+  expect(quoteOf(e)).not.toBe(hash);
+});
+
 test("an unreadable status after a conflict stays unknown", async () => {
   const conflict = async <T>(path: string) => {
     if (path === "call") return { runId: "r", status: "approval" } as T;
@@ -178,4 +248,27 @@ test("an unchanged listing is indexed again when the stored terms are out of dat
   upsert(db(), [entry]);
   const rows = sqlite.sqlite.prepare("select terms from api_hub__search where terms like '%weather%'").all();
   expect(rows).toHaveLength(1);
+});
+
+test("a known lookup word is never corrected to a cached one", async () => {
+  upsert(db(), [route("/flex", "Flex")]);
+  const fetched = vi.fn(async () => Response.json({ items: [], results: [], models: [] }));
+  vi.stubGlobal("fetch", fetched);
+  const result = await search(db(), searchSchema.parse({ query: "FLUX" }), decisions(db()));
+  expect(result.corrected).toBeUndefined();
+  expect(fetched).toHaveBeenCalled();
+});
+
+test("the words typed rank above their synonyms in descriptions", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
+  );
+  upsert(db(), [route("/youtube/a", "subtitles"), route("/youtube/z", "transcript")]);
+  const find = (query: string) => search(db(), searchSchema.parse({ query }), decisions(db()));
+  expect((await find("youtube transcript")).results.map((r) => r.description)).toEqual([
+    "transcript",
+    "subtitles",
+  ]);
+  expect((await find("youtube subtitles")).results[0]?.description).toBe("subtitles");
 });

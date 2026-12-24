@@ -220,6 +220,8 @@ export type Candidate = Endpoint & {
   uses: number;
   exact: boolean;
   matches: number;
+  // Words found as typed, not through a synonym.
+  directHits: number;
   primaryHits: number;
   relatedPlatform?: string;
   availability: string;
@@ -232,6 +234,7 @@ function relevance(a: Candidate, b: Candidate) {
     Number(!!a.relatedPlatform) - Number(!!b.relatedPlatform) ||
     b.matches - a.matches ||
     Number(b.exact) - Number(a.exact) ||
+    b.directHits - a.directHits ||
     b.primaryHits - a.primaryHits
   );
 }
@@ -359,7 +362,7 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
     const matches = tokens.filter(
       (t) => direct(all, t) || alternatives(t).some((other) => all.includes(other)),
     ).length;
-    const allDirect = tokens.every((t) => direct(all, t));
+    const directHits = tokens.filter((t) => direct(all, t)).length;
     const primaryHits = tokens.filter((t) => direct(core, t)).length;
     const relatedPlatform =
       alternate && core.includes(alternate) && !core.includes(alternate === "tiktok" ? "douyin" : "tiktok")
@@ -367,10 +370,13 @@ function local(db: DrizzleDb, tokens: string[], args: Search) {
         : undefined;
     const subjects = tokens.filter((t) => subjectNames.includes(t));
     if (subjects.length && !subjects.some((s) => core.includes(s)) && !relatedPlatform) return [];
-    return [{ entry: e, uses, updated, primaryHits, matches, allDirect, relatedPlatform }];
+    return [{ entry: e, uses, updated, primaryHits, matches, directHits, relatedPlatform }];
   });
   return { items, limited };
 }
+// Public words that may be sent to a catalog. They are known, so they are never treated as typos.
+const lookupWord =
+  /^(douyin|tiktok|xiaohongshu|bilibili|youtube|twitter|reddit|instagram|google|kuaishou|flux|schnell|seedance|seedream|music|whisper|image|video|text|audio|transcription|search|profile|posts|comments|detail|note|transcript|stats|[0-9]{1,2})$/;
 export type Decision = (e: Endpoint) => Pick<Candidate, "availability" | "decisionHint" | "approvalReason">;
 export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   publicInput(args.query);
@@ -379,16 +385,14 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   const typed = words(args.query).slice(0, 12);
   if (!typed.length) throw new RequestError("Enter search terms.");
   const dictionary = vocabulary(db);
-  const tokens = [...new Set(typed.map((word) => correct(word, dictionary)))];
+  const tokens = [
+    ...new Set(typed.map((word) => (lookupWord.test(word) ? word : correct(word, dictionary)))),
+  ];
   const corrected = tokens.join(" ") !== typed.join(" ") ? tokens.join(" ") : undefined;
   let rows = local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
-  const subjects = tokens.filter((s) =>
-    /^(douyin|tiktok|xiaohongshu|bilibili|youtube|twitter|reddit|instagram|google|kuaishou|flux|schnell|seedance|seedream|music|whisper|image|video|text|audio|transcription|search|profile|posts|comments|detail|note|transcript|stats|[0-9]{1,2})$/.test(
-      s,
-    ),
-  );
+  const subjects = tokens.filter((s) => lookupWord.test(s));
   if (!args.offset && subjects.length) {
     await Promise.all(
       gateways.map(async (g) => {
@@ -403,7 +407,9 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
           return;
         if (
           // A synonym hit does not show that the words typed were ever looked up.
-          rows.items.some((r) => r.entry.gateway === g && r.allDirect && Date.now() - r.updated < day)
+          rows.items.some(
+            (r) => r.entry.gateway === g && r.directHits === tokens.length && Date.now() - r.updated < day,
+          )
         )
           return;
         const family = subjects.find((s) => /^(seedance|seedream|whisper)$/.test(s));
@@ -418,7 +424,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     rows = local(db, tokens, args);
   }
   function candidate(
-    r: Pick<Candidate, "matches" | "primaryHits" | "uses" | "relatedPlatform">,
+    r: Pick<Candidate, "matches" | "directHits" | "primaryHits" | "uses" | "relatedPlatform">,
     e: Endpoint,
   ): Candidate {
     const hint = decision(e);
@@ -429,6 +435,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         (label) => words(label).join(" ") === tokens.join(" "),
       ),
       matches: r.matches,
+      directHits: r.directHits,
       primaryHits: r.primaryHits,
       uses: r.uses,
       relatedPlatform: r.relatedPlatform,
