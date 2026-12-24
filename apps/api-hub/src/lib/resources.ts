@@ -3,7 +3,7 @@ import { request } from "./http.js";
 
 // Monid publishes which endpoints work on things an account owns, such as an inbox or a machine,
 // and what those things keep costing after the call.
-export type Owned = { changes: boolean; ongoing: unknown[] };
+export type Owned = { changes: boolean; ongoing: { priced: boolean; [term: string]: unknown }[] };
 export type Resources = Map<string, Owned>;
 
 const known: unknown[] = ["create", "read", "update", "delete"];
@@ -17,13 +17,15 @@ export function readResources(items: unknown): Resources | undefined {
     if (pricing.rent === undefined || !Array.isArray(pricing.rateCard) || !Array.isArray(item.endpoints))
       return undefined;
     const metered = pricing.rateCard.length > 0;
-    const costs = !!pricing.rent || metered;
+    const priced = !!pricing.rent || metered;
+    // Rates can be missing by mistake. Only the resource's own text shows that keeping it is free.
+    const costs = priced || !/\bfree to hold\b|\bfree,|\bcosts nothing\b/i.test(text(item.summary));
     // Without the call that starts them, these prices would be lost. Free resources can leave it out.
     const starts = (raw: unknown) => {
       const { effects } = record(raw);
       return Array.isArray(effects) && effects.includes("create");
     };
-    if (costs && !item.endpoints.some(starts)) return undefined;
+    if (priced && !item.endpoints.some(starts)) return undefined;
     for (const raw of item.endpoints) {
       const endpoint = record(raw);
       const { effects } = endpoint;
@@ -48,6 +50,7 @@ export function readResources(items: unknown): Resources | undefined {
           (!ends && (effects.includes("update") || (metered && effects.includes("read")))))
       )
         owned.ongoing.push({
+          priced,
           resource: text(item.displayName) || text(item.resource),
           // Some charges, such as inbound calls, are published only here.
           summary: text(item.summary),
@@ -67,9 +70,11 @@ export function readResources(items: unknown): Resources | undefined {
 export const ownsResources = (resources: Resources, provider: string) =>
   [...resources.keys()].some((id) => id.startsWith(provider + ":"));
 
-// Whether one of those things keeps costing money, by rent or by use.
+// Whether one of those things has a published rent or rate.
 export const metersResources = (resources: Resources, provider: string) =>
-  [...resources].some(([id, { ongoing }]) => id.startsWith(provider + ":") && ongoing.length > 0);
+  [...resources].some(
+    ([id, { ongoing }]) => id.startsWith(provider + ":") && ongoing.some((term) => term.priced),
+  );
 
 let cached: { at: number; value: Resources } | undefined;
 // Undefined when the list cannot be read. Nothing may run automatically then.

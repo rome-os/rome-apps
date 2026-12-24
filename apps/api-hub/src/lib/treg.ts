@@ -289,6 +289,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const effect =
     // An account tool can delete or restart something through a GET parameter.
     (kind === "data" && method === "POST" && changes) ||
+    (kind === "routed" && method === "POST" && forwards) ||
     (method === "GET" && (kind === "account" || (kind !== "action" && (forwards || namesChange(nativeId)))))
       ? "unknown"
       : (kind !== "action" && method === "GET") ||

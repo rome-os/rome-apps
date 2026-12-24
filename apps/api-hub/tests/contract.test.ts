@@ -1509,6 +1509,7 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
   const resource = (name: string, pricing: object, endpoints: [string, string[]][]) => ({
     provider: "acme",
     displayName: name,
+    summary: "Free to hold.",
     pricing,
     endpoints: endpoints.map(([endpoint, effects]) => ({ endpoint, effects })),
   });
@@ -1601,6 +1602,29 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     owned.open = true;
     owned.list = new Map();
   }
+});
+
+test("a resource without rates is free only if its summary says so", async () => {
+  const actual = await vi.importActual<typeof import("../src/lib/resources")>("../src/lib/resources");
+  const ongoing = (summary: string) =>
+    actual
+      .readResources([
+        {
+          provider: "acme",
+          summary,
+          pricing: { rent: null, rateCard: [] },
+          endpoints: [{ endpoint: "/things", effects: ["create"] }],
+        },
+      ])!
+      .get("acme:/things")!.ongoing;
+  for (const summary of [
+    "Runs recurring checks. Usage is charged per final credit consumed. Management calls are free.",
+    "Up to 3 free videos; every other video is billed for storage per GB per month.",
+    "",
+  ])
+    expect(ongoing(summary)).toHaveLength(1);
+  for (const summary of ["A private voice. Free to hold; delete it any time.", "Free, and permanent."])
+    expect(ongoing(summary)).toEqual([]);
 });
 
 test("stopping a resource starts no new charges, and submissions read current rates", async () => {
@@ -1765,6 +1789,15 @@ test("a treg tool that can save or forward its results is not a plain read", () 
     expect(effect(name)).toBe("unknown");
   expect(effect("hostVideo")).toBe("unknown");
   for (const name of ["store", "callback", "upload_date", "hostname"]) expect(effect(name)).toBe("read");
+});
+
+test("a routed tool that forwards its result is not a plain read", () => {
+  const effect = (name: string) => {
+    const input = { bodyType: "json", body: { [name]: { type: "string" } } };
+    return treg({ ...agentTool, kind: "routed", method: "POST", id: "acme.people.lookup", input }).effect;
+  };
+  expect(effect("callback_url")).toBe("unknown");
+  expect(effect("domain")).toBe("read");
 });
 
 test("a query that names a callback is not a plain read either", () => {
