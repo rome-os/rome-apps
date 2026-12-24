@@ -7,7 +7,7 @@ type Note = { error: string; saved?: (c: Connection) => boolean };
 // Changes to one connection: whether one is on its way, and what is left to say about the last
 // key change and the last toggle. They are separate, because one says nothing about the other.
 export type Write = { busy: boolean; key?: Note; toggle?: Note };
-type Expected = { revision: string | null; enabled: boolean };
+type Sent = { id: string; after?: string | null };
 export type Change = { key?: string | null; enabled: boolean };
 
 // Drops every message that the fresh state has answered.
@@ -23,8 +23,8 @@ export async function change(
     shown?: Connection;
     write?: Write;
     update: (next: (old: Write) => Write) => void;
-    // The server refuses the change if the connection no longer matches `expected`.
-    send: (body: Change & { expected?: Expected }) => Promise<unknown>;
+    // The server refuses the change if `after` is no longer the last one.
+    send: (body: Change & Sent) => Promise<unknown>;
     // Reads the connection again and drops the messages it answers.
     read: () => Promise<Connection | undefined>;
     t: (zh: string, en: string) => string;
@@ -52,9 +52,9 @@ export async function change(
       }
     // Removing a key says nothing about whether the connection is enabled.
     const wanted = { ...body, enabled: body.key === null && before ? before.enabled : body.enabled };
-    const expected = before && { revision: before.revision ?? null, enabled: before.enabled };
+    const id = crypto.randomUUID();
     try {
-      await io.send({ ...wanted, ...(expected ? { expected } : {}) });
+      await io.send({ ...wanted, id, ...(before ? { after: before.change } : {}) });
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
         const refused = t("上次修改没有保存：", "The last change was not saved: ") + error.message;
@@ -74,9 +74,8 @@ export async function change(
               "连接中断，不确定启用或停用是否生效。如果刷新后仍有这条提示，请重新操作一次。",
               "The connection dropped, so it may not be enabled or disabled as asked. If this stays after a refresh, try again.",
             );
-      // Connected looks the same with the old and the new key. Only the revision tells them apart.
-      const saved = (c: Connection) =>
-        kind === "key" ? c.revision !== before?.revision : c.enabled === body.enabled;
+      // Connected looks the same with either key, and an earlier lost key can arrive as well.
+      const saved = (c: Connection) => (kind === "key" ? c.change === id : c.enabled === body.enabled);
       say({ error: unclear, saved });
       const now = await io.read().catch(() => undefined);
       if (!now || !saved(now)) throw new Error(unclear);

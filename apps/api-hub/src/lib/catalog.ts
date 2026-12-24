@@ -94,6 +94,7 @@ export function connections(db: DrizzleDb) {
       enabled: a?.enabled ?? true,
       // Changes with every new or removed key. It says nothing about the key itself.
       revision: a?.revision,
+      change: a?.change ?? null,
       updated: meta?.updated,
       error: meta?.error,
       count,

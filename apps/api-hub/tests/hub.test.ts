@@ -243,29 +243,29 @@ test.each([null, "replacement-key"])("a toggle preserves a concurrent key change
   const initial = account(db(), "monid");
   expect((await api("connection", { gateway: "monid", enabled: true })).ok).toBe(true);
   expect(changed).toBeDefined();
-  expect(account(db(), "monid")).toEqual({ ...changed, enabled: true });
+  expect(account(db(), "monid")).toEqual({ ...changed, enabled: true, change: expect.any(String) });
   expect(account(db(), "monid")!.revision).not.toBe(initial!.revision);
   expect(credential(db(), "monid")).toBe(next ?? undefined);
 });
 test("a key or toggle that arrives late cannot undo a newer change", async () => {
   setup();
-  const seen = () => {
-    const { revision, enabled } = connections(db()).find((c) => c.gateway === "monid")!;
-    return { revision: revision ?? null, enabled };
-  };
-  const change = (body: object) => api("connection", { gateway: "monid", enabled: true, ...body });
-  const first = seen();
-  expect((await change({ key: "newer-test-key", expected: first })).ok).toBe(true);
-  expect((await change({ key: "delayed-test-key", expected: first })).status).toBe(409);
+  const last = () => connections(db()).find((c) => c.gateway === "monid")!;
+  const change = async (body: object) =>
+    (await api("connection", { gateway: "monid", enabled: true, ...body })).status;
+  const first = last().change;
+  expect(await change({ key: "newer-test-key", after: first })).toBe(200);
+  expect(await change({ key: "delayed-test-key", after: first })).toBe(409);
   expect(credential(db(), "monid")).toBe("newer-test-key");
-  const second = seen();
-  expect((await change({ enabled: false, expected: second })).ok).toBe(true);
-  expect((await change({ key: "delayed-test-key", expected: second })).status).toBe(409);
-  expect(seen()).toEqual({ ...second, enabled: false });
-  // A platform that was never connected has no revision yet.
-  const none = { revision: null, enabled: true };
-  const connect = () =>
-    api("connection", { gateway: "fal", key: "fal-test-key", enabled: true, expected: none });
+  // The same enabled state and key can come back. A late toggle still belongs to the earlier one.
+  const { revision } = last();
+  expect(await change({ enabled: false, after: last().change })).toBe(200);
+  const disabled = last().change;
+  expect(await change({ after: disabled })).toBe(200);
+  expect(await change({ enabled: false, after: last().change })).toBe(200);
+  expect(await change({ after: disabled })).toBe(409);
+  expect(last()).toMatchObject({ enabled: false, revision });
+  // A platform that was never connected has no change yet.
+  const connect = () => api("connection", { gateway: "fal", key: "fal-test-key", enabled: true, after: null });
   expect((await connect()).ok).toBe(true);
   expect((await connect()).status).toBe(409);
 });

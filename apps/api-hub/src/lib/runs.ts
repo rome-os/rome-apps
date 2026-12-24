@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
-import { accounts, runs, type Run } from "../db/schema.js";
+import { accounts, runs, type Run, refusals } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
 import { budget, check, countedMicro, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
@@ -54,6 +54,10 @@ function clean(db: DrizzleDb, now = Date.now()) {
   db.update(runs)
     .set({ output: null })
     .where(and(isNotNull(runs.output), lt(runs.completed, now - 86400000)))
+    .run();
+  // No request is still under way after this long.
+  db.delete(refusals)
+    .where(lt(refusals.created, now - 7 * 86400000))
     .run();
 }
 export function find(db: DrizzleDb, runId: string) {
@@ -228,6 +232,8 @@ function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
   if (previous && previous.digest !== digest)
     throw new RequestError("This request ID was already used for different parameters.", 409);
+  if (!previous && db.select().from(refusals).where(eq(refusals.requestId, requestId)).get())
+    throw new RequestError("This request was already refused. Run it again.", 409);
   return previous;
 }
 type CallOptions = { approvalId?: string; root?: string; replaying?: boolean };
@@ -253,9 +259,18 @@ export async function call(db: DrizzleDb, args: Call, source: "ui" | "agent", op
     settled();
   }
 }
-// Whether a refused request is known not to have been sent, now or by an earlier attempt.
-export function unsent(db: DrizzleDb, requestId: string) {
-  return !checking.has(requestId) && !db.select().from(runs).where(eq(runs.requestId, requestId)).get();
+// Settles that a request was never sent, unless it was or still can be. If it is delivered late,
+// it is refused then too, because the guardian may have placed the order again meanwhile.
+export function refuse(db: DrizzleDb, requestId: string) {
+  if (checking.has(requestId)) return false;
+  return db.transaction(
+    (tx) => {
+      if (tx.select().from(runs).where(eq(runs.requestId, requestId)).get()) return false;
+      tx.insert(refusals).values({ requestId, created: Date.now() }).onConflictDoNothing().run();
+      return true;
+    },
+    { behavior: "immediate" },
+  );
 }
 async function submit(
   db: DrizzleDb,
