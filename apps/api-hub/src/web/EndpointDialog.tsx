@@ -91,7 +91,8 @@ export function EndpointDialog({
     [run, setRun] = useState<RunView>(),
     // What the response on screen was requested with.
     [sent, setSent] = useState<Params>(),
-    [followError, setFollowError] = useState(false);
+    [followError, setFollowError] = useState(false),
+    [stale, setStale] = useState(false);
   // The definitions the current values were typed for.
   const typedFor = useRef<Field[]>(restored?.fields ?? []);
   const open = useRef(true),
@@ -205,10 +206,11 @@ export function EndpointDialog({
       // An idempotent retry returns the stored receipt without its output.
       if (result.status === "ok" && result.data === undefined)
         setRun(await api<RunView>("get_run", { runId: result.runId }));
-      await reload();
     } catch {
       setFollowError(true);
     }
+    // The other pages can fail to load even though this result is certain.
+    await reload().catch(() => setStale(true));
   }
   async function place(next: Order) {
     let result: RunView;
@@ -234,6 +236,7 @@ export function EndpointDialog({
   function start() {
     setRun(undefined);
     setFollowError(false);
+    setStale(false);
     return task.run(async () => {
       const quote = detail?.quote;
       const preview = await previewOrder<Preview>(
@@ -384,6 +387,14 @@ export function EndpointDialog({
                       {t(
                         "请求已提交，但暂时读不到最新状态。请到“记录”页查看，不要重复运行。",
                         "The request was sent but its latest status is unavailable. Check Activity instead of running it again.",
+                      )}
+                      {stale && !followError && (
+                        <p role="status">
+                          {t(
+                            "这次的结果没有问题，但预算和记录页没能更新，请稍后刷新。",
+                            "This result is not affected, but Budget and Activity could not be updated. Refresh later.",
+                          )}
+                        </p>
                       )}
                     </p>
                   )}
