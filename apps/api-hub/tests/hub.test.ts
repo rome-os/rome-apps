@@ -310,6 +310,18 @@ test("a synonym that narrows a lookup too far falls back to the known words", as
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect((await search(db(), query, decisions(db()))).results).toHaveLength(1);
 });
+test("a remembered synonym lookup does not skip a fallback that never ran", async () => {
+  const listing = { ...contract, endpoint: "/profile-replies", description: "Profile replies" };
+  fetcher.mockImplementation(async (url: string) => {
+    const q = new URL(url).searchParams.get("q");
+    return Response.json({ items: q === "profile" ? [listing] : [], cursor: null, results: [], models: [] });
+  });
+  const find = async (query: string) =>
+    (await search(db(), searchSchema.parse({ query, filters: { gateway: "monid" } }), decisions(db()))).results;
+  // Both searches expand to "profile comments", but only the second one knows "profile" itself.
+  expect(await find("account comments")).toEqual([]);
+  expect(await find("profile replies")).toHaveLength(1);
+});
 test("an old synonym match does not stop a new lookup", async () => {
   const listing = (name: string) =>
     monid({ ...contract, endpoint: "/" + name, displayName: name, description: "Transcript" });
