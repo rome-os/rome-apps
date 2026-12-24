@@ -72,9 +72,16 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
             return Response.json(await getRun(db, z.strictObject({ runId: id }).parse(args).runId));
           case "connection": {
             const v = z
-              .strictObject({ gateway, key: secret.nullable().optional(), enabled: z.boolean() })
+              .strictObject({
+                gateway,
+                key: secret.nullable().optional(),
+                enabled: z.boolean(),
+                expected: z
+                  .strictObject({ revision: z.string().nullable(), enabled: z.boolean() })
+                  .optional(),
+              })
               .parse(args);
-            setAccount(db, v.gateway, v.key, v.enabled);
+            setAccount(db, v.gateway, v.key, v.enabled, v.expected);
             if (v.key && v.enabled)
               await ctx.runAction("api-hub:sync", {}, { detached: true }).catch(() => undefined);
             break;

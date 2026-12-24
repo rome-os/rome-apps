@@ -87,7 +87,7 @@ export default function App(_props: { bootstrap: RomeAppBootstrap }) {
       shown: state?.connections.find((c) => c.gateway === gateway),
       write: writes[gateway],
       update: (next) => setWrites((old) => ({ ...old, [gateway]: next(old[gateway] ?? { busy: false }) })),
-      send: () => api("connection", { gateway, ...body }),
+      send: (change) => api("connection", { gateway, ...change }),
       read: async () => (await read()).connections.find((c) => c.gateway === gateway),
       t,
     });

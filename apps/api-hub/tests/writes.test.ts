@@ -10,6 +10,7 @@ function page() {
     write: Write = { busy: false };
   const p = {
     server,
+    sent: [] as object[],
     offline: false,
     get write() {
       return write;
@@ -25,7 +26,10 @@ function page() {
         shown,
         write,
         update: (next) => (write = next(write)),
-        send: async () => send(),
+        send: async (body) => {
+          p.sent.push(body);
+          send();
+        },
         read: p.read,
         t: (_, en) => en,
       }),
@@ -84,4 +88,19 @@ test("a refused key says so and unlocks the row", async () => {
   expect(p.write).toMatchObject({ busy: false, key: { error: "The last change was not saved: Bad key" } });
   await p.save({ key: "c", enabled: true }, () => (p.server.revision = "C"));
   expect(p.write).toEqual({ busy: false });
+});
+
+test("removing a key keeps the current enabled state, and each change says what it expects", async () => {
+  const p = page();
+  await p.save({ enabled: false }, () => {
+    p.server.enabled = false;
+    p.offline = true;
+  });
+  p.offline = false;
+  // The page still shows the connection as enabled.
+  await p.save({ key: null, enabled: true }, () => (p.server.revision = "B"));
+  expect(p.sent).toEqual([
+    { enabled: false, expected: { revision: "A", enabled: true } },
+    { key: null, enabled: false, expected: { revision: "A", enabled: false } },
+  ]);
 });

@@ -30,7 +30,10 @@ const isObject = (v: unknown): v is Json => !!v && typeof v === "object" && !Arr
 // The published input contract may carry a sample value. Show it as a hint only.
 export function exampleInput(schema: unknown, name: string) {
   if (!isObject(schema)) return;
-  for (const part of [schema.queryParams, schema.body, schema.properties, schema]) {
+  const slots = [schema.queryParams, schema.pathParams, schema.body];
+  // Monid keeps the fields of each slot one level deeper, under `properties`.
+  const nested = slots.map((slot) => (isObject(slot) ? slot.properties : undefined));
+  for (const part of [...nested, ...slots, schema.properties, schema]) {
     const field = isObject(part) ? part[name] : undefined;
     const example = isObject(field) ? field.example : undefined;
     if (typeof example === "string" || typeof example === "number") return String(example).slice(0, 120);

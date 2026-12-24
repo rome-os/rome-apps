@@ -99,6 +99,9 @@ describe("response", () => {
   it("reads sample values from either part of the input contract", () => {
     expect(exampleInput({ queryParams: { aweme_id: { example: "744" } } }, "aweme_id")).toBe("744");
     expect(exampleInput({ body: { limit: { example: 5 } } }, "limit")).toBe("5");
+    // Monid publishes a JSON Schema object for each slot.
+    const url = { type: "string", example: "https://example.com" };
+    expect(exampleInput({ body: { type: "object", properties: { url } } }, "url")).toBe(url.example);
     expect(exampleInput(null, "limit")).toBeUndefined();
   });
 });
