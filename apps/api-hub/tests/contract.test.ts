@@ -1629,6 +1629,10 @@ test("incomplete resource prices are not read as free", async () => {
     expect(read(item)).toBeUndefined();
   // Rates that cannot be matched to a call must not disappear.
   expect(read({ provider: " " })).toBeUndefined();
+  // A price that belongs to no call would be lost. A free resource can have no calls.
+  expect(actual.readResources([])).toBeUndefined();
+  expect(read({ endpoints: [], pricing: { rent: null, rateCard: [{ label: "uptime" }] } })).toBeUndefined();
+  expect(read({ endpoints: [], pricing: { rent: null, rateCard: [] } })).toBeDefined();
   for (const effects of [[], ["other"]])
     expect(read({ endpoints: [{ endpoint: "/inboxes", effects }] })).toBeUndefined();
   expect(read({ endpoints: [{ effects: ["create"] }] })).toBeUndefined();
@@ -1866,4 +1870,44 @@ test("the default route of a treg tool and all of its billing terms are part of 
   expect(await at("pro", "checks cost $0.01")).toBe(quote);
   expect(await at("flash", "checks cost $0.01")).not.toBe(quote);
   expect(await at("pro", "checks cost $0.02")).not.toBe(quote);
+});
+
+test("a Monid receipt keeps the reference to what the call started", async () => {
+  const price = { type: "PER_CALL", amount: { value: 0, currency: "USD" } };
+  const contract = { ...metered, price };
+  const resource = {
+    action: "PROVISIONED",
+    resourceId: "01TESTRESOURCE",
+    resourceType: "browser_session",
+    identifier: "test-session-1",
+  };
+  const start = (id: string, resources: unknown) =>
+    run(
+      monid(contract, true),
+      () => reply(contract),
+      { id },
+      () =>
+        reply({
+          provider: "acme",
+          endpoint: metered.endpoint,
+          runId: id,
+          price,
+          status: "COMPLETED",
+          cost: { value: 0, currency: "USD" },
+          output: { sessionId: "test-session-1", state: "open" },
+          resources,
+        }),
+    );
+  const { runId } = await start("u1", [resource]);
+  expect(JSON.stringify(await getRun(db(), runId))).toContain('"identifier":"test-session-1"');
+  // The general redaction stays.
+  expect(JSON.stringify(await getRun(db(), runId))).toContain('"sessionId":"[redacted]"');
+});
+
+test("a default that is too long to show still changes the terms", () => {
+  const digest = (value: string) => readField("message", { type: "string", default: value }, "body", false);
+  const long = "x".repeat(3000);
+  expect(digest(long)).not.toHaveProperty("default");
+  expect(digest(long).schemaDigest).not.toBe(digest(long + "y").schemaDigest);
+  expect(digest("short")).not.toHaveProperty("schemaDigest");
 });

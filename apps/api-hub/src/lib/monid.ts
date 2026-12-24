@@ -613,8 +613,25 @@ export async function runMonid(
     status: failed ? "failed" : "ok",
     ...bill,
     ...(bill.actual === null ? { monidEvidence: reported() } : {}),
-    data: row.output,
+    data: withResources(row),
   };
+}
+// What the call started or ended. Its identifier is what later calls take, for example to stop a
+// browser that is billed by the minute. The output can hide it, because it may be called sessionId.
+const receiptResources = z
+  .array(
+    z.object({
+      action: z.enum(["PROVISIONED", "PROVISION_FAILED", "RELEASED", "RELEASE_FAILED"]),
+      resourceType: z.string().max(100),
+      resourceId: z.string().min(1).max(300),
+      identifier: z.string().min(1).max(300),
+    }),
+  )
+  .min(1);
+function withResources(row: Record<string, unknown>) {
+  const resources = receiptResources.safeParse(row.resources).data;
+  // First, so that a long output cannot cut it off.
+  return resources ? { resources, output: row.output } : row.output;
 }
 function finalEvidence(row: Record<string, unknown>, e: Endpoint, run: MonidEvidence & { reserved: number }) {
   const vendor = row.vendorReportedCost === undefined ? 0 : dollarValue(row.vendorReportedCost);

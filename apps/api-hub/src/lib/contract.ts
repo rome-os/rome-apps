@@ -91,6 +91,8 @@ export function readField(
   const sample = spec.example ?? (Array.isArray(spec.examples) ? spec.examples[0] : undefined);
   if (sample !== undefined && JSON.stringify(sample).length <= 2000) field.example = sample;
   if (spec.default !== undefined && JSON.stringify(spec.default).length <= 2000) field.default = spec.default;
+  // Leaving the field out sends this text, so a change to it must void an approval too.
+  else if (spec.default !== undefined) field.schemaDigest = fingerprint(spec.default);
   if (type === "json") {
     // A nested value is checked by the provider. Show its published shape to the caller.
     const full = expand(spec, root);

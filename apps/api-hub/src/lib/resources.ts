@@ -9,7 +9,8 @@ export type Resources = Map<string, Owned>;
 const known: unknown[] = ["create", "read", "update", "delete"];
 // Undefined if any record is incomplete. A missing price must not look like a free resource.
 export function readResources(items: unknown): Resources | undefined {
-  if (!Array.isArray(items)) return undefined;
+  // Monid always has some. An empty answer says nothing about what a call can cost.
+  if (!Array.isArray(items) || !items.length) return undefined;
   const found: Resources = new Map();
   for (const item of items.map(record)) {
     const pricing = record(item.pricing);
@@ -17,6 +18,8 @@ export function readResources(items: unknown): Resources | undefined {
       return undefined;
     const metered = pricing.rateCard.length > 0;
     const costs = !!pricing.rent || metered;
+    // Prices that belong to no call would be lost. Some free resources really have no calls.
+    if (costs && !item.endpoints.length) return undefined;
     for (const raw of item.endpoints) {
       const endpoint = record(raw);
       const { effects } = endpoint;

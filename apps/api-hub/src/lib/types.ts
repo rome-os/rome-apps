@@ -18,7 +18,7 @@ export type Field = {
   example?: unknown;
   default?: unknown;
   schema?: unknown;
-  // Identifies the full definition if it is too long for `schema`.
+  // Identifies the full definition, or its default, if that is too long to keep here.
   schemaDigest?: string;
   enum?: (string | number | boolean)[];
   minimum?: number;
