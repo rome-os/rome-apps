@@ -6,14 +6,15 @@ type Connection = ReturnType<typeof connections>[number];
 type Note = { error: string; saved?: (c: Connection) => boolean };
 // Changes to one connection: whether one is on its way, and what is left to say about the last
 // key change and the last toggle. They are separate, because one says nothing about the other.
-export type Write = { busy: boolean; key?: Note; toggle?: Note };
+// A refusal is kept apart from both, so that an earlier change that arrives late cannot clear it.
+export type Write = { busy: boolean; key?: Note; toggle?: Note; refusal?: string };
 type Sent = { id: string; after?: string | null };
 export type Change = { key?: string | null; enabled: boolean };
 
 // Drops every message that the fresh state has answered.
 export function answered(write: Write, c: Connection): Write {
   const keep = (note?: Note) => (note?.saved?.(c) ? undefined : note);
-  return { busy: write.busy, key: keep(write.key), toggle: keep(write.toggle) };
+  return { ...write, key: keep(write.key), toggle: keep(write.toggle) };
 }
 
 export async function change(
@@ -33,7 +34,7 @@ export async function change(
   const { update, t } = io;
   const kind = body.key === undefined ? "toggle" : "key";
   const say = (note: Note) => update((old) => ({ ...old, [kind]: note }));
-  update((old) => ({ ...old, busy: true }));
+  update((old) => ({ ...old, busy: true, refusal: undefined }));
   try {
     let before = io.shown;
     // The state on screen can be older than the last change. Comparing with it could mistake
@@ -58,8 +59,7 @@ export async function change(
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
         const refused = t("上次修改没有保存：", "The last change was not saved: ") + error.message;
-        // An earlier change of the same kind can still be unconfirmed.
-        update((old) => ({ ...old, [kind]: { error: refused, saved: old[kind]?.saved } }));
+        update((old) => ({ ...old, refusal: refused }));
         // Someone else changed it, so what is on screen is old.
         if (error.status === 409) await io.read().catch(() => undefined);
         throw error;

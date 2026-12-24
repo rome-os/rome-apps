@@ -438,7 +438,10 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   let rows = browsing ? { items: [], limited: false } : local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
-  const subjects = tokens.filter((s) => lookupWord.test(s));
+  // A word that is not one of them is looked up through a synonym that is.
+  const synonym = (t: string) =>
+    lookupWord.test(t) ? undefined : alternatives(t).find((s) => lookupWord.test(s));
+  const subjects = [...new Set(tokens.flatMap((t) => (lookupWord.test(t) ? [t] : (synonym(t) ?? []))))];
   let loaded = false;
   if (!args.offset && subjects.length) {
     await Promise.all(
@@ -455,7 +458,11 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
         if (
           // A synonym hit does not show that the words typed were ever looked up.
           rows.items.some(
-            (r) => r.entry.gateway === g && r.directHits === tokens.length && Date.now() - r.updated < day,
+            (r) =>
+              r.entry.gateway === g &&
+              r.matches === tokens.length &&
+              r.directHits >= tokens.filter((t) => !synonym(t)).length &&
+              Date.now() - r.updated < day,
           )
         )
           return;

@@ -257,11 +257,11 @@ function Connection({
       {/* The dialog shows its own error while it is open. */}
       {!write?.busy &&
         !editing &&
-        [write?.key, write?.toggle].map(
-          (note, i) =>
-            note && (
+        [write?.refusal, write?.key?.error, write?.toggle?.error].map(
+          (error, i) =>
+            error && (
               <p key={i} role="alert" className="text-destructive">
-                {note.error}
+                {error}
               </p>
             ),
         )}

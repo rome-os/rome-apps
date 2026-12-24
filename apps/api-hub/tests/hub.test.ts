@@ -269,6 +269,16 @@ test("a key or toggle that arrives late cannot undo a newer change", async () =>
   expect((await connect()).ok).toBe(true);
   expect((await connect()).status).toBe(409);
 });
+test("a synonym that may leave the instance is looked up when nothing local matches", async () => {
+  fetcher.mockImplementation(async (url: string) =>
+    Response.json(String(url).includes("monid") ? { items: [], cursor: null } : { results: [], models: [] }),
+  );
+  await search(db(), searchSchema.parse({ query: "subtitles myprivateword" }), decisions(db()));
+  const asked = fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("q=transcript"));
+  expect(asked.length).toBeGreaterThan(0);
+  for (const word of ["subtitles", "myprivateword"])
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes(word))).toBe(false);
+});
 test("private guardian only, default call previews without making a reservation", async () => {
   setup();
   const action = createAction({ name: "call" } as never, { appContext: ctx() } as never);
