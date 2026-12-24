@@ -1610,6 +1610,13 @@ test("Monid endpoints on owned resources are not public reads and show ongoing c
     expect((await other("/start")).decision.bounded).toBe(true);
     owned.about = "";
     owned.open = true;
+    // Something new that Monid does not list can keep costing money, even if nothing says so.
+    owned.open = false;
+    const make = (summary: string) =>
+      inspected("/create-mailboxes", { provider: "other", method: "POST", summary });
+    expect((await make("Returns the new address.")).decision.bounded).toBe(false);
+    expect((await make("Returns the new address. Free to hold.")).decision.bounded).toBe(true);
+    owned.open = true;
     // A lookup that only mentions the rent costs nothing by itself.
     owned.open = false;
     const said = "Lists your domains, each renting at $1/month.";
@@ -2524,9 +2531,12 @@ test("an explicit null is sent, and is not the same as no value", async () => {
   expect(sent().body).toEqual({ relevant: null });
   // In an address, null would be sent as the word.
   expect(readField("a", { type: ["string", "null"] }, "query", false)).not.toHaveProperty("nullable");
-  expect(readField("a", { $ref: "#/x" }, "body", false, { x: { type: ["string", "null"] } }).nullable).toBe(
-    true,
-  );
+  const behind = (x: object) => readField("a", { $ref: "#/x" }, "body", false, { x }).nullable;
+  const list = [{ type: "array", items: { type: "string" } }, { type: "null" }];
+  for (const x of [{ type: ["string", "null"] }, { anyOf: list }, { oneOf: list }])
+    expect(behind(x)).toBe(true);
+  expect(behind({ type: "array" })).toBeUndefined();
+  expect(behind({ $ref: "#/x" })).toBeUndefined();
 });
 
 test("a creation that is named only in a header keeps that name", async () => {
