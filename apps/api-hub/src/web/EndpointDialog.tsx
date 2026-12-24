@@ -382,7 +382,9 @@ export function EndpointDialog({
               )}
               <DialogFooter className="flex-wrap pt-4">
                 <span className="mr-auto text-sm">
-                  {entry.priceUsd !== null && entry.unit === "call" && !entry.startingPrice ? (
+                  {detailError ? (
+                    t("价格待重新读取", "Price not available")
+                  ) : entry.priceUsd !== null && entry.unit === "call" && !entry.startingPrice ? (
                     <span className="font-medium tabular-nums">
                       {t("预计扣费 ", "Estimated cost ") + money(entry.priceUsd)}
                     </span>
@@ -431,7 +433,7 @@ export function EndpointDialog({
                 <Fact label={t("返回", "Returns")}>{entry.outputSummary}</Fact>
               )}
               <Fact label={t("价格", "Price")}>
-                <Price e={entry} />
+                {detailError ? t("价格待重新读取", "Price not available") : <Price e={entry} />}
               </Fact>
               <Fact label={t("扣费方", "Billed by")}>{billerText(entry.biller, t)}</Fact>
               <Fact label={t("提供方", "Provider")}>{providerText(entry, t)}</Fact>

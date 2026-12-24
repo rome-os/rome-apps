@@ -220,12 +220,20 @@ function KeyDialog({
     [removing, setRemoving] = useState(false),
     task = useTask(),
     { container, target } = useFirstField();
+  // A slow save must not close a dialog that was opened again in the meantime.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   const save = (body: object) =>
     task.run(async () => {
       await api("connection", { gateway: c.gateway, ...body });
       setKey("");
       await reload();
-      onClose();
+      if (open.current) onClose();
     });
   return (
     <Dialog open onClose={onClose} size="sm" className={dialogClass} initialFocusRef={target}>

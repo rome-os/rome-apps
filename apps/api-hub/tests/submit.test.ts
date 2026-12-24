@@ -129,6 +129,17 @@ test("replacing the key needs a new look at the terms", async () => {
   expect(sent).toBe(1);
 });
 
+test("a route that can no longer run needs a new look at the terms", async () => {
+  const { quote } = await order();
+  const status = "retired";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ endpoint: { ...tool(), status, platform_blocked: true } })),
+  );
+  const preview = { routeId, input, dryRun: true, quote };
+  await expect(api("call", preview)).rejects.toMatchObject({ status: 409 });
+});
+
 test("a preview reports changed terms before it checks the inputs", async () => {
   const { quote } = await order();
   usd = 0.5;
