@@ -282,6 +282,28 @@ test("an approval stored by 0.1.0 still matches unchanged terms", async () => {
   expect(quoteOf(e)).not.toBe(hash);
 });
 
+test("a reopened dialog joins a submission that has not arrived yet", async () => {
+  const placed = await order();
+  let deliver = () => {};
+  const held = new Promise<void>((resolve) => (deliver = resolve));
+  let calls = 0;
+  // The first call is still on its way when the dialog is opened again.
+  const slow = async <T>(path: string, args?: unknown) => {
+    if (path === "call" && ++calls === 1) await held;
+    return api<T>(path, args);
+  };
+  const first = submitOrder(slow, placed);
+  const check = submitOrder(slow, placed);
+  deliver();
+  const results = await Promise.all([first, check]);
+  expect(results.map((r) => r.status)).toEqual(["ok", "ok"]);
+  expect(calls).toBe(1);
+  expect(sent).toBe(1);
+  // A finished attempt no longer blocks a later check of the same request.
+  expect(await submitOrder(slow, placed)).toMatchObject({ status: "ok" });
+  expect(sent).toBe(1);
+});
+
 test("a retry refused before the lookup keeps the request open", async () => {
   const placed = await order();
   // The charge went through, but its response was lost.

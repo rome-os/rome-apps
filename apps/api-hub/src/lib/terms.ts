@@ -68,7 +68,7 @@ export function catalogQuery(query: string) {
     .trim()
     .split(/\s+/);
   // Keep ambiguous tokens literal outside a leading platform or "search <platform>".
-  const index = words[0]?.toLowerCase() === "search" ? 1 : 0;
+  const index = ["search", ...alternatives("search")].includes(words[0]?.toLowerCase() ?? "") ? 1 : 0;
   const platform = shortNames.get(words[index]?.toLowerCase() ?? "");
   const next = words[index + 1];
   if (platform && (!next || isTask(next))) words[index] = platform;
