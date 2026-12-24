@@ -46,7 +46,9 @@ export function sameInput(a: Record<string, unknown>, b: Record<string, unknown>
 export function splitLinks(text: string) {
   const parts = text.split(/(https?:\/\/[^\s"'<>\\]+)/i);
   for (let i = 1; i < parts.length; i += 2) {
-    const url = withoutPunctuation(parts[i]!);
+    // Between quotes it is a whole field, so every character belongs to the address.
+    const whole = parts[i - 1]!.endsWith('"') && parts[i + 1]!.startsWith('"');
+    const url = whole ? parts[i]! : withoutPunctuation(parts[i]!);
     parts[i + 1] = parts[i]!.slice(url.length) + parts[i + 1]!;
     parts[i] = url;
   }
