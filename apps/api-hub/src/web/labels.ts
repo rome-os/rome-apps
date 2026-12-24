@@ -112,7 +112,7 @@ const notes: Record<string, string> = {
 };
 // These notes end with a value from the catalog.
 const openNotes = [
-  [inputNote, "平台说明，填写这个参数可能加价："],
+  [inputNote, "平台说明，这个参数会影响价格："],
   [includedFeeNote, "标价是估算，已包含每次调用的固定费用："],
   [feeNote, "每次调用另收固定费用："],
   [priceNote, "平台对价格的说明："],

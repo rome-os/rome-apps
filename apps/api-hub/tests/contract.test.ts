@@ -2247,7 +2247,29 @@ test("an input that raises the price is named at confirmation", () => {
   };
   expect(priced("US state code; adds 2 credits")).toEqual({
     from: true,
-    notes: ["The platform says this input can cost more: state (US state code; adds 2 credits)"],
+    notes: ["The platform says this input changes the price: state (US state code; adds 2 credits)"],
+  });
+  // Another rate is no surcharge, and it can be lower.
+  expect(priced("job-wide; 100 credits per record instead of 25")).toMatchObject({
+    from: undefined,
+    notes: [expect.any(String)],
   });
   expect(priced("US state code; no extra credits")).toEqual({ from: undefined, notes: [] });
+});
+
+test("a published maximum does not turn into a minimum", () => {
+  const body = { hostVideo: { type: "boolean", note: "Adds $0.0045 to the charge." } };
+  const cost = {
+    type: "per_call",
+    unit: "call",
+    currency: "USD",
+    usd: 0.0995,
+    usd_min: 0.095,
+    fallback: { value: 0.0995 },
+  };
+  const display = { display: { maximum: true }, display_usd: 0.095, display_unit: "call" };
+  const entry = treg({ ...listTool, input: { bodyType: "json", body }, cost: { ...cost, ...display } });
+  expect(entry.priceUsd).toBe(0.095);
+  expect(entry).not.toHaveProperty("startingPrice");
+  expect(extraCharges(entry.limitations).join()).toContain("hostVideo");
 });

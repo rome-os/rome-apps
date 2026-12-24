@@ -332,9 +332,14 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     typeof cost.call_fee === "number" && Number(base) > 0 ? cost.call_fee * (Number(usd) / Number(base)) : 0;
   // A rate per row that is shown per call is an estimate for a usual page, with the fee in it.
   const total = fee > 0 && rate.unit === "call" && text(cost.unit) !== "call";
-  const dearer = fields.filter((f) =>
-    /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i.test(f.description ?? ""),
-  );
+  const adds = /\badds? \$?\d|\bmore credits?\b|\bcharges? \$?\d/i;
+  // Others replace the rate, sometimes with a lower one.
+  const replaces =
+    /\b(?:costs?|bills?|billed) (?:more|extra|\$?\d)|\bcost extra\b|\bdoubles?\b[^.;]*\bprice\b|\bcredits?\b[^.;]*\binstead of\b|\b(?:price|cost) (?:dial|tier)\b|\braises\b[^.;]*\bcharge\b/i;
+  const priced = fields.filter((f) => adds.test(f.description ?? "") || replaces.test(f.description ?? ""));
+  const dearer = priced.filter((f) => adds.test(f.description!));
+  // A published maximum is never the least that a call costs.
+  const maximum = record(cost.display).maximum === true;
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
@@ -359,6 +364,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     biller: upstreamBiller,
     ...rate,
     ...(!total &&
+    !maximum &&
     (overflow !== undefined ||
       route ||
       additive ||
@@ -394,7 +400,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
         : "",
       fee > 0 ? (total ? includedFeeNote : feeNote) + "$" + Number(fee.toFixed(6)) : "",
-      ...dearer.map((f) => inputNote + f.name + " (" + f.description!.slice(0, 200) + ")"),
+      ...priced.map((f) => inputNote + f.name + " (" + f.description!.slice(0, 200) + ")"),
       route ? routeNote + route : "",
       followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",
