@@ -1,6 +1,6 @@
 import { z } from "@rome-os/app-runtime";
 import type { Endpoint, Field, Input, Outcome } from "./types.js";
-import { followUpNote, laterNote, overflowNote, priceNote, routeNote, usageNote } from "./types.js";
+import { followUpNote, laterNote, overflowNote, feeNote, priceNote, routeNote, usageNote } from "./types.js";
 import {
   blockRate,
   dollars,
@@ -214,6 +214,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
         : // Only the summary or the result note says that a tool answers with a file, or with one encoded inside JSON.
           // API Hub keeps the first part of a large result, which would leave a broken file.
           /\bbinary\b/i.test(text(r.summary)) ||
+            // A continuous stream never ends, so its answer is never complete.
+            text(r.path).split("/").at(-1) === "stream" ||
+            // The price to confirm comes in a refusal, which API Hub does not pass on.
+            JSON.stringify([input]).includes("requiresConfirmation") ||
             // It answers with an image. Tools that return a link to one say so.
             /^(?:retrieve|fetch|get|read|return)s?\b(?![^.]*\b(?:urls?|links?)\b)[^.]*\b(?:jpe?g|png|webp|gif)\b/i.test(
               text(r.summary),
@@ -297,6 +301,9 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       /\bplus\b|\bup to (?:about )?\$|\ba floor\b|\balso (?:charge|cost|pay)s?\b|\bno cap\b/i.test(
         text(cost.note),
       ));
+  // Charged once per call on top of the rate, in the same currency.
+  const fee =
+    typeof cost.call_fee === "number" && Number(base) > 0 ? cost.call_fee * (Number(usd) / Number(base)) : 0;
   const capability = text(r.capability);
   const followUp = text(result.fetch);
   // A schedule that this creates or resumes is billed again whenever it runs.
@@ -353,6 +360,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
       overflow !== undefined
         ? overflowNote + "$" + overflow + " / " + (text(r.overflow_price_unit) || "call")
         : "",
+      fee > 0 ? feeNote + "$" + Number(fee.toFixed(6)) : "",
       route ? routeNote + route : "",
       followUp ? followUpNote + followUp : "",
       "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.",

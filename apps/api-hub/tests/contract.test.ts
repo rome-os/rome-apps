@@ -2165,3 +2165,22 @@ test("a rate for thousands of units is not counted as the cost of one request", 
   expect(["10,000 characters", "1M UTF-8 bytes", "1,000 records"].every(quotesBulk)).toBe(true);
   expect(["call", "10 results", "started 10 emails"].some(quotesBulk)).toBe(false);
 });
+
+test("a flat fee per call is shown beside the rate", () => {
+  const notes = (cost: object) =>
+    extraCharges(treg({ ...agentTool, cost: { type: "per_result", unit: "result", ...cost } }).limitations);
+  const note = "Each call also costs a flat fee: $0.004";
+  expect(notes({ value: 0.008, usd: 0.008, call_fee: 0.004, currency: "USD" })).toEqual([note]);
+  expect(notes({ value: 2, usd: 0.02, call_fee: 0.4, currency: "credit" })).toEqual([note]);
+  expect(notes({ value: 2, usd: 0.02, call_fee: 0, currency: "credit" })).toEqual([]);
+});
+
+test("streams that never end and two-step purchases are unavailable", () => {
+  const reason = (path: string[], note = "") =>
+    treg({ ...agentTool, path: ["", ...path].join("/"), input: { ...agentTool.input, note } })
+      .unsupportedReason;
+  expect(reason(["tweets", "search", "stream"])).toBe("output");
+  expect(reason(["customers", "ads:searchStream"])).toBeUndefined();
+  expect(reason(["purchase"], "Without it, answers 409 with requiresConfirmation")).toBe("output");
+  expect(reason(["purchase"], "A finished job answers 409")).toBeUndefined();
+});
