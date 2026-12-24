@@ -111,8 +111,9 @@ const notes: Record<string, string> = {
 const openNotes = [
   [priceNote, "平台对价格的说明："],
   [laterNote, "平台对后续扣费的说明："],
-  [usageNote + ", up to ", "实际费用可能高于标价，最高 "],
-  [usageNote + ".", "实际费用可能高于标价。"],
+  [usageNote + ", up to ", "实际费用可能与标价不同，最高 "],
+  [usageNote + ". treg first holds ", "实际费用可能与标价不同。treg 会先冻结 "],
+  [usageNote + ".", "实际费用可能与标价不同。"],
   [routeNote, "treg 默认的调用方式可能追加检查或查询，每次单独计费："],
   [followUpNote, "完成后要用 treg 的另一个接口领取结果。API Hub 不一定能运行它，可能要到 treg 里领取："],
   [overflowNote, "treg 自己的账户额度用满时，可能改走其他服务，价格更高："],

@@ -245,9 +245,10 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const answers = fields.some((f) => /^(?:answer|reply)(?:_|$)/i.test(f.key ?? f.name));
   // Or if it can save its results in the account or send them to another address.
   // The option can be nested, or named only in the note of the input that holds it.
-  const forwards = /web_?hook|call_?back_?ur[il]|"save_?to|"notify|"mcp_?servers?"|(?:post|ping)back/i.test(
-    JSON.stringify([input.pathParams, input.queryParams, input.body]),
-  );
+  const forwards =
+    /web_?hook|call_?back_?ur[il]|"save_?to|"notify|"mcp_?servers?"|(?:post|ping)back|\bpersists?\b|\bsaves? (?:the |your )?results?\b/i.test(
+      JSON.stringify([input.pathParams, input.queryParams, input.body]),
+    );
   const changes = r.scope === "own_account" || agent || answers || forwards || namesChange(nativeId);
   const effect =
     // An account tool can delete or restart something through a GET parameter.
@@ -266,14 +267,22 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
   const { settle, value: base, worst_case: worst, usd } = cost;
   const above = typeof worst === "number" && typeof base === "number" && base > 0 && worst > base;
   const usage = settle === "usage" || above;
+  // Only a published worst case is a limit. A fallback is what treg holds, and the charge can exceed it.
   const highest = above ? Number(usd) * (worst / base) : cost.fallback !== undefined ? Number(usd) : 0;
-  const most = highest > 0 ? ", up to $" + Number(highest.toFixed(6)) : "";
+  const most = highest > 0 ? (above ? ", up to $" : ". treg first holds $") + Number(highest.toFixed(6)) : "";
+  // The price is a base that some inputs add to.
+  const additive =
+    (above && settle !== "usage") ||
+    /\ba floor\b|\beach (?:\w+ )?(?:past|beyond|after|further|additional|extra)\b|\badds? \$?\d/i.test(
+      text(cost.note),
+    );
   // The final charge comes with the answer, the price is unknown, or the note adds something to it.
   const open =
     !!text(cost.note) &&
     cost.type !== "free" &&
     (rate.priceUsd === null ||
       cost.reported_charge !== undefined ||
+      additive ||
       /\bplus\b|\bup to (?:about )?\$|\ba floor\b|\balso (?:charge|cost|pay)s?\b|\bno cap\b/i.test(
         text(cost.note),
       ));
@@ -302,7 +311,7 @@ export function treg(value: unknown, routing?: unknown): Endpoint {
     ...rate,
     ...(overflow !== undefined ||
     route ||
-    usage ||
+    additive ||
     cost.display_suffix === "+" ||
     record(cost.display).variable === true
       ? { startingPrice: true as const }

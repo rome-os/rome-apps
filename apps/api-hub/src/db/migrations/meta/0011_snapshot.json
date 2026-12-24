@@ -1,8 +1,8 @@
 {
-  "id": "49d21963-c5df-4b7f-a149-ac848c985155",
-  "prevId": "5b6ff016-5947-4533-a172-f6ce7af1eae4",
   "version": "6",
   "dialect": "sqlite",
+  "id": "afdd7f79-9983-41be-a10a-2f76dfe121be",
+  "prevId": "5b6ff016-5947-4533-a172-f6ce7af1eae4",
   "tables": {
     "api_hub__accounts": {
       "name": "api_hub__accounts",
@@ -35,6 +35,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": true
+        },
+        "change": {
+          "name": "change",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {},
@@ -99,6 +106,30 @@
           "isUnique": false
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "api_hub__refusals": {
+      "name": "api_hub__refusals",
+      "columns": {
+        "request_id": {
+          "name": "request_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created": {
+          "name": "created",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -340,16 +371,16 @@
             "gateway",
             "status"
           ],
-          "where": "\"api_hub__runs\".\"actual\" is null",
-          "isUnique": false
+          "isUnique": false,
+          "where": "\"api_hub__runs\".\"actual\" is null"
         },
         "api_hub__pause": {
           "name": "api_hub__pause",
           "columns": [
             "pause_revision"
           ],
-          "where": "\"api_hub__runs\".\"pause_revision\" is not null",
-          "isUnique": false
+          "isUnique": false,
+          "where": "\"api_hub__runs\".\"pause_revision\" is not null"
         },
         "api_hub__recent": {
           "name": "api_hub__recent",
@@ -453,9 +484,9 @@
   "views": {},
   "enums": {},
   "_meta": {
-    "columns": {},
     "schemas": {},
-    "tables": {}
+    "tables": {},
+    "columns": {}
   },
   "internal": {
     "indexes": {}

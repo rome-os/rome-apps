@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { applyMigration, testDb } from "./sqlite";
+import { applyMigration, journal, testDb } from "./sqlite";
 import { setAccount } from "../src/lib/accounts";
 import { budget, check, decisions } from "../src/lib/budget";
 import { inspect, rank, search, searchSchema, upsert, type Candidate } from "../src/lib/catalog";
@@ -321,7 +321,7 @@ test("upgrading makes cached listings available and schedules a full refresh", (
     },
   ]);
   db().insert(sync).values({ gateway: "fal", updated: 1, checkpoint: 1, cursor: "x" }).run();
-  applyMigration(sqlite.sqlite, "0011_generic_contracts");
+  applyMigration(sqlite.sqlite, "0012_generic_contracts");
   const rows = db().select().from(endpoints).all();
   expect(rows.map((r) => r.entry.supported)).toEqual([true, false]);
   expect(db().select().from(sync).get()).toMatchObject({ updated: null, checkpoint: null, cursor: null });
@@ -1762,6 +1762,21 @@ test("a task that posts its results back is not a plain read", () => {
   expect(effect("language")).toBe("read");
 });
 
+test("an input that persists results is not part of a read", () => {
+  const effect = (note: string) => {
+    const body = { tableId: { type: "string", note } };
+    return treg({
+      ...agentTool,
+      kind: "data",
+      method: "POST",
+      id: "acme.contacts.enrich",
+      input: { bodyType: "json", body },
+    }).effect;
+  };
+  expect(effect("persist results into an Acme Table")).toBe("unknown");
+  expect(effect("quality when saving the output image")).toBe("read");
+});
+
 test("a treg tool that answers with a redirect is unavailable", () => {
   const reason = (note: string) =>
     treg({ ...agentTool, input: { ...agentTool.input, note } }).unsupportedReason;
@@ -1937,7 +1952,7 @@ test("exclusive bounds apply to numbers that are not integers", () => {
   for (const value of [1.5, 9.99]) expect(check(value)).not.toThrow();
 });
 
-test("a treg price that can be exceeded says so where the call is confirmed", () => {
+test("a treg price that is settled later says so where the call is confirmed", () => {
   const priced = (cost: object) => {
     const entry = treg({
       ...agentTool,
@@ -1945,19 +1960,29 @@ test("a treg price that can be exceeded says so where the call is confirmed", ()
     });
     return { from: entry.startingPrice, notes: extraCharges(entry.limitations) };
   };
+  const differs = "The final cost can differ from the price shown";
+  // Usage can also cost less, so the price shown is no minimum.
   const call = priced({ value: 0.12, usd: 0.12, worst_case: 0.6, settle: "usage", note: "$0.12 a minute." });
-  expect(call).toEqual({
-    from: true,
-    notes: ["This can cost more than the price shown, up to $0.6. $0.12 a minute."],
-  });
+  expect(call).toEqual({ from: undefined, notes: [differs + ", up to $0.6. $0.12 a minute."] });
   // The published maximum can be in credits.
-  expect(priced({ value: 5, usd: 0.05, currency: "credit", worst_case: 15 }).notes).toEqual([
-    "This can cost more than the price shown, up to $0.15.",
-  ]);
-  expect(priced({ value: 0.1, usd: 0.1, settle: "usage" }).notes).toEqual([
-    "This can cost more than the price shown.",
-  ]);
+  expect(priced({ value: 5, usd: 0.05, currency: "credit", worst_case: 15 })).toEqual({
+    from: true,
+    notes: [differs + ", up to $0.15."],
+  });
+  // A fallback is only what treg holds.
+  const table = { usd: 3.21, usd_min: 0.004, fallback: { value: 3.21 }, settle: "usage" };
+  expect(priced(table).notes).toEqual([differs + ". treg first holds $3.21."]);
+  expect(priced({ value: 0.1, usd: 0.1, settle: "usage" })).toEqual({
+    from: undefined,
+    notes: [differs + "."],
+  });
   expect(priced({ value: 3, usd: 0.15, worst_case: 3 })).toEqual({ from: undefined, notes: [] });
+  // Pages, segments and options that add to a base price.
+  const pages = "3 base, for one page. Each page past the first adds 2, so 21 is the ceiling.";
+  expect(priced({ value: 3, usd: 0.0012, currency: "credit", note: pages })).toEqual({
+    from: true,
+    notes: ["The platform says this about the price: " + pages],
+  });
 });
 
 test("ongoing storage and hourly charges of a treg tool are shown at confirmation", () => {
@@ -2029,4 +2054,51 @@ test("a fal model that can run remote tools is not a plain read", async () => {
   };
   expect(await effect({ mcp_servers: { type: "array" } })).toBe("unknown");
   expect(await effect({ web_search: { type: "boolean" } })).toBe("read");
+});
+
+// Drizzle applies every migration that is dated after the last one it applied.
+test.each([
+  ["the published version", "0010_monid_workspace_failures", []],
+  ["#49", "0011_late_requests", []],
+  ["an early build of 0.3.0", "0015_display_balances", ["0011_late_requests"]],
+])("an upgrade from %s keeps the data and ends with the same tables", (_, last, missing) => {
+  const tables = (db: typeof sqlite.sqlite) =>
+    (
+      db.prepare("select name from sqlite_master where type in ('table', 'index') order by name").all() as {
+        name: string;
+      }[]
+    )
+      .filter(({ name }) => !name.startsWith("api_hub__search_"))
+      .map(({ name }) => [
+        name,
+        (
+          db.prepare("select name, type, dflt_value, pk from pragma_table_info(?)").all(name) as {
+            name: string;
+          }[]
+        )
+          .map((column) => JSON.stringify(column))
+          .sort(),
+      ]);
+  const all = journal();
+  const from = all.find(({ tag }) => tag === last)!.when;
+  const old = testDb(":memory:", false);
+  try {
+    for (const { tag, when } of all)
+      if (when <= from && !missing.includes(tag)) applyMigration(old.sqlite, tag);
+    const accounts = ["api", "hub", "", "accounts"].join("_");
+    old.sqlite.exec(
+      `insert into ${accounts}(gateway, encrypted, revision, enabled) values('treg', 'sealed', 'r1', 0)`,
+    );
+    for (const { tag, when } of all) if (when > from) applyMigration(old.sqlite, tag);
+    expect(tables(old.sqlite)).toEqual(tables(sqlite.sqlite));
+    expect({ ...old.sqlite.prepare(`select * from ${accounts}`).get() }).toEqual({
+      gateway: "treg",
+      encrypted: "sealed",
+      revision: "r1",
+      enabled: 0,
+      change: null,
+    });
+  } finally {
+    old.close();
+  }
 });
