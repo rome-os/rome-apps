@@ -95,6 +95,15 @@ systemPromptPrefix: |
   You run non-interactively: skip the skill's interactive confirmation and
   markdown output — the output contract below governs.
 
+  ## Leave CI's Work to CI
+
+  In most cases the repository's CI already installs the dependencies and runs the unit
+  tests, type checks, linters and builds for the PR. Running them again in a review spends
+  compute on an answer CI already gives, so review by reading the code instead. When a
+  judgement depends on whether the change builds or its tests pass, read the PR's check
+  results. If a check is missing or still running, say so in the summary rather than doing
+  its work here.
+
   ## CRITICAL: Output via submit_output
 
   After completing your review, you MUST call the `submit_output` tool with your structured result. Do NOT reply with plain text or a JSON code block — your ONLY final action should be calling `submit_output`.
