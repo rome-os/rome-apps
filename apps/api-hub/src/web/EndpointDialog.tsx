@@ -221,8 +221,8 @@ export function EndpointDialog({
       if (!refused(error))
         throw new Error(
           t(
-            "暂时无法确认这笔请求是否已提交。请检查网络和登录状态，再点“查询这笔请求”，不会重复下单。",
-            "It is unclear whether this request was sent. Check your connection and sign-in, then press Check this request. It will not place another.",
+            "暂时无法确认这笔请求是否已提交。请检查网络和登录状态，再点“重试这笔请求”。如果上次没有送达，会按显示的价格提交；已经送达就不会再提交。",
+            "It is unclear whether this request was sent. Check your connection and sign-in, then press Retry this request. If it never arrived, it is submitted at the price shown. Otherwise nothing more is sent.",
           ),
         );
       settle(next);
@@ -368,8 +368,8 @@ export function EndpointDialog({
                   {order && !task.busy && !task.error && (
                     <p role="status">
                       {t(
-                        "上次提交的结果还没确认。点“查询这笔请求”查看，不会重复下单。",
-                        "The last submission is still unconfirmed. Press Check this request. It will not place another.",
+                        "上次提交的结果还没确认。点“重试这笔请求”：如果上次没有送达，会按显示的价格提交；已经送达就只查看结果。",
+                        "The last submission is still unconfirmed. Press Retry this request. If it never arrived, it is submitted at the price shown. Otherwise this only shows its result.",
                       )}
                     </p>
                   )}
@@ -454,7 +454,7 @@ export function EndpointDialog({
                       {task.busy
                         ? t("运行中", "Running")
                         : order
-                          ? t("查询这笔请求", "Check this request")
+                          ? t("重试这笔请求", "Retry this request")
                           : run
                             ? t("再次运行", "Run again")
                             : t("运行", "Run")}
