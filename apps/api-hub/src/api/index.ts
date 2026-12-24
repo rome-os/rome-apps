@@ -1,6 +1,7 @@
 import { z, type RomeAppApiHandler, type RomeAppContext } from "@rome-os/app-runtime";
 import { setAccount, testKey } from "../lib/accounts.js";
 import { budget, decisions, savePolicy } from "../lib/budget.js";
+import { balanceView, readBalances, readBalancesSoon } from "../lib/balance.js";
 import { search, searchSchema, connections, synchronize } from "../lib/catalog.js";
 import { RequestError, id, message, dollars } from "../lib/common.js";
 import {
@@ -16,7 +17,7 @@ import {
   refuse,
 } from "../lib/runs.js";
 import { waitingForRome } from "../lib/approvals.js";
-import { gateways } from "../lib/types.js";
+import { gateways, maxRequestBytes } from "../lib/types.js";
 
 const gateway = z.enum(gateways);
 const secret = z
@@ -34,12 +35,14 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
         if (req.method === "GET" && route === "state") {
           if (waitingForRome(db).get())
             await ctx.runAction("api-hub:sync_approvals", {}).catch(() => undefined);
+          readBalancesSoon(db);
           const offset = z.coerce.number().int().min(0).max(100000);
           const recent = offset.parse(req.query.get("offset") ?? 0);
           const pending = offset.parse(req.query.get("pendingOffset") ?? 0);
           return Response.json({
             connections: connections(db),
             budget: budget(db),
+            balances: balanceView(db),
             history: history(db, recent, pending),
           });
         }
@@ -48,7 +51,7 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
         )?.[1];
         if (req.method !== "POST" || contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
           throw new RequestError("Use JSON POST.", 415);
-        if ((req.body?.byteLength ?? 0) > 65536) throw new RequestError("Input too large.", 413);
+        if ((req.body?.byteLength ?? 0) > maxRequestBytes) throw new RequestError("Input too large.", 413);
         const args: unknown = JSON.parse(new TextDecoder().decode(req.body));
         switch (route) {
           case "search":
@@ -94,6 +97,9 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
             return Response.json(
               await synchronize(db, z.strictObject({ gateway }).parse(args).gateway, true),
             );
+          case "balances":
+            await readBalances(db, true);
+            break;
           case "policy":
             savePolicy(db, args);
             break;

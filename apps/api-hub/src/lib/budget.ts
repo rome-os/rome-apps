@@ -1,6 +1,6 @@
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { sql } from "drizzle-orm";
-import { settings } from "../db/schema.js";
+import { settings, type Run } from "../db/schema.js";
 import { dollars, micro, RequestError } from "./common.js";
 import type { Endpoint, Policy } from "./types.js";
 import type { Decision } from "./catalog.js";
@@ -101,20 +101,25 @@ export function periods(now: number, timeZone: string) {
   }
   return { daily: midnight(date), weekly: midnight(date - ((new Date(date).getUTCDay() + 6) % 7) * day) };
 }
+const open = sql`(actual is null and status in ('submitting', 'pending'))`;
+// Without a final receipt, a higher amount that Monid already reported replaces the estimate.
+const estimate = sql`(max(reserved, monid_reported_max) + poll_cost)`;
+// The same rule for one run, so that Activity can show what Budget counts.
+export const countedMicro = (r: Run) => r.actual ?? Math.max(r.reserved, r.monidReportedMax) + r.pollCost;
 export function budget(db: DrizzleDb, now = Date.now()) {
   const { policy: p, revision: policyRevision } = readSettings(db),
     starts = periods(now, p.timeZone);
   function usage(start: number, cap: number | null) {
-    // Until the first receipt is durable, even a fixed quote can change.
-    // A crash or failed recovery write must not leave spendable headroom.
+    // A finished run counts with its receipt, or with its estimate if there is none. Nobody has to
+    // verify single charges. Only a run that is still going can hold back others.
     const { spent, held, unconfirmed } = db.get<{
       spent: number;
       held: number;
       unconfirmed: number;
-    }>(sql`select coalesce(sum(actual),0) spent,
- coalesce(sum(case when actual is null then reserved else 0 end),0) held,
- count(*) filter(where actual is null and (gateway!='monid' or biller!=${monidPlatformBiller}
-   or status in ('submitting', 'unknown') or monid_poll_state is not null or monid_ceiling_lost
+    }>(sql`select coalesce(sum(case when ${open} then 0 else coalesce(actual,${estimate}) end),0) spent,
+ coalesce(sum(case when ${open} then ${estimate} else 0 end),0) held,
+ count(*) filter(where ${open} and (gateway!='monid' or biller!=${monidPlatformBiller}
+   or status='submitting' or monid_poll_state is not null or monid_ceiling_lost
    or monid_gateway_max > reserved or monid_vendor_max > reserved)) unconfirmed
  from api_hub__runs where submitted>=${start}`)!;
     return {
@@ -128,10 +133,9 @@ export function budget(db: DrizzleDb, now = Date.now()) {
   return {
     policy: p,
     policyRevision,
-    // Until a receipt is durable we cannot distinguish an in-flight write
-    // from a lost one. A new budget period cannot verify an earlier charge.
+    // Automatic reads wait while a Monid run is being submitted or checked.
     monidReceiptPending: !!db.get(sql`select 1 from api_hub__runs
-      where gateway = 'monid' and actual is null
+      where gateway = 'monid' and ${open}
       and (monid_poll_state is not null or status = 'submitting') limit 1`),
     daily: usage(starts.daily, p.dailyUsd),
     weekly: usage(starts.weekly, p.weeklyUsd),
@@ -143,7 +147,7 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnl
   // Team BYOK charges and fal's unit rate cannot be capped by a gateway quote.
   const bounded = e.gateway === "monid" && e.platformBillingConfirmed === true && e.fixed && cost !== null;
   const deny = (reason: string) => ({ allowed: false, auto: false, reason, bounded });
-  if (!e.supported) return deny("Catalog only. No reviewed execution contract.");
+  if (!e.supported) return deny("This endpoint cannot run here.");
   if (p.paused) return deny("Spending is paused.");
   for (const period of [daily, weekly]) {
     if (period.remainingUsd === null) continue;
@@ -152,7 +156,10 @@ export function check(e: Endpoint, state: ReturnType<typeof budget>, approvalOnl
     if (cost !== null && cost > micro(period.remainingUsd)) return deny("Insufficient remaining budget.");
   }
   const approval = (reason: string) => ({ allowed: true, auto: false, bounded, reason });
+  // Only calls the platform itself describes as reads can skip approval.
+  if (e.effect !== "read") return approval("Confirm a call that may change data");
   if (!bounded) return approval("Confirm uncertain final cost");
+  if (e.private) return approval("Confirm possible access to your own account");
   if (!p.allowReads) return approval("Automatic public reads are disabled");
   if (cost >= micro(p.autoBelowUsd))
     return approval("Price meets or exceeds the automatic approval threshold");

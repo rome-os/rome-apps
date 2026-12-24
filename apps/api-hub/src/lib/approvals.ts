@@ -11,6 +11,7 @@ import { and, eq } from "drizzle-orm";
 import { runs, type Run } from "../db/schema.js";
 import { price, reason, requestRef } from "./approval-text.js";
 import { RequestError } from "./common.js";
+import { extraCharges } from "./types.js";
 import {
   approvalTtl,
   approvalView,
@@ -60,7 +61,12 @@ export function approvalPreview(db: DrizzleDb, runId: string): PreviewPayload {
       title: r.operation + " · " + (r.gateway === "monid" ? "Monid" : r.gateway),
       // Rome renders generic previews as plain text. Point to the matching
       // expandable inputs without copying prompts or URLs into the summary.
-      summary: [price(r, en), reason(r, en), "Inputs → API Hub / Approvals " + requestRef(runId)].join("\n"),
+      summary: [
+        price(r, en),
+        reason(r, en),
+        ...extraCharges(r.limitations),
+        "Inputs → API Hub / Approvals " + requestRef(runId),
+      ].join("\n"),
     };
   } catch {
     return {

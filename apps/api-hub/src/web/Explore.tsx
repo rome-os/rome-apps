@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Input } from "@rome-os/ui/input";
 import { Button } from "@rome-os/ui/button";
 import { Badge } from "@rome-os/ui/badge";
@@ -34,6 +34,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
         query: q,
         limit: pageSize,
         offset: start,
+        details: false,
         sort: sort ? "cheapest" : "default",
         filters: platform === "all" ? {} : { gateway: platform },
       });
@@ -42,6 +43,10 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
       if (start !== offset) top.current?.scrollIntoView({ block: "nearest" });
     });
   }
+  // Show what is available before anyone searches.
+  useEffect(() => {
+    void find("");
+  }, []);
   return (
     <>
       <div className="grid gap-3">
@@ -59,7 +64,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             placeholder={t("想做什么？例如：抖音视频详情", "What do you need? e.g. Douyin video detail")}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <Button disabled={task.busy || !query.trim()}>
+          <Button disabled={task.busy}>
             {task.busy ? <LoaderCircle className="animate-spin" /> : <Search />}
             {t("搜索", "Search")}
           </Button>
@@ -77,7 +82,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
           }))}
           onValueChange={(value) => {
             setGateway(value);
-            if (last.current) void find(last.current, 0, value);
+            void find(last.current, 0, value);
           }}
         />
         <label
@@ -93,7 +98,7 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             disabled={task.busy}
             onChange={(e) => {
               setCheap(e.target.checked);
-              if (last.current) void find(last.current, 0, gateway, e.target.checked);
+              void find(last.current, 0, gateway, e.target.checked);
             }}
           />
           {t("相同接口低价优先", "Cheapest of identical routes first")}
@@ -118,11 +123,6 @@ export function Explore({ reload }: { reload: () => Promise<void> }) {
             "匹配过多，只列出最相关的 500 个。可加关键词缩小范围。",
             "Too many matches. Showing the top 500. Add keywords to narrow the search.",
           )}
-        </p>
-      )}
-      {!task.busy && !page && !task.error && (
-        <p className="text-muted-foreground">
-          {t("输入平台、用途或模型名称来查找接口。", "Search by platform, task or model name.")}
         </p>
       )}
       {task.busy && !page && <p role="status">{t("正在查找接口…", "Finding routes…")}</p>}

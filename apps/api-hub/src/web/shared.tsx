@@ -1,10 +1,11 @@
+import { priceText } from "../lib/approval-text";
 import { useRef, useState } from "react";
 import { Badge } from "@rome-os/ui/badge";
 import { Button } from "@rome-os/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@rome-os/ui/tooltip";
 import type { Endpoint } from "../lib/types";
 import { useLanguage } from "./helpers";
-import { billerText, brandLabel, priceText, providerText } from "./labels";
+import { billerText, brandLabel, providerText } from "./labels";
 import { splitLinks } from "./result";
 export { decisionText, money } from "../lib/approval-text";
 
@@ -17,7 +18,7 @@ export function useFirstField() {
   const container = useRef<HTMLDivElement>(null);
   const [target] = useState(() => ({
     get current() {
-      return container.current?.querySelector<HTMLElement>("input, select, [role=tab]") ?? null;
+      return container.current?.querySelector<HTMLElement>("input, select, textarea, [role=tab]") ?? null;
     },
   }));
   return { container, target };
@@ -54,8 +55,20 @@ export function Price({ e }: { e: Endpoint }) {
     <span className="shrink-0 font-medium tabular-nums">
       {e.priceUsd === null
         ? t("价格未知", "Price unknown")
-        : (e.fixed ? "" : "≈ ") + priceText(e.priceUsd, e.unit, t)}
+        : (e.startingPrice ? t("至少 ", "From ") : e.fixed ? "" : "≈ ") + priceText(e.priceUsd, e.unit, t)}
     </span>
+  );
+}
+
+// The platform's own pricing rule, for a price that one rate cannot describe in full.
+export function Pricing({ rule }: { rule: unknown }) {
+  const t = useLanguage();
+  if (!rule || typeof rule !== "object" || !Object.keys(rule).length) return null;
+  return (
+    <div className="grid min-w-0 gap-2">
+      <span className="font-medium">{t("计费规则", "Pricing rule")}</span>
+      <Json data={rule} />
+    </div>
   );
 }
 

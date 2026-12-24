@@ -2,9 +2,9 @@ import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { endpoints, sync } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { RequestError, message, publicInput, canonicalEnum } from "./common.js";
+import { RequestError, message, publicInput } from "./common.js";
 import { fal, falPage, falPrices, inspectFal } from "./fal.js";
-import { monid, monidPage, inspectMonid, monidPlatformBiller, workspaceKeySuffix } from "./monid.js";
+import { monid, monidPage, inspectMonid } from "./monid.js";
 import { treg, tregPage, inspectTreg } from "./treg.js";
 import { gateways, type Gateway, type Endpoint } from "./types.js";
 import { UpstreamError } from "./http.js";
@@ -55,13 +55,13 @@ export function current(db: DrizzleDb, routeId: string) {
   if (account(db, entry.gateway)?.enabled === false) throw new RequestError("Connection disabled.");
   return entry;
 }
-export async function inspect(db: DrizzleDb, routeId: string) {
+export async function inspect(db: DrizzleDb, routeId: string, fresh = true) {
   const e = current(db, routeId);
   if (e.gateway === "treg") return inspectTreg(e);
   const key = credential(db, e.gateway);
   if (e.gateway === "fal") return inspectFal(e, key);
-  if (!key) return { entry: e, schema: null };
-  return inspectMonid(e, key);
+  if (!key) return { entry: e, schema: null, pricing: null };
+  return inspectMonid(e, key, fresh);
 }
 
 async function load(db: DrizzleDb, gateway: Gateway, q = "", cursor?: string) {
@@ -124,7 +124,12 @@ async function revisitTreg(db: DrizzleDb, now: number) {
       if (!unavailable) throw e;
       const warning = "Listing unavailable at last check.";
       upsert(db, [
-        { ...entry, supported: false, limitations: [...new Set([...entry.limitations, warning])] },
+        {
+          ...entry,
+          supported: false,
+          unsupportedReason: "retired",
+          limitations: [...new Set([...entry.limitations, warning])],
+        },
       ]);
     }
   }
@@ -202,9 +207,10 @@ export const searchSchema = z.strictObject({
   query: z
     .string()
     .trim()
-    .min(1)
     .max(140)
-    .describe("Public task keywords, e.g. douyin.video.detail, XHS, FLUX. No private prompts or URLs."),
+    .describe(
+      "Public task keywords, e.g. douyin.video.detail, XHS, FLUX. No private prompts or URLs. Leave empty to browse everything.",
+    ),
   filters: z
     .strictObject({
       gateway: z.enum(gateways).optional(),
@@ -217,6 +223,7 @@ export const searchSchema = z.strictObject({
   sort: z.enum(["default", "cheapest"]).default("default"),
   limit: z.number().int().min(1).max(15).default(5),
   offset: z.number().int().min(0).max(10000).default(0),
+  details: z.boolean().default(true).describe("Read live inputs for connected platforms on this page."),
 });
 type Search = z.infer<typeof searchSchema>;
 export type Candidate = Endpoint & {
@@ -241,54 +248,40 @@ function relevance(a: Candidate, b: Candidate) {
     b.primaryHits - a.primaryHits
   );
 }
-export function rank(rows: Candidate[], sort: Search["sort"]) {
-  const ready = (a: Candidate) => (a.availability === "callable" ? 2 : a.supported ? 1 : 0);
-  const auto = (a: Candidate) => Number(a.decisionHint === "auto");
-  const compare = (a: Candidate, b: Candidate) => relevance(a, b) || ready(b) - ready(a);
-  const tie = (a: Candidate, b: Candidate) => auto(b) - auto(a) || b.uses - a.uses;
-  const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.priceUsd ?? Infinity);
-  const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
-  // Interleave model variants only when the entire ranking priority ties.
-  const priority = (a: Candidate, b: Candidate) => compare(a, b) || tie(a, b);
-  const seen = new Map<string, number>();
-  const sorted = [...rows].sort((a, b) => priority(a, b) || stable(a, b));
-  const ranked = sorted
-    .map((entry, i) => {
-      if (i && priority(sorted[i - 1]!, entry)) seen.clear();
-      const key = entry.model ? JSON.stringify([entry.model, entry.version, entry.gateway]) : entry.routeId;
-      const position = seen.get(key) ?? 0;
-      seen.set(key, position + 1);
-      return { entry, position };
-    })
-    .sort((a, b) => priority(a.entry, b.entry) || a.position - b.position)
-    .map((item) => item.entry);
-
-  // Sort equivalent offers in their own slots, preserving every other route's position.
-  // Including compare in the per-contract sort prevents a swap across relevance or availability.
+const ready = (a: Candidate) => (a.availability === "callable" ? 2 : a.supported ? 1 : 0);
+const auto = (a: Candidate) => Number(a.decisionHint === "auto");
+const compare = (a: Candidate, b: Candidate) => relevance(a, b) || ready(b) - ready(a);
+const tie = (a: Candidate, b: Candidate) => auto(b) - auto(a) || b.uses - a.uses;
+const cost = (a: Candidate, b: Candidate) => (a.priceUsd ?? Infinity) - (b.priceUsd ?? Infinity);
+const stable = (a: Candidate, b: Candidate) => a.routeId.localeCompare(b.routeId);
+// Sort equivalent offers in their own slots, preserving every other route's position.
+// Including compare in the per-contract sort prevents a swap across relevance or availability.
+function arrange(rows: Candidate[], sort: Search["sort"], found = rows) {
+  const ranked = [...rows];
+  // One gateway lists a path more than once when its inputs select different operations.
+  const listing = (e: Candidate) => JSON.stringify([e.gateway, e.provider, e.method, e.upstreamPath]);
+  const listings = new Map<string, Set<string>>();
+  for (const e of found) listings.set(listing(e), (listings.get(listing(e)) ?? new Set()).add(e.nativeId));
   const slots = new Map<string, number[]>();
   ranked.forEach((row, index) => {
-    if (!row.supported || !row.fixed || row.provider !== "tikhub" || !row.upstreamPath) return;
+    // Several gateways can resell one provider's endpoint. The provider and its
+    // own path identify it without comparing the gateways' descriptions.
+    // Reading and deleting one resource share a path, so the method must be known too.
+    if (!row.supported || row.priceUsd === null || row.startingPrice || !row.upstreamPath || !row.method)
+      return;
+    if (["dynamic", "unknown"].includes(row.provider)) return;
+    if ((listings.get(listing(row))?.size ?? 0) > 1) return;
+    // So does an input that allows a single value.
+    const pinned = row.fields
+      .filter((f) => f.required && f.enum?.length === 1)
+      .map((f) => JSON.stringify([f.key ?? f.name, f.enum]))
+      .sort();
     const contract = JSON.stringify([
-      row.upstreamPath,
-      row.version,
+      row.provider.toLowerCase(),
       row.method,
+      row.upstreamPath,
       row.unit,
-      row.fields.some((f) => f.required && row.identity?.includes(f.name))
-        ? []
-        : [...(row.identity ?? [])].sort(),
-      [...row.fields]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((f) => [
-          f.name,
-          f.type,
-          f.required,
-          f.minimum ?? 0,
-          f.maximum ?? 100,
-          f.minLength ?? 1,
-          f.maxLength ?? 2048,
-          f.pattern,
-          canonicalEnum(f.enum),
-        ]),
+      pinned,
     ]);
     const indices = slots.get(contract) ?? [];
     indices.push(index);
@@ -309,6 +302,28 @@ export function rank(rows: Candidate[], sort: Search["sort"]) {
     });
   }
   return ranked;
+}
+// Candidates for that comparison, before their HTTP methods are known.
+const resold = (e: Candidate) =>
+  e.supported && e.upstreamPath && !["dynamic", "unknown"].includes(e.provider)
+    ? JSON.stringify([e.provider.toLowerCase(), e.upstreamPath])
+    : undefined;
+export function rank(rows: Candidate[], sort: Search["sort"]) {
+  // Interleave model variants only when the entire ranking priority ties.
+  const priority = (a: Candidate, b: Candidate) => compare(a, b) || tie(a, b);
+  const seen = new Map<string, number>();
+  const sorted = [...rows].sort((a, b) => priority(a, b) || stable(a, b));
+  const ranked = sorted
+    .map((entry, i) => {
+      if (i && priority(sorted[i - 1]!, entry)) seen.clear();
+      const key = entry.model ? JSON.stringify([entry.model, entry.version, entry.gateway]) : entry.routeId;
+      const position = seen.get(key) ?? 0;
+      seen.set(key, position + 1);
+      return { entry, position };
+    })
+    .sort((a, b) => priority(a.entry, b.entry) || a.position - b.position)
+    .map((item) => item.entry);
+  return arrange(ranked, sort);
 }
 
 const subjectNames = [
@@ -331,30 +346,44 @@ function vocabulary(db: DrizzleDb) {
     for (const word of terms.split(" ")) counts.set(word, (counts.get(word) ?? 0) + 1);
   return counts;
 }
+function filtered(f: Search["filters"]) {
+  const conditions = Object.entries(f ?? {}).map(([k, v]) => {
+    if (v === undefined) return sql.raw("");
+    // The gateway is always a biller, even if a listing also names the caller's own key.
+    if (k === "biller")
+      return sql` and lower(${v}) in (lower(json_extract(e.entry,'$.biller')),lower(e.gateway))`;
+    const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
+    return sql` and ${match}`;
+  });
+  return sql`e.gateway not in (select gateway from api_hub__accounts where enabled=0) ${sql.join(conditions, sql.raw(""))}`;
+}
+const recentUses = () => sql`(select count(*) from api_hub__runs r where r.route_id=e.route_id
+ and r.status='ok' and r.completed>=${Date.now() - 30 * day})`;
+// Without search words, list the whole catalog: connected platforms first, then what is used most.
+// Platforms take turns, so that one large catalog does not hide the others.
+function browse(db: DrizzleDb, args: Search) {
+  const where = filtered(args.filters);
+  const total = db.get<{ n: number }>(sql`select count(*) as n from api_hub__endpoints e where ${where}`)!.n;
+  const rows = db.all<{ entry: string; uses: number }>(sql`select e.entry,${recentUses()} as uses,
+ exists(select 1 from api_hub__accounts a where a.gateway=e.gateway and a.encrypted is not null) as connected,
+ json_extract(e.entry,'$.supported') as supported,
+ row_number() over (partition by e.gateway,json_extract(e.entry,'$.supported') order by e.rowid) as turn
+ from api_hub__endpoints e where ${where}
+ order by supported desc,connected desc,uses desc,turn,e.route_id limit ${args.limit} offset ${args.offset}`);
+  return { total, rows: rows.map(({ entry, uses }) => ({ entry: JSON.parse(entry) as Endpoint, uses })) };
+}
 function local(db: DrizzleDb, tokens: string[], args: Search) {
   const alternate = related(tokens);
-  const f = args.filters;
   const literal = tokens.map((t) => '"' + t + '"*').join(" OR ");
   const wider = [
     ...(alternate ? ['"' + alternate + '"*'] : []),
     ...tokens.flatMap(alternatives).map((t) => '"' + t + '"'),
   ].join(" OR ");
-  const filter = Object.entries(f ?? {}).map(([k, v]) => {
-    if (v === undefined) return sql.raw("");
-    const match = sql`lower(json_extract(e.entry,${"$." + k}))=lower(${v})`;
-    // A public Monid listing cannot identify the connected account's billing source.
-    if (k === "biller" && account(db, "monid")?.encrypted) {
-      return sql` and (${match} or (e.gateway='monid' and json_extract(e.entry,'$.supported')=1 and
-        lower(${v}) in (lower(${monidPlatformBiller}),lower(json_extract(e.entry,'$.provider') || ${workspaceKeySuffix}))))`;
-    }
-    return sql` and ${match}`;
-  });
   const lookup = (needle: string, limit: number, offset: number) =>
     db.all<{ entry: string; uses: number; updated: number }>(sql`select e.entry,e.updated,
- (select count(*) from api_hub__runs r where r.route_id=e.route_id and r.status='ok' and r.completed>=${Date.now() - 30 * day}) as uses
+ ${recentUses()} as uses
  from api_hub__search join api_hub__endpoints e on e.rowid=api_hub__search.rowid
- where api_hub__search match ${needle} and e.gateway not in
- (select gateway from api_hub__accounts where enabled=0) ${sql.join(filter, sql.raw(""))}
+ where api_hub__search match ${needle} and ${filtered(args.filters)}
  order by rank,e.route_id limit ${limit} offset ${offset}`);
   // A named platform limits the candidates before they are counted. Otherwise a large catalog
   // fills every place with other platforms, and all of them are dropped below.
@@ -447,7 +476,8 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
   if (/https?:\/\/|@/i.test(args.query))
     throw new RequestError("Search by topic, without private links or addresses.");
   const typed = words(args.query).slice(0, 12);
-  if (!typed.length) throw new RequestError("Enter search terms.");
+  const browsing = !args.query;
+  if (!typed.length && !browsing) throw new RequestError("Enter search terms.");
   function effective() {
     // Reading every indexed word is slow, so do it only for a word that nothing starts with.
     const unknown = (word: string) =>
@@ -463,7 +493,7 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     return fixed.join(" ") === typed.join(" ") ? typed : words(fixed.join(" "));
   }
   let tokens = effective();
-  let rows = local(db, tokens, args);
+  let rows = browsing ? { items: [], limited: false } : local(db, tokens, args);
   const issues: string[] = [];
   // Only known public subject names can leave the instance, never raw user text.
   const known = tokens.filter((t) => lookupWord.test(t));
@@ -558,39 +588,42 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
     };
   }
   const items = rows.items.map((r) => candidate(r, r.entry)).sort(relevance);
+  // Rank on the catalog alone, so page size cannot change the order.
+  const all = browsing ? browse(db, args) : undefined;
+  let results = all
+    ? all.rows.map(({ entry, uses }) => candidate({ matches: 0, directHits: 0, primaryHits: 0, uses }, entry))
+    : rank(items, args.sort).slice(args.offset, args.offset + args.limit);
+  const offers = results.map(resold);
+  // Read the live contract and account price of the visible page only.
   async function enrich(e: Candidate) {
-    if (e.gateway === "treg" || !e.supported || !account(db, e.gateway)?.encrypted) return e;
+    const key = account(db, e.gateway)?.encrypted;
+    // A treg listing leaves out terms that only its own page has, such as an overflow price.
+    if ((e.detailed && !(e.gateway === "treg" && args.details)) || !e.supported || !key) return e;
+    // Public Monid listings never confirm who bills. Under a budget limit they all look
+    // blocked, so check those even when the caller skips details.
+    // Nor do they name the HTTP method, which a price comparison on this page needs.
+    const offer = args.sort === "cheapest" ? resold(e) : undefined;
+    const compared = !!offer && offers.indexOf(offer) !== offers.lastIndexOf(offer);
+    if (!args.details && !(e.gateway === "monid" && (compared || e.availability === "blocked"))) return e;
     try {
-      const live = (await inspect(db, e.routeId)).entry;
+      // fal rates for the page are fetched together below.
+      const live = (
+        e.gateway === "fal"
+          ? await inspectFal(e, credential(db, "fal"), false)
+          : await inspect(db, e.routeId, false)
+      ).entry;
       return { ...candidate(e, live), exact: e.exact };
     } catch {
       issues.push(e.gateway + " detail");
-      return candidate(e, {
-        ...e,
-        supported: false,
-        limitations: [...e.limitations, "Unable to verify current contract."],
-      });
+      return e;
     }
   }
-  // Availability may reorder an entire relevance tie. Resolve both boundary ties
-  // before slicing, so page size cannot change who competes for any given slot.
-  // A live biller filter can also remove earlier entries and shift every offset.
-  const next = args.offset + args.limit;
-  const biller = args.filters?.biller?.toLowerCase();
-  let start = biller === undefined ? Math.min(args.offset, items.length) : 0;
-  let end = biller === undefined ? Math.min(next, items.length) : items.length;
-  while (start > 0 && start < items.length && !relevance(items[start - 1]!, items[start]!)) start--;
-  while (end < items.length && !relevance(items[end - 1]!, items[end]!)) end++;
-  const matches: Candidate[] = [];
-  const batchSize = 5;
-  for (let i = start; i < end; i += batchSize) {
-    const batch = await Promise.all(items.slice(i, Math.min(i + batchSize, end)).map(enrich));
-    matches.push(...batch.filter((e) => biller === undefined || e.biller.toLowerCase() === biller));
-  }
-  const results = rank(matches, args.sort).slice(args.offset - start, next - start);
-  // Catalog-only rates affect neither eligibility nor rank. Quote just the
+  for (let i = 0; i < results.length; i += 5)
+    results.splice(i, 5, ...(await Promise.all(results.slice(i, i + 5).map(enrich))));
+  if (args.sort === "cheapest") results = arrange(results, args.sort, browsing ? results : items);
+  // Account rates affect neither eligibility nor rank. Quote just the
   // visible page in one request, without storing account prices in the index.
-  const models = results.filter((e) => e.gateway === "fal" && !e.supported && e.priceUsd === null);
+  const models = results.filter((e) => e.gateway === "fal" && e.priceUsd === null);
   if (models.length) {
     try {
       const key = credential(db, "fal");
@@ -599,15 +632,17 @@ export async function search(db: DrizzleDb, args: Search, decision: Decision) {
           models.map((e) => e.nativeId),
           key,
         );
-        for (const e of models) Object.assign(e, prices.get(e.nativeId));
+        for (const e of models) Object.assign(e, prices.get(e.nativeId)?.quote);
       }
     } catch {
       issues.push("fal pricing");
     }
   }
-  const total = biller === undefined ? items.length : matches.length;
+  const total = all?.total ?? items.length,
+    next = args.offset + args.limit;
   return {
-    results,
+    // Nested shapes can be large. Inspect returns them in full.
+    results: results.map((e) => ({ ...e, fields: e.fields.map(({ schema: _schema, ...f }) => f) })),
     corrected,
     total,
     nextOffset: total > next ? next : null,

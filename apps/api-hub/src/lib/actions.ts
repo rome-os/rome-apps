@@ -9,6 +9,7 @@ import {
   type DrizzleDb,
 } from "@rome-os/app-runtime";
 import { budget, decisions } from "./budget.js";
+import { readBalances, readBalancesSoon } from "./balance.js";
 import { search, searchSchema, inspect, synchronize } from "./catalog.js";
 import { id, message } from "./common.js";
 import {
@@ -58,6 +59,7 @@ function action<S extends z.ZodType>(
           if (Buffer.byteLength(JSON.stringify(args)) > 65536)
             return { status: "error", error: "Input too large." };
           const result = await run(deps.appContext.db.connection, args, deps);
+          if (!options.maintenance) readBalancesSoon(deps.appContext.db.connection);
           return result.status === "ok" && result.data !== undefined
             ? { status: "ok", data: limitResult(result.data) }
             : result;
@@ -92,7 +94,7 @@ export const budgetAction = action(z.strictObject({}), (db) => ok(budget(db)));
 export const syncAction = action(
   z.strictObject({}),
   async (db) => {
-    await synchronize(db);
+    await Promise.all([synchronize(db), readBalances(db)]);
     return ok({ ok: true });
   },
   { maintenance: true },

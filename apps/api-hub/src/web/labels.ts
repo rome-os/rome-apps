@@ -1,5 +1,17 @@
+import {
+  followUpNote,
+  laterNote,
+  overflowNote,
+  paymentNote,
+  feeNote,
+  includedFeeNote,
+  inputNote,
+  priceNote,
+  routeNote,
+  tableNote,
+  usageNote,
+} from "../lib/types";
 import type { Candidate } from "../lib/catalog";
-import { money } from "../lib/approval-text";
 import type { Translate } from "./helpers";
 
 // Keys come from external catalogs, so never resolve them through the prototype.
@@ -29,6 +41,21 @@ export function headings(e: Pick<Candidate, "name" | "description" | "operation"
   return { title, subtitle: e.description === title ? "" : e.description };
 }
 
+export function unsupportedText(e: Pick<Candidate, "unsupportedReason">, t: Translate) {
+  if (e.unsupportedReason === "retired")
+    return t("平台已停用或下架这个接口。", "The platform has retired or disabled this endpoint.");
+  if (e.unsupportedReason === "output")
+    return t(
+      "这个接口直接返回文件内容，API Hub 还不能完整保存，所以不支持。",
+      "This endpoint returns the content of a file, which API Hub cannot keep in full yet.",
+    );
+  if (e.unsupportedReason === "files")
+    return t(
+      "这个接口需要上传文件，目前不支持。",
+      "This endpoint needs a file upload, which is not supported.",
+    );
+  return t("平台没有公布可识别的参数定义。", "The platform does not publish a readable input definition.");
+}
 export function access(e: Candidate, t: Translate) {
   switch (e.availability) {
     case "callable":
@@ -52,11 +79,8 @@ export function access(e: Candidate, t: Translate) {
     default:
       return {
         variant: "muted",
-        label: t("暂不支持运行", "Not runnable yet"),
-        hint: t(
-          "目录里有这个接口，但 API Hub 还没有适配它的参数和计费，暂时只能查看说明。",
-          "This route is listed in the catalog, but API Hub does not support its inputs and billing yet. You can only read about it.",
-        ),
+        label: t("不能运行", "Unavailable"),
+        hint: unsupportedText(e, t),
       } as const;
   }
 }
@@ -67,19 +91,44 @@ const notes: Record<string, string> = {
     "treg 可能依次尝试多家提供方，返回字段取决于最终选中的一家。",
   "A team key may bill the upstream account. Fallback can charge treg. The gateway cap covers treg only.":
     "如果你在 treg 绑定了自己的上游密钥，上游账户可能另行扣费。treg 的限价只管 treg 自己的费用。",
-  "Account prices are estimates. Generation requires confirmation without hard spending limits.":
-    "账户报价仅为估算。生成前需要确认，设有日或周限额时不能运行。",
+  "fal bills by actual usage. Account prices are estimates.": "fal 按实际用量计费，账户报价仅为估算。",
   "This workspace uses its own vendor key. The Monid price does not cap the vendor charge.":
     "此工作区使用自己的上游密钥，Monid 的价格不能限制上游扣费。",
   "Monid may bill a fallback if the vendor rejects the workspace key.":
     "上游拒绝工作区密钥时，Monid 可能改用自己的密钥并扣费。",
+  "treg needs your own key for this provider. Add it in treg first.":
+    "treg 要求使用你自己的上游密钥，请先在 treg 里绑定。",
   "Paid fallback to Monid is disabled.": "已关闭 Monid 付费回退。",
   "The listed rate covers Monid only. A workspace key may bill the upstream account separately.":
     "标价只含 Monid 的费用。使用工作区密钥时，上游账户可能另行扣费。",
+  "This works on data or resources in your own account.": "这个接口会访问你自己账户里的数据或资源。",
+  "This can add rent or usage charges that the call price leaves out.":
+    "除了单次价格，还可能产生租金或持续的用量费用。",
+  "Monid's resource prices could not be read, so later charges are unknown.":
+    "暂时读不到 Monid 的资源价格，后续是否持续计费未知。",
+  [paymentNote]: "这个操作涉及付款、退款或手续费，单次价格不包含这些费用。",
+  "Monid does not show that this is public, so it may read from your own account.":
+    "Monid 没有标明这是公开内容，它可能会读取你自己账户里的数据。",
   "Listing unavailable at last check.": "上次检查时该接口已不可用。",
-  "Unable to verify current contract.": "暂时无法核实该接口的最新参数和价格。",
 };
-export const noteText = (note: string, t: Translate) => t(own(notes, note) ?? note, note);
+// These notes end with a value from the catalog.
+const openNotes = [
+  [inputNote, "平台说明，这个参数会影响价格："],
+  [includedFeeNote, "标价是估算，已包含每次调用的固定费用："],
+  [tableNote, "价格取决于参数："],
+  [feeNote, "每次调用另收固定费用："],
+  [priceNote, "平台对价格的说明："],
+  [laterNote, "平台对后续扣费的说明："],
+  [usageNote + ", up to ", "实际费用可能与标价不同，最高 "],
+  [usageNote + ".", "实际费用可能与标价不同。"],
+  [routeNote, "treg 默认的调用方式可能追加检查或查询，每次单独计费："],
+  [followUpNote, "完成后要用 treg 的另一个接口领取结果。API Hub 不一定能运行它，可能要到 treg 里领取："],
+  [overflowNote, "treg 自己的账户额度用满时，可能改走其他服务，价格更高："],
+] as const;
+export function noteText(note: string, t: Translate) {
+  const [start, zh] = openNotes.find(([text]) => note.startsWith(text)) ?? [];
+  return t(start ? zh + note.slice(start.length) : (own(notes, note) ?? note), note);
+}
 
 export function statusLabel(status: string, t: Translate) {
   const labels: Record<string, [zh: string, en: string]> = {
@@ -94,30 +143,4 @@ export function statusLabel(status: string, t: Translate) {
   };
   const label = own(labels, status);
   return label ? t(...label) : status;
-}
-
-function unitLabel(unit: string, t: Translate) {
-  if (unit === "call") return t("次", "call");
-  return unit === "result" ? t("条结果", "result") : unit;
-}
-// Quote tiny prices per thousand or per million units so that they stay readable.
-export function priceText(priceUsd: number, unit: string, t: Translate) {
-  const text = unit.toLowerCase().replaceAll("_", " ");
-  const [, amount, name] = text.match(/^(\d[\d,]*) (.+)$/) ?? [];
-  const per = Number(amount?.replaceAll(",", "") ?? 1) || 1;
-  const label = unitLabel(name ?? text, t);
-  let size = per;
-  if (priceUsd > 0 && priceUsd < 0.01)
-    size = [1000, 1000000].find((n) => n > per && (priceUsd / per) * n >= 0.01) ?? Math.max(per, 1000000);
-  // Four significant digits hide floating point noise without hiding a real difference.
-  const price = size === per ? priceUsd : Number(((priceUsd / per) * size).toPrecision(4));
-  const scale =
-    size === 1
-      ? ""
-      : size === 1000
-        ? t("千", "1K ")
-        : size === 1000000
-          ? t("百万", "1M ")
-          : size.toLocaleString("en-US") + " ";
-  return money(price) + " / " + scale + (/^[a-z]/i.test(label) && /[千万]$/.test(scale) ? " " : "") + label;
 }

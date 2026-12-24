@@ -10,25 +10,15 @@ export function applyMigration(sqlite: DatabaseSync, file: string) {
   sqlite.exec(readFileSync(new URL("../src/db/migrations/" + file + ".sql", import.meta.url), "utf8"));
 }
 
+export function journal(): { tag: string; when: number }[] {
+  const file = new URL(["..", "src", "db", "migrations", "meta", "_journal.json"].join("/"), import.meta.url);
+  return JSON.parse(readFileSync(file, "utf8")).entries;
+}
+
 export function testDb(filename = ":memory:", migrate = true) {
   const sqlite = new DatabaseSync(filename);
   sqlite.exec("PRAGMA busy_timeout=5000");
-  if (migrate)
-    for (const file of [
-      "0000_initial",
-      "0001_guardian_settlement",
-      "0002_spending_concurrency",
-      "0003_monid_dispatch",
-      "0004_monid_billing_evidence",
-      "0005_monid_ceiling",
-      "0006_backfill_monid_ceiling",
-      "0007_monid_poll_recovery",
-      "0008_unsettled_receipts",
-      "0009_monid_unverified_receipts",
-      "0010_monid_workspace_failures",
-      "0011_late_requests",
-    ])
-      applyMigration(sqlite, file);
+  if (migrate) for (const { tag } of journal()) applyMigration(sqlite, tag);
   const adapter = {
     prepare(text: string) {
       const stmt = sqlite.prepare(text);

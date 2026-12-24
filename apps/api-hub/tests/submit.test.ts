@@ -1,13 +1,12 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RomeAppApiRequest, RomeAppContext } from "@rome-os/app-runtime";
 import { createApiHandler } from "../src/api";
 import { setAccount } from "../src/lib/accounts";
 import { connections, search, searchSchema, upsert } from "../src/lib/catalog";
-import { budget, decisions } from "../src/lib/budget";
+import { decisions } from "../src/lib/budget";
 import { monid } from "../src/lib/monid";
-import { find, history, quoteOf, unpack } from "../src/lib/runs";
+import { find, history } from "../src/lib/runs";
 import { treg } from "../src/lib/treg";
 import {
   ApiError,
@@ -22,6 +21,22 @@ import { keepInput, sameInput } from "../src/web/result";
 import type { Field } from "../src/lib/types";
 import { testDb } from "./sqlite";
 
+// Balance checks run beside requests and are tested on their own.
+vi.mock("../src/lib/balance", async (orig) => ({
+  ...(await orig<typeof import("../src/lib/balance")>()),
+  readBalancesSoon: () => undefined,
+}));
+// Monid's resource list is read beside an inspection and tested on its own.
+const owned = vi.hoisted(() => ({
+  list: new Map() as Map<string, unknown> | undefined,
+  open: true,
+  about: "",
+}));
+vi.mock("../src/lib/resources", async (orig) => ({
+  ...(await orig<typeof import("../src/lib/resources")>()),
+  monidResources: async () => owned.list,
+  publicCard: async () => ({ open: owned.open, about: owned.about }),
+}));
 vi.mock("../src/lib/secrets", async (orig) => ({
   ...(await orig<typeof import("../src/lib/secrets")>()),
   masterKey: () => Buffer.alloc(32, 1),
@@ -258,32 +273,6 @@ test("a retry can only be refused after its first attempt was refused too", asyn
   expect(sent).toBe(0);
 });
 
-test("an approval stored by 0.1.0 still matches unchanged terms", async () => {
-  const { runId } = await api<{ runId: string }>("call", { ...(await order()), dryRun: false });
-  const e = treg(tool());
-  const stored = [
-    e.routeId,
-    e.operation,
-    e.model,
-    e.version,
-    e.provider,
-    e.biller,
-    e.method,
-    e.priceUsd,
-    e.unit,
-    ...(e.priceBasis ? [e.priceBasis] : []),
-    e.fields,
-    e.identity,
-    e.fixed,
-    e.platformBillingConfirmed,
-    e.limitations,
-    budget(db()).policy,
-  ];
-  const hash = createHash("sha256").update(JSON.stringify(stored)).digest("hex");
-  expect(unpack(find(db(), runId)).quote).toBe(hash);
-  expect(quoteOf(e)).not.toBe(hash);
-});
-
 test("an unconfirmed order keeps the price it was approved at", async () => {
   const placed = await order();
   const approved = treg(tool());
@@ -456,7 +445,7 @@ test("the whole vocabulary is read only for a word nothing starts with", async (
     "fetch",
     vi.fn(async () => Response.json({ items: [], results: [], models: [] })),
   );
-  upsert(db(), [route("/Users/swan38/projects/c18c4b5b-weather/today", "Forecast")]);
+  upsert(db(), [route("/weather/today", "Forecast")]);
   const all = vi.spyOn(db(), "all");
   const scans = async (query: string) => {
     all.mockClear();

@@ -39,6 +39,15 @@ export const sync = sqliteTable("api_hub__sync", {
   error: text("error"),
   lease: integer("lease").notNull().default(0),
 });
+// The last balance each platform reported. For display only: spending never depends on it.
+export const balances = sqliteTable("api_hub__balances", {
+  gateway: text("gateway").primaryKey().$type<Gateway>(),
+  revision: text("revision").notNull(),
+  balance: integer("balance"),
+  checked: integer("checked"),
+  attempted: integer("attempted").notNull(),
+  error: text("error", { enum: ["permission", "unavailable"] }),
+});
 export const runs = sqliteTable(
   "api_hub__runs",
   {
@@ -60,6 +69,10 @@ export const runs = sqliteTable(
     actual: integer("actual"),
     confirmedAt: integer("confirmed_at"),
     remoteId: text("remote_id"),
+    // The approved fal path this job was sent to. A model ID can later point elsewhere.
+    target: text("target"),
+    // The approved price had no ceiling, whoever ends up billing the call.
+    metered: integer("metered", { mode: "boolean" }).notNull().default(false),
     pollUntil: integer("poll_until").notNull().default(0),
     monidPollState: text("monid_poll_state", { enum: ["checking", "interrupted"] }),
     pauseRevision: integer("pause_revision"),
@@ -67,6 +80,10 @@ export const runs = sqliteTable(
     monidCeilingLost: integer("monid_ceiling_lost", { mode: "boolean" }).notNull().default(false),
     monidGatewayMax: integer("monid_gateway_max").notNull().default(0),
     monidVendorMax: integer("monid_vendor_max").notNull().default(0),
+    // The highest amount that could be read. The two above saturate if any amount could not.
+    monidReportedMax: integer("monid_reported_max").notNull().default(0),
+    // What checks on a pending job have cost by themselves.
+    pollCost: integer("poll_cost").notNull().default(0),
     monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" })
       .notNull()
       .default(false),

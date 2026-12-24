@@ -1,5 +1,27 @@
 import type { Field } from "../lib/types";
 
+// Nested inputs are typed as JSON. Anything else is sent as plain text, including whole
+// numbers too long for JavaScript, which would silently become a different ID.
+export function parseInput(text: string) {
+  let unsafe = false;
+  try {
+    const value = JSON.parse(text, (_, v) => {
+      if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v)) unsafe = true;
+      return v;
+    });
+    if (!unsafe) return value;
+    // Inside a list or object, keep the digits as text.
+    return typeof value === "object"
+      ? JSON.parse(
+          text.replace(/"(?:[^"\\]|\\.)*"|-?\d{16,}(?![\d.eE])/g, (part) =>
+            part.startsWith('"') || Number.isSafeInteger(Number(part)) ? part : '"' + part + '"',
+          ),
+        )
+      : text.trim();
+  } catch {
+    return text;
+  }
+}
 // Values that still belong to the same input after the endpoint's definition changed.
 // Anything else would be sent without being visible in the new form.
 export function keepInput<T>(values: Record<string, T>, before: Field[], after: Field[]) {
@@ -44,20 +66,5 @@ function withoutPunctuation(url: string) {
     const unopened = opening && url.split(last).length > url.split(opening).length;
     if (!unopened && !/[.,;:!?*`，。；：！？、）】》」』”’]/.test(last)) return url;
     url = url.slice(0, -1);
-  }
-}
-
-type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
-// The published input contract may carry a sample value. Show it as a hint only.
-export function exampleInput(schema: unknown, name: string) {
-  if (!isObject(schema)) return;
-  const slots = [schema.queryParams, schema.pathParams, schema.body];
-  // Monid keeps the fields of each slot one level deeper, under `properties`.
-  const nested = slots.map((slot) => (isObject(slot) ? slot.properties : undefined));
-  for (const part of [...nested, ...slots, schema.properties, schema]) {
-    const field = isObject(part) ? part[name] : undefined;
-    const example = isObject(field) ? field.example : undefined;
-    if (typeof example === "string" || typeof example === "number") return String(example).slice(0, 120);
   }
 }

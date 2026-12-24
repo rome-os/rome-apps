@@ -1,7 +1,7 @@
 name: inspect
 type: custom
 description: >-
-  Optional live detail for one routeId. Check the native contract or billing details if search was insufficient.
+  Optional live detail for one routeId. Check nested input shapes, the native contract or billing details if search was insufficient.
 entry: ./index.ts
 complexity: simple
 speed: moderate

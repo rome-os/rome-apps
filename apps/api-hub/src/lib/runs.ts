@@ -1,28 +1,30 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z, type DrizzleDb } from "@rome-os/app-runtime";
 import { and, count, desc, eq, lt, lte, isNotNull, isNull, inArray, sql } from "drizzle-orm";
 import { accounts, runs, type Run, refusals } from "../db/schema.js";
 import { account, credential } from "./accounts.js";
-import { budget, check, nextPauseRevision, pauseSpending } from "./budget.js";
+import { budget, check, countedMicro, nextPauseRevision, pauseSpending } from "./budget.js";
 import { current, inspect } from "./catalog.js";
-import { canonicalEnum, dollars, id, micro, RequestError, validate, withinLength } from "./common.js";
+import { fingerprint, quotesBulk, dollars, id, micro, RequestError } from "./common.js";
+import { validate } from "./contract.js";
 import { masterKey, open, seal } from "./secrets.js";
 import { runFal } from "./fal.js";
-import { monidPlatformBiller, runMonid } from "./monid.js";
+import { monidPlatformBiller, platformKey, runMonid } from "./monid.js";
 import { runTreg } from "./treg.js";
+import { purchaseTotal } from "./types.js";
 import type { Endpoint, Outcome } from "./types.js";
 
 export const routeSchema = z.strictObject({ routeId: z.string().min(1).max(700) });
 export const callSchema = routeSchema.extend({
   input: z.record(
-    z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/),
+    z.string().regex(/^[^\s\p{Cc}]{1,120}$/u),
     z.union([
-      z
-        .string()
-        .trim()
-        .refine((value) => withinLength(value)),
+      z.string().max(60000),
       z.number(),
       z.boolean(),
+      z.null(),
+      z.array(z.unknown()),
+      z.record(z.string(), z.unknown()),
     ]),
   ),
   requestId: id.optional(),
@@ -80,8 +82,11 @@ function info(r: Run) {
     remoteId: r.remoteId,
     ...(r.confirmedAt !== null ? { confirmedAt: r.confirmedAt } : {}),
     canSettle: r.submitted !== null && r.actual === null && ["ok", "failed", "unknown"].includes(r.status),
-    estimateUsd: r.gateway === "fal" && !r.reserved ? null : r.reserved / 1e6,
+    // Nothing is reserved for a free call or for one without a published price.
+    estimateUsd: r.reserved ? r.reserved / 1e6 : null,
     actualUsd: r.actual === null ? null : r.actual / 1e6,
+    // What Budget counts or holds. Without a receipt this is not a confirmed charge.
+    countedUsd: r.submitted === null ? null : countedMicro(r) / 1e6,
   };
 }
 // Age only enables a guardian decision. Never infer a result or release funds on a timer.
@@ -145,6 +150,11 @@ export function unpack(
   unit: string;
   limitations: string[];
   bounded: boolean;
+  estimateUsd?: number | null;
+  // What the requested quantity costs, if this buys one.
+  totalUsd?: number;
+  startingPrice?: true;
+  pricing?: unknown;
 } {
   if (!r.approval || r.status !== "approval" || now - r.created >= approvalTtl)
     throw new RequestError("Approval unavailable or expired.", 409);
@@ -184,12 +194,9 @@ export async function resolveApproval(db: DrizzleDb, runId: string, approve: boo
   if (!approve) return closeApproval(db, runId, "rejected");
   return call(db, pending.call, "ui", { approvalId: r.id });
 }
-function fingerprint(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-// The terms a guardian sees: price, inputs and who runs and bills the call.
-// Stored approvals hash this list with the policy, so its layout must survive an upgrade.
-function termsOf(e: Endpoint) {
+// The terms a guardian sees: price, inputs, effect and who runs and bills the call.
+// Stored approvals hash this list with the policy, so changing its layout voids pending ones.
+function termsOf(e: Endpoint, pricing: unknown) {
   return [
     e.routeId,
     e.operation,
@@ -198,24 +205,32 @@ function termsOf(e: Endpoint) {
     e.provider,
     e.biller,
     e.method,
+    e.upstreamPath,
+    e.arrayEncoding,
     e.priceUsd,
     e.unit,
     ...(e.priceBasis ? [e.priceBasis] : []),
     // Property and choice order are not part of the approved contract.
-    e.fields.map((f) => ({ ...f, enum: canonicalEnum(f.enum) })).sort((a, b) => a.name.localeCompare(b.name)),
-    e.identity,
+    e.fields
+      .map((f) => ({ ...f, enum: f.enum?.map((v) => JSON.stringify(v)).sort() }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    e.identity?.map((entry) => JSON.stringify([entry].flat().sort())).sort(),
+    e.effect,
+    // The full published pricing rule, including parts the displayed price leaves out.
+    pricing,
     e.fixed,
     e.platformBillingConfirmed,
     e.limitations,
   ];
 }
-export const quoteOf = (e: Endpoint) => fingerprint(termsOf(e));
+export const quoteOf = (e: Endpoint, pricing: unknown) => fingerprint(termsOf(e, pricing));
 // What the dashboard shows and sends back. Another key can mean another account, so it is included.
-const displayed = (e: Endpoint, revision?: string) => fingerprint([quoteOf(e), revision, e.supported]);
+const displayed = (e: Endpoint, pricing: unknown, revision?: string) =>
+  fingerprint([quoteOf(e, pricing), revision, e.supported]);
 export async function inspectForDashboard(db: DrizzleDb, routeId: string) {
   const revision = account(db, current(db, routeId).gateway)?.revision;
   const found = await inspect(db, routeId);
-  return { ...found, quote: displayed(found.entry, revision) };
+  return { ...found, quote: displayed(found.entry, found.pricing, revision) };
 }
 function ready(db: DrizzleDb, requestId: string, digest: string) {
   const previous = db.select().from(runs).where(eq(runs.requestId, requestId)).get();
@@ -285,13 +300,22 @@ async function submit(
   const route = current(db, routeId);
   const revision = account(db, route.gateway)?.revision;
   const key = credential(db, route.gateway, !dryRun, revision);
-  const { entry: e } = await inspect(db, routeId);
-  const terms = displayed(e, revision);
+  const { entry: e, pricing } = await inspect(db, routeId);
+  const terms = displayed(e, pricing, revision);
   // Compare first, so that a new required input is not reported against an outdated form.
   if (args.quote !== undefined && args.quote !== terms)
     throw new RequestError("The price or terms changed. Review them before running.", 409);
-  validate(e, input);
-  const estimated = e.priceUsd == null ? 0 : micro(e.priceUsd);
+  if (!e.supported) throw new RequestError("This endpoint cannot run here.");
+  if (!e.detailed) throw new RequestError("Connect " + e.gateway + " to load its inputs.");
+  validate(e.fields, e.identity, input);
+  // The price of thousands of characters says nothing about what one request costs.
+  const total = purchaseTotal(e, input);
+  const estimated =
+    total !== undefined
+      ? micro(total ?? 0)
+      : e.priceUsd == null || quotesBulk(e.unit)
+        ? 0
+        : micro(e.priceUsd);
   const initial = check(e, budget(db), args.approvalOnly);
   const exceeds = maxCostUsd !== undefined && (!initial.bounded || estimated > micro(maxCostUsd));
   const reason = "Cannot guarantee the requested ceiling.";
@@ -315,7 +339,7 @@ async function submit(
         throw new RequestError("Connection changed. Preview again.");
       const state = budget(db);
       const decision = check(e, state, args.approvalOnly);
-      const quote = fingerprint([...termsOf(e), state.policy]);
+      const quote = fingerprint([...termsOf(e, pricing), state.policy]);
       if (!decision.allowed) throw new RequestError(decision.reason);
       const now = Date.now();
       if (approvalId) {
@@ -357,6 +381,8 @@ async function submit(
           submitted: send ? now : null,
           status: send ? "submitting" : "approval",
           reserved: estimated,
+          target: e.gateway === "fal" ? e.upstreamPath : null,
+          metered: e.gateway === "monid" && !e.fixed,
           approval: send
             ? null
             : seal(
@@ -370,6 +396,11 @@ async function submit(
                   unit: e.unit,
                   limitations: e.limitations,
                   bounded: decision.bounded,
+                  estimateUsd: e.priceUsd,
+                  totalUsd: total ?? undefined,
+                  startingPrice: e.startingPrice,
+                  // The displayed rate can leave out a flat fee, tier or minimum.
+                  pricing: e.fixed ? undefined : pricing,
                 }),
               ),
         })
@@ -443,7 +474,7 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
         .returning()
         .get();
       if (!row) throw new RequestError("Only unresolved charges on finished requests can be recorded.", 409);
-      if (row.gateway === "monid" && row.actual! > row.reserved) pauseSpending(tx);
+      if (row.gateway === "monid" && !row.metered && row.actual! > row.reserved) pauseSpending(tx);
       return info(row);
     },
     { behavior: "immediate" },
@@ -451,7 +482,11 @@ export function settle(db: DrizzleDb, runId: string, actualUsd: number) {
 }
 function requiresPause(current: Run, result: Run) {
   if (result.gateway !== "monid") return false;
-  const changedBiller = current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+  const changedBiller = current.metered
+    ? platformKey(current.biller) && !platformKey(result.biller)
+    : current.biller === monidPlatformBiller && result.biller !== monidPlatformBiller;
+  // A metered call never had a ceiling to exceed.
+  if (current.metered) return changedBiller;
   const lostCeiling = !current.monidCeilingLost && result.monidCeilingLost;
   const newHigh = Math.max(result.monidGatewayMax, result.monidVendorMax);
   const pendingOverage =
@@ -462,6 +497,11 @@ function requiresPause(current: Run, result: Run) {
 function remainingPollState(r: Run, outcome: Outcome): Run["monidPollState"] {
   return r.monidPollState === "interrupted" && outcome.actual === null ? "interrupted" : null;
 }
+// What a pending job keeps on hold, and when its platform allows the next check.
+const held = (outcome: Outcome) => ({
+  reserved: outcome.reserved,
+  pollUntil: outcome.retryAfter ? Date.now() + outcome.retryAfter * 1000 : undefined,
+});
 function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
   let row: Run;
   try {
@@ -483,6 +523,7 @@ function finish(db: DrizzleDb, r: Run, outcome: Outcome) {
       .update(runs)
       .set({
         status: pending ? "pending" : "unknown",
+        ...held(outcome),
         ...evidence,
         pauseRevision: requiresPause(r, { ...r, ...evidence }) ? nextPauseRevision : undefined,
       })
@@ -504,16 +545,20 @@ function recordReceipt(db: DrizzleDb, r: Run, outcome: Outcome) {
       if (!["submitting", "pending"].includes(current.status)) return current;
       // A stalled worker must not settle after a newer lookup acquired the lease.
       if (current.pollUntil !== r.pollUntil) return current;
+      const pollCost = current.pollCost + (outcome.pollCost ?? 0);
       const result = tx
         .update(runs)
         .set({
           status: outcome.status,
           completed: final ? Date.now() : null,
           // A verified synchronous charge survives an unreadable provider result.
-          actual: outcome.status === "pending" ? null : outcome.actual,
+          // The charge of the job says nothing about what the checks on it cost.
+          actual: outcome.status === "pending" || outcome.actual === null ? null : outcome.actual + pollCost,
+          pollCost,
           provider: outcome.provider ?? current.provider,
           biller: outcome.biller ?? current.biller,
           remoteId: outcome.remoteId ?? current.remoteId,
+          ...held(outcome),
           ...outcome.monidEvidence,
           monidPollState: remainingPollState(current, outcome),
           output,
@@ -534,6 +579,26 @@ export async function getRun(db: DrizzleDb, runId: string) {
   clean(db);
   const row = find(db, runId);
   if (!row.remoteId || row.status !== "pending") return view(row);
+  if (row.gateway === "treg") {
+    // Checks are normally free. Once one of this job was charged, more of them follow the spending rules.
+    if (row.pollCost) {
+      const { policy, daily, weekly } = budget(db);
+      const spent = [daily, weekly].some(
+        (period) => period.limitUsd !== null && period.spentUsd + period.heldUsd >= period.limitUsd,
+      );
+      if (policy.paused || spent) return view(row);
+    }
+    // Claim the check, so that readers share one. A failed check waits this long too.
+    // recordReceipt then stores when the platform wants the next one.
+    const now = Date.now();
+    const claimed = db
+      .update(runs)
+      .set({ pollUntil: now + 30000 })
+      .where(and(eq(runs.id, runId), eq(runs.status, "pending"), lte(runs.pollUntil, now)))
+      .returning()
+      .get();
+    return claimed ? finish(db, claimed, await lookup(db, claimed)) : view(find(db, runId));
+  }
   if (row.gateway !== "monid") return finish(db, row, await lookup(db, row));
   // Both the dashboard and actions use this database. Claim one lookup per
   // run without holding a transaction over HTTP. GET times out after 10 s.
@@ -572,6 +637,7 @@ async function lookup(db: DrizzleDb, row: Run) {
   if (!row.remoteId) throw new RequestError("Missing remote run ID.");
   const key = credential(db, row.gateway, true, row.revision)!;
   // Check settlement against the original billing route, independent of later catalog refreshes.
-  const entry = { ...current(db, row.routeId), biller: row.biller };
+  const route = current(db, row.routeId);
+  const entry = { ...route, biller: row.biller, upstreamPath: row.target ?? route.upstreamPath };
   return execute(entry, key, {}, row);
 }

@@ -11,17 +11,27 @@ import {
   DialogTitle,
 } from "@rome-os/ui/dialog";
 import { Input } from "@rome-os/ui/input";
+import { Textarea } from "@rome-os/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rome-os/ui/tabs";
 import { LoaderCircle, Play } from "lucide-react";
 import type { Candidate, inspect } from "../lib/catalog";
 import type { call } from "../lib/runs";
-import type { Field, Input as Params } from "../lib/types";
+import {
+  extraCharges,
+  filled,
+  identified,
+  identityNames,
+  purchaseTotal,
+  type Field,
+  type Input as Params,
+} from "../lib/types";
 import { api, useLanguage } from "./helpers";
 import { access, billerText, headings, noteText, providerText } from "./labels";
-import { exampleInput, keepInput, sameInput } from "./result";
+import { keepInput, parseInput, sameInput } from "./result";
 import { ResultView, type RunView } from "./ResultView";
 import {
   ApiError,
+  fits,
   keepOrder,
   previewOrder,
   refused,
@@ -36,6 +46,7 @@ import {
   money,
   Notice,
   Price,
+  Pricing,
   RouteBadge,
   useFirstField,
   useTask,
@@ -73,6 +84,11 @@ export function EndpointDialog({
     [order, setOrder] = useState(restored?.order),
     [approved, setApproved] = useState(restored?.approved),
     [input, setInput] = useState<Params>(order?.input ?? {}),
+    // JSON as typed. The form unmounts while About is open, so keep it here.
+    [drafts, setDrafts] = useState<Record<string, string>>(() =>
+      Object.fromEntries(Object.entries(order?.input ?? {}).map(([name, value]) => [name, shown(value)])),
+    ),
+    [accepted, setAccepted] = useState(false),
     [run, setRun] = useState<RunView>(),
     // What the response on screen was requested with.
     [sent, setSent] = useState<Params>(),
@@ -88,15 +104,28 @@ export function EndpointDialog({
   // Checking an unconfirmed request uses the price and inputs it was approved with, not the latest.
   const priced = (order && approved) || entry;
   const values = order?.input ?? input;
+  const total = purchaseTotal(priced, values);
   // The live inspection replaces what the search result said.
   const availability = detail?.availability ?? e.availability;
   const status = access({ ...e, ...entry, availability }, t);
   const usable = entry.supported && availability !== "catalog_only";
   // An unconfirmed request can always be checked, and its answer stays readable afterwards.
   const runnable = usable || !!order || !!run || task.busy || !!task.error;
+  const loading = !detail && !detailError;
+  // The platform may change something for good, or leaves open whether it does.
+  const risky = entry.detailed && entry.effect !== "read";
   const missing =
-    entry.fields.some((f) => f.required && input[f.name] === undefined) ||
-    (!!entry.identity?.length && !entry.identity.some((k) => input[k] !== undefined));
+    entry.fields.some(
+      (f) => f.required && (f.nonEmpty ? !filled(input[f.name]) : input[f.name] === undefined),
+    ) || !identified(entry.identity, input);
+
+  const unfinished = entry.fields.some(
+    (f) => f.type === "json" && typeof input[f.name] === "string" && /^\s*[[{]/.test(String(input[f.name])),
+  );
+  // Inputs the call cannot go without come first. The rest keep their published order.
+  const rankField = (f: Field) => Number(f.required || !!priced.identity?.flat().includes(f.name));
+  // Nothing can run until its current price and terms are on screen.
+  const blocked = missing || unfinished || !detail || !entry.detailed || !usable || (risky && !accepted);
 
   // The price on screen and the quote that Run submits always come from the latest inspection.
   // A failure removes both, and a slower earlier reply changes neither.
@@ -105,6 +134,7 @@ export function EndpointDialog({
     const current = ++inspection.current;
     const latest = () => open.current && current === inspection.current;
     setDetailError(false);
+    setAccepted(false);
     try {
       const value = await api<Detail>("inspect", { routeId: e.routeId });
       if (latest()) show(value);
@@ -120,6 +150,7 @@ export function EndpointDialog({
     typedFor.current = fields;
     // An unconfirmed order keeps its own copy as it was sent.
     setInput((old) => keepInput(old, before, fields));
+    setDrafts((old) => keepInput(old, before, fields));
     setDetail(value);
   }
   useEffect(() => {
@@ -137,6 +168,7 @@ export function EndpointDialog({
   }, [run, task.error]);
 
   function update(name: string, value: Params[string] | undefined) {
+    setAccepted(false);
     // The last response belongs to the inputs it was sent with. Activity keeps it.
     setRun(undefined);
     setFollowError(false);
@@ -164,6 +196,7 @@ export function EndpointDialog({
   }
   async function follow(result: RunView) {
     setRun(result);
+    setAccepted(false);
     try {
       // Follow a queued job for about two minutes. Activity can pick it up afterwards.
       for (let i = 0; ["submitting", "pending"].includes(result.status) && i < 40 && open.current; i++) {
@@ -234,6 +267,10 @@ export function EndpointDialog({
         approvalOnly: !preview.decision.auto,
         ...(preview.decision.bounded ? { maxCostUsd: preview.entry.priceUsd } : {}),
       };
+      if (!fits(next))
+        throw new Error(
+          t("参数内容过长，请缩短后再运行。", "The inputs are too large. Shorten them and run again."),
+        );
       keepOrder(next, entry.fields, entry);
       setApproved(entry);
       setOrder(next);
@@ -285,28 +322,49 @@ export function EndpointDialog({
                 event.preventDefault();
                 if (task.busy) return;
                 if (order) void task.run(() => place(order));
-                // Nothing can run until its current price and terms are on screen.
-                else if (detail && usable && !missing && availability !== "connect") void start();
+                else if (!blocked && availability !== "connect") void start();
               }}
             >
               <DialogBody className="grid max-h-[55vh] min-w-0 gap-4 pt-1 text-sm">
                 {priced.identity && priced.identity.length > 1 && (
                   <p className="text-muted-foreground">
                     {t("以下任填一项：", "Fill in any one of: ")}
-                    {priced.identity.join(t("、", ", "))}
+                    {identityNames(priced.identity).join(t("、", ", "))}
                   </p>
                 )}
-                {priced.fields.map((f) => (
-                  <Parameter
-                    key={f.name}
-                    field={f}
-                    value={values[f.name]}
-                    example={exampleInput(detail?.schema, f.name)}
-                    // Wait for the live definition. An unconfirmed request can only be checked.
-                    disabled={task.busy || !detail || !!order}
-                    onChange={(value) => update(f.name, value)}
-                  />
-                ))}
+                {[...priced.fields]
+                  .sort((a, b) => rankField(b) - rankField(a))
+                  .map((f) => (
+                    <Parameter
+                      key={f.name}
+                      field={f}
+                      value={values[f.name]}
+                      draft={(order ? shown(values[f.name]) : drafts[f.name]) ?? ""}
+                      onDraft={(text) => setDrafts((old) => ({ ...old, [f.name]: text }))}
+                      changes={priced.effect !== "read"}
+                      // Wait for the live definition. An unconfirmed request can only be checked.
+                      disabled={task.busy || !detail || !!order}
+                      onChange={(value) => update(f.name, value)}
+                    />
+                  ))}
+                {loading && <p className="text-muted-foreground">{t("正在读取参数…", "Loading inputs…")}</p>}
+                {!loading && !entry.detailed && availability === "connect" && (
+                  <p className="text-muted-foreground">
+                    {t("接入平台后才能读取参数。", "Connect the platform to load its inputs.")}
+                  </p>
+                )}
+                {entry.detailed && entry.supported && !entry.fields.length && (
+                  <p className="text-muted-foreground">{t("这个接口不需要参数。", "No inputs needed.")}</p>
+                )}
+                {entry.followUp && (
+                  <p className="text-muted-foreground">
+                    {t(
+                      "这个接口只返回任务凭证。完成后要用 treg 的另一个接口领取结果。API Hub 不一定能运行它，可能要到 treg 里领取：",
+                      "This endpoint returns a task receipt. Fetch the result afterwards with another treg tool. API Hub may not be able to run it, so you may need treg itself: ",
+                    )}
+                    <code className="break-all">{entry.followUp}</code>
+                  </p>
+                )}
                 <div ref={outcome} className="grid min-w-0 gap-4 empty:hidden">
                   <Notice task={task} />
                   {unread}
@@ -361,11 +419,42 @@ export function EndpointDialog({
                   )}
                 </div>
               </DialogBody>
+              {extraCharges(priced.limitations).map((note) => (
+                <p key={note} className="mx-6 mt-3 text-sm">
+                  {noteText(note, t)}
+                </p>
+              ))}
+              {risky && entry.supported && (
+                <label className="mx-6 mt-3 flex items-start gap-2 rounded-lg border p-3 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={accepted}
+                    disabled={task.busy || !detail || !!order}
+                    onChange={(event) => setAccepted(event.target.checked)}
+                  />
+                  <span>
+                    {entry.effect === "write"
+                      ? t(
+                          "这个接口会写入、发送或删除内容，可能无法撤销。我确认要运行。",
+                          "This endpoint writes, sends or deletes something and may be irreversible. Run it.",
+                        )
+                      : t(
+                          "平台没有说明这个接口是否会修改数据。我确认要运行。",
+                          "The platform does not say whether this endpoint changes data. Run it.",
+                        )}
+                  </span>
+                </label>
+              )}
               <DialogFooter className="flex-wrap pt-4">
                 <span className="mr-auto text-sm">
                   {detailError && priced === entry ? (
                     t("价格待重新读取", "Price not available")
-                  ) : priced.priceUsd !== null && priced.unit === "call" ? (
+                  ) : total ? (
+                    <span className="font-medium tabular-nums">
+                      {t("预计扣费 ", "Estimated cost ") + money(total)}
+                    </span>
+                  ) : priced.priceUsd !== null && priced.unit === "call" && !priced.startingPrice ? (
                     <span className="font-medium tabular-nums">
                       {t("预计扣费 ", "Estimated cost ") + money(priced.priceUsd)}
                     </span>
@@ -382,7 +471,7 @@ export function EndpointDialog({
                     <Button
                       type="submit"
                       variant={run && !order ? "outline" : "default"}
-                      disabled={task.busy || (!order && (!detail || !usable || missing))}
+                      disabled={task.busy || (!order && blocked)}
                     >
                       {task.busy ? <LoaderCircle className="animate-spin" /> : <Play />}
                       {task.busy
@@ -433,6 +522,7 @@ export function EndpointDialog({
                 ))}
               </ul>
             )}
+            {!entry.fixed && <Pricing rule={detail?.pricing} />}
             <div className="grid min-w-0 gap-2">
               <span className="font-medium">{t("参数定义", "Input schema")}</span>
               {detail || detailError ? (
@@ -455,25 +545,49 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
     </>
   );
 }
+const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 function Parameter({
   field: f,
   value,
-  example,
-  disabled,
+  draft,
+  onDraft,
+  changes,
+  disabled: locked,
   onChange,
 }: {
   field: Field;
   value: Params[string] | undefined;
-  example?: string;
+  draft: string;
+  onDraft: (text: string) => void;
+  // Whether the call may change something.
+  changes: boolean;
   disabled: boolean;
   onChange: (value: Params[string] | undefined) => void;
 }) {
   const t = useLanguage();
+  const disabled = locked || (value === null && f.type !== "json");
   const choices = f.enum ?? (f.type === "boolean" ? [true, false] : undefined);
-  return (
-    <label className="grid gap-1.5">
+  // A single-line input would drop the line breaks of a message or a file.
+  const multiline =
+    f.type === "string" &&
+    f.in === "body" &&
+    (f.maxLength ?? Infinity) > 100 &&
+    !/(?:url|uri|link|id|email|domain)s?$/i.test(f.key ?? f.name);
+  const hint =
+    f.default !== undefined
+      ? t("默认 ", "Default ") + shown(f.default)
+      : f.example !== undefined
+        ? t("例如 ", "e.g. ") + shown(f.example)
+        : undefined;
+  // Leaving an optional input empty omits it. For a call that only reads, that means the same as null,
+  // unless there is a default. In a change, null can clear what is stored.
+  const clearable =
+    f.nullable && f.type !== "json" && (f.required || changes || (f.default ?? null) !== null);
+  const control = (
+    <label className="grid min-w-0 gap-1.5">
       <span className="flex flex-wrap items-baseline gap-x-2">
-        <code className="font-medium">{f.name}</code>
+        <code className="break-all font-medium">{f.name}</code>
+        {f.type === "json" && <span className="text-xs text-muted-foreground">JSON</span>}
         {!f.required && <span className="text-xs text-muted-foreground">{t("选填", "Optional")}</span>}
       </span>
       {choices ? (
@@ -483,19 +597,42 @@ function Parameter({
           value={String(value ?? "")}
           onChange={(ev) => onChange(choices.find((v) => String(v) === ev.target.value))}
         >
-          <option value="">—</option>
+          <option value="">{hint ?? "—"}</option>
           {choices.map((v) => (
             <option key={String(v)} value={String(v)}>
               {String(v)}
             </option>
           ))}
         </select>
+      ) : f.type === "json" ? (
+        // Nested values are edited as text. Anything that is not JSON is sent as plain text.
+        <Textarea
+          className="font-mono text-xs"
+          disabled={disabled}
+          placeholder={hint}
+          value={draft}
+          onChange={(ev) => {
+            const text = ev.target.value;
+            onDraft(text);
+            const parsed = text.trim() ? parseInput(text) : undefined;
+            onChange(parsed === null && !f.nullable ? undefined : parsed);
+          }}
+        />
+      ) : multiline ? (
+        <Textarea
+          rows={1}
+          className="min-h-[var(--control-h-md)]"
+          disabled={disabled}
+          placeholder={hint}
+          value={String(value ?? "")}
+          onChange={(ev) => onChange(ev.target.value || undefined)}
+        />
       ) : (
         <Input
           disabled={disabled}
           type={f.type === "string" ? "text" : "number"}
           step={f.type === "number" ? "any" : undefined}
-          placeholder={example && t("例如 ", "e.g. ") + example}
+          placeholder={hint}
           value={String(value ?? "")}
           onChange={(ev) =>
             onChange(
@@ -504,7 +641,27 @@ function Parameter({
           }
         />
       )}
-      {f.description && <span className="text-xs text-muted-foreground">{f.description}</span>}
+      {f.type === "json" && typeof value === "string" && /^\s*[[{]/.test(value) && (
+        <span role="alert" className="text-xs text-destructive">
+          {t("JSON 格式不完整。", "This JSON is incomplete.")}
+        </span>
+      )}
+      {f.description && <span className="break-words text-xs text-muted-foreground">{f.description}</span>}
     </label>
+  );
+  if (!clearable) return control;
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      {control}
+      <label className="flex items-center gap-2 text-xs">
+        <input
+          type="checkbox"
+          disabled={locked}
+          checked={value === null}
+          onChange={(ev) => onChange(ev.target.checked ? null : undefined)}
+        />
+        {t("提交空值 null（通常表示清除）", "Send null, which usually clears the setting")}
+      </label>
+    </div>
   );
 }

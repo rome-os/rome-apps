@@ -6,9 +6,10 @@ import { Clock3, Info } from "lucide-react";
 import type { budget } from "../lib/budget";
 import type { history } from "../lib/runs";
 import type { Translate } from "./helpers";
+import { extraCharges } from "../lib/types";
 import { money, price, reason, requestRef } from "../lib/approval-text";
 import { billerText, noteText, providerText } from "./labels";
-import { dialogClass, RouteBadge } from "./shared";
+import { dialogClass, Pricing, RouteBadge } from "./shared";
 
 type Pending = ReturnType<typeof history>["pending"][number];
 
@@ -52,6 +53,9 @@ export function ApprovalCard({
         <Info className="mt-0.5 shrink-0 text-muted-foreground" size={15} aria-hidden="true" />
         <div>
           <p>{reason(r, t)}</p>
+          {extraCharges(r.limitations).map((note) => (
+            <p key={note}>{noteText(note, t)}</p>
+          ))}
           {remaining.length > 0 && (
             <p className="text-xs text-muted-foreground">
               {t("批准后可用", "After approval")} · {remaining.join(" · ")}
@@ -70,7 +74,7 @@ export function ApprovalCard({
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1" key={name}>
                   <dt className="break-all">{name}</dt>
                   <dd className="min-w-0 flex-1 basis-32 whitespace-pre-wrap break-all font-mono text-foreground">
-                    <bdi>{String(value)}</bdi>
+                    <bdi>{typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</bdi>
                   </dd>
                 </div>
               ))}
@@ -90,6 +94,7 @@ export function ApprovalCard({
             {r.limitations.map((line, i) => (
               <p key={i}>{noteText(line, t)}</p>
             ))}
+            <Pricing rule={r.pricing} />
           </DialogBody>
         </Dialog>
       )}
