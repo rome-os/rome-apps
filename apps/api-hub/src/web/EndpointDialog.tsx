@@ -72,7 +72,8 @@ export function EndpointDialog({
     task = useTask();
   const [detail, setDetail] = useState<Detail>(),
     [detailError, setDetailError] = useState(false),
-    [order, setOrder] = useState(() => unresolvedOrder<Order>(e.routeId)),
+    [restored] = useState(() => unresolvedOrder<Order>(e.routeId)),
+    [order, setOrder] = useState(restored?.order),
     [input, setInput] = useState<Params>(order?.input ?? {}),
     // JSON as typed. The form unmounts while About is open, so keep it here.
     [drafts, setDrafts] = useState<Record<string, string>>(() =>
@@ -113,8 +114,8 @@ export function EndpointDialog({
         if (!open.current) return;
         // Only a restored order has values yet. Its own copy stays as it was sent.
         const { fields } = value.entry;
-        setInput((old) => keepInput(old, fields, fields));
-        setDrafts((old) => keepInput(old, fields, fields));
+        setInput((old) => keepInput(old, restored?.fields ?? [], fields));
+        setDrafts((old) => keepInput(old, restored?.fields ?? [], fields));
         setDetail(value);
       },
       () => open.current && setDetailError(true),
@@ -140,7 +141,7 @@ export function EndpointDialog({
     });
   }
   function settle(done: Order) {
-    settleOrder(done);
+    settleOrder(done, open.current);
     setOrder(undefined);
   }
   // Show the current terms again. Until they are on screen, no order can match them.
@@ -234,7 +235,7 @@ export function EndpointDialog({
         throw new Error(
           t("参数内容过长，请缩短后再运行。", "The inputs are too large. Shorten them and run again."),
         );
-      keepOrder(next);
+      keepOrder(next, entry.fields);
       setOrder(next);
       await place(next);
     });

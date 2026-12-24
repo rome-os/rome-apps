@@ -147,15 +147,18 @@ test("a preview that returns to a closed dialog goes no further", async () => {
   expect(history(db()).recent).toEqual([]);
 });
 
-test("an unconfirmed order outlives the dialog until it is settled", () => {
+test("an unconfirmed order outlives the dialog until an open one settles it", () => {
   const first = { routeId: "treg:a.b", requestId: "one" };
-  keepOrder(first);
-  expect(unresolvedOrder("treg:a.b")).toBe(first);
+  const fields = [{ name: "video_id", in: "body", type: "string", required: true }] as Field[];
+  keepOrder(first, fields);
+  expect(unresolvedOrder("treg:a.b")).toEqual({ order: first, fields });
   expect(unresolvedOrder("treg:a.c")).toBeUndefined();
   // A late answer to an older order leaves the current one alone.
-  settleOrder({ ...first, requestId: "older" });
-  expect(unresolvedOrder("treg:a.b")).toBe(first);
-  settleOrder(first);
+  settleOrder({ ...first, requestId: "older" }, true);
+  // So does an answer that reaches a dialog closed in the meantime.
+  settleOrder(first, false);
+  expect(unresolvedOrder("treg:a.b")?.order).toBe(first);
+  settleOrder(first, true);
   expect(unresolvedOrder("treg:a.b")).toBeUndefined();
 });
 
@@ -399,4 +402,6 @@ test("a changed input definition drops the value typed for the old one", () => {
   const values = { payload: "hidden", title: "kept", cursor: "x" };
   expect(keepInput(values, before, after)).toEqual({ title: "kept" });
   expect(keepInput(values, before, before)).toEqual(values);
+  const choice = [field("title", "string", { enum: ["a", "b"] })];
+  expect(keepInput(values, before, choice)).toEqual({});
 });

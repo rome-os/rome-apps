@@ -1,4 +1,4 @@
-import { maxRequestBytes } from "../lib/types";
+import { maxRequestBytes, type Field } from "../lib/types";
 import type { RunView } from "./ResultView";
 
 export class ApiError extends Error {
@@ -13,14 +13,18 @@ export class ApiError extends Error {
 }
 // Orders whose outcome is not known yet, by route. They outlive the dialog that placed them,
 // so opening the endpoint again checks the same request instead of placing another.
-const unresolved = new Map<string, { requestId: string }>();
-export const unresolvedOrder = <T extends { requestId: string }>(routeId: string) =>
-  unresolved.get(routeId) as T | undefined;
-export function keepOrder(order: { routeId: string; requestId: string }) {
-  unresolved.set(order.routeId, order);
+// The input definitions they were filled in for are kept too.
+type Unresolved = { order: { routeId: string; requestId: string }; fields: Field[] };
+const unresolved = new Map<string, Unresolved>();
+export const unresolvedOrder = <T extends Unresolved["order"]>(routeId: string) =>
+  unresolved.get(routeId) as { order: T; fields: Field[] } | undefined;
+export function keepOrder(order: Unresolved["order"], fields: Field[]) {
+  unresolved.set(order.routeId, { order, fields });
 }
-export function settleOrder({ routeId, requestId }: { routeId: string; requestId: string }) {
-  if (unresolved.get(routeId)?.requestId === requestId) unresolved.delete(routeId);
+// A closed dialog cannot show the outcome, and a reopened one may be checking the same order.
+// Only an open dialog may forget it.
+export function settleOrder({ routeId, requestId }: Unresolved["order"], isOpen: boolean) {
+  if (isOpen && unresolved.get(routeId)?.order.requestId === requestId) unresolved.delete(routeId);
 }
 
 type Api = <T>(path: string, args?: unknown) => Promise<T>;

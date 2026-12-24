@@ -33,8 +33,8 @@ export function unsupportedText(e: Pick<Candidate, "unsupportedReason">, t: Tran
     return t("平台已停用或下架这个接口。", "The platform has retired or disabled this endpoint.");
   if (e.unsupportedReason === "output")
     return t(
-      "这个接口直接返回文件内容，目前不支持。",
-      "This endpoint returns a file instead of JSON, which is not supported.",
+      "这个接口直接返回文件内容，API Hub 还不能完整保存，所以不支持。",
+      "This endpoint returns the content of a file, which API Hub cannot keep in full yet.",
     );
   if (e.unsupportedReason === "files")
     return t(

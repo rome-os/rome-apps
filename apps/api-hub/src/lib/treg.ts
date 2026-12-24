@@ -142,15 +142,19 @@ export function treg(value: unknown): Endpoint {
   const named = fields
     .filter((f) => !f.required && /^identity(?:;|$)/.test(f.description ?? ""))
     .map((f) => f.name);
-  const identity = named.length ? named : undefined;
+  // A single way to name the subject is simply a required input.
+  const sole = named.length === 1 && fields.find((f) => f.name === named[0]);
+  if (sole) sole.required = true;
+  const identity = named.length > 1 ? named : undefined;
   const bodyType = text(input.bodyType);
   const unsupportedReason =
     text(r.status) || r.superseded_by
       ? ("retired" as const)
       : bodyType === "multipart"
         ? ("files" as const)
-        : // Only the summary says that a tool answers with a file instead of JSON.
-          /\bbinary\b/i.test(text(r.summary))
+        : // Only the summary says that a tool answers with a file, or with one encoded inside JSON.
+          // API Hub keeps the first part of a large result, which would leave a broken file.
+          /\bbinary\b|\breturns?\b[^.;]*\bbase64\b/i.test(text(r.summary))
           ? ("output" as const)
           : !method ||
               (bodyType && bodyType !== "json") ||

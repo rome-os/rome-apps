@@ -30,7 +30,7 @@ Labels in **Explore** describe the route as it stands for you:
 | Ready | The platform is connected and the budget allows the call. |
 | Connect … | The platform has no active key. |
 | Blocked by budget | The current spending policy refuses the call. |
-| Unavailable | The platform retired the endpoint, publishes no inputs that API Hub can read and send, needs a file upload, or returns a file instead of JSON. **About** says which. |
+| Unavailable | The platform retired the endpoint, publishes no inputs that API Hub can read and send, needs a file upload, or returns the content of a file, also as base64. **About** says which. |
 
 A badge such as **treg & TikHub** names the gateway account first, then the service behind it when it is known and different. Hover over it to see who bills you and who provides the service. Names, descriptions and parameters come from the platform catalogs as published.
 

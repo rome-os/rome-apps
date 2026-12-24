@@ -970,7 +970,10 @@ test("a pending treg job holds the amount treg reserved", async () => {
 
 test("a treg tool that answers with a file says so", () => {
   const summary = "Retrieve the generated binary video content after a task completes.";
-  expect(treg({ ...listTool, summary }).unsupportedReason).toBe("output");
+  const reason = (text: string) => treg({ ...listTool, summary: text }).unsupportedReason;
+  expect(reason(summary)).toBe("output");
+  expect(reason("Make an image from a prompt; the image returns inline as base64.")).toBe("output");
+  expect(reason("Match hashed emails (uid2 base64). Returns the audience size.")).toBeUndefined();
 });
 
 test("an order that outgrows the request limit is caught before it is sent", () => {
@@ -978,4 +981,16 @@ test("an order that outgrows the request limit is caught before it is sent", () 
   expect(fits(order(60000))).toBe(true);
   expect(fits(order(65520))).toBe(false);
   expect(fits({ input: { text: "汉".repeat(30000) } })).toBe(false);
+});
+
+test("the only way to name the subject of a routed tool is required", () => {
+  const email = { type: "string", required: false, note: "identity" };
+  const tool = { ...listTool, id: "treg.people.email.verify", provider: "treg", kind: "routed" };
+  const entry = treg({ ...tool, input: { bodyType: "json", body: { email } } });
+  expect(entry.fields).toMatchObject([{ name: "email", required: true }]);
+  expect(entry.identity).toBeUndefined();
+  const check = (input: Input) => () => validate(entry.fields, entry.identity, input);
+  expect(check({})).toThrow(/email/);
+  expect(check({ email: "" })).toThrow(/email/);
+  expect(check({ email: "someone@example.com" })).not.toThrow();
 });

@@ -3222,8 +3222,9 @@ test("treg reads exclusive integer limits and interchangeable identity inputs", 
     url: { ...routed.input.body.url, format: "url", note: "identity", example: "https://douyin.com/" },
   };
   const route = treg({ ...routed, input: { ...routed.input, body } });
-  expect(route.identity).toEqual(["url"]);
-  expect(() => validate(route.fields, route.identity, { video_id: "1" })).toThrow(/one of/);
+  expect(route.identity).toBeUndefined();
+  expect(route.fields.find((f) => f.name === "url")?.required).toBe(true);
+  expect(() => validate(route.fields, route.identity, { video_id: "1" })).toThrow(/parameter url/);
 });
 
 test.each([
