@@ -1911,3 +1911,11 @@ test("a default that is too long to show still changes the terms", () => {
   expect(digest(long).schemaDigest).not.toBe(digest(long + "y").schemaDigest);
   expect(digest("short")).not.toHaveProperty("schemaDigest");
 });
+
+test("exclusive bounds apply to numbers that are not integers", () => {
+  const spec = { type: "number", exclusiveMinimum: 1, exclusiveMaximum: 10 };
+  const fields = [readField("guidance_scale", spec, "body", true)];
+  const check = (guidance_scale: number) => () => validate(fields, undefined, { guidance_scale });
+  for (const value of [0, 1, 10, 11]) expect(check(value)).toThrow(/guidance_scale/);
+  for (const value of [1.5, 9.99]) expect(check(value)).not.toThrow();
+});

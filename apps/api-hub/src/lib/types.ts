@@ -23,6 +23,9 @@ export type Field = {
   enum?: (string | number | boolean)[];
   minimum?: number;
   maximum?: number;
+  // The value must be strictly above or below these.
+  above?: number;
+  below?: number;
   minLength?: number;
   maxLength?: number;
 };

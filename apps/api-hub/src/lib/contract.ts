@@ -114,6 +114,9 @@ export function readField(
     if (type === "integer") {
       if (above !== undefined) field.minimum = Math.max(field.minimum ?? -Infinity, Math.floor(above) + 1);
       if (below !== undefined) field.maximum = Math.min(field.maximum ?? Infinity, Math.ceil(below) - 1);
+    } else {
+      field.above = above;
+      field.below = below;
     }
   }
   for (const key of Object.keys(field) as (keyof Field)[]) if (field[key] === undefined) delete field[key];
@@ -226,6 +229,7 @@ export function validate(fields: Field[], identity: Identity | undefined, input:
       (f.nonEmpty && !filled(v)) ||
       (f.enum && !f.enum.includes(v as string)) ||
       (typeof v === "number" && (v < (f.minimum ?? -Infinity) || v > (f.maximum ?? Infinity))) ||
+      (typeof v === "number" && (v <= (f.above ?? -Infinity) || v >= (f.below ?? Infinity))) ||
       (typeof v === "string" && f.type === "string" && !withinLength(v, f.minLength, f.maxLength))
     )
       throw new RequestError("Missing or invalid parameter " + f.name);
