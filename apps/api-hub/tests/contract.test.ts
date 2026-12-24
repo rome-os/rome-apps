@@ -994,3 +994,28 @@ test("the only way to name the subject of a routed tool is required", () => {
   expect(check({ email: "" })).toThrow(/email/);
   expect(check({ email: "someone@example.com" })).not.toThrow();
 });
+
+test("fal models that leave something behind are not declared reads", () => {
+  const effect = (endpoint_id: string, category = "image-to-image") =>
+    fal({ endpoint_id, metadata: { category } }).effect;
+  for (const id of ["mureka/api/files/upload", "fal-ai/kling-video/create-voice", "acme/voice-clone"])
+    expect(effect(id)).toBe("unknown");
+  expect(effect("acme/lora", "training")).toBe("unknown");
+  for (const id of ["fal-ai/flux/schnell", "acme/background/remove"]) expect(effect(id)).toBe("read");
+});
+
+test("fal results are always requested as links", async () => {
+  const inspected = async (sync_mode: object) => {
+    const model = alias("/one/model");
+    Object.assign(model.openapi.components.schemas.In.properties, { sync_mode });
+    reply({ models: [model] });
+    return (await inspectFal(fal(model))).entry;
+  };
+  const optional = await inspected({ type: "boolean", default: false });
+  expect(optional.fields.map((f) => f.name)).not.toContain("sync_mode");
+  expect(() => validate(optional.fields, undefined, { sync_mode: true })).toThrow(/sync_mode/);
+  const forced = await inspected({ type: "boolean", default: true });
+  expect(() => validate(forced.fields, undefined, {})).toThrow(/sync_mode/);
+  expect(() => validate(forced.fields, undefined, { sync_mode: true })).toThrow(/sync_mode/);
+  expect(() => validate(forced.fields, undefined, { sync_mode: false })).not.toThrow();
+});

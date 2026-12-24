@@ -11,7 +11,7 @@ import {
   text,
 } from "./common.js";
 import { expand, objectFields, split } from "./contract.js";
-import type { Endpoint, Input, Outcome } from "./types.js";
+import type { Endpoint, Field, Input, Outcome } from "./types.js";
 import { query, request, UpstreamError } from "./http.js";
 
 export function fal(value: unknown): Endpoint {
@@ -51,8 +51,12 @@ export function fal(value: unknown): Endpoint {
     description: text(meta.description) || "No summary supplied by fal.",
     fields: [],
     detailed: false,
-    // A model only returns its output. It does not change anything elsewhere.
-    effect: "read",
+    // A model only returns its output. Some also leave a file, voice or trained model behind.
+    effect:
+      category === "training" ||
+      /(?:^|[/_-])(?:create|upload|clone|trainer|training|voice-design)(?:[/_-]|$)/.test(nativeId)
+        ? "unknown"
+        : "read",
     supported: !unsupportedReason,
     unsupportedReason,
     priceUsd: null,
@@ -117,6 +121,16 @@ function submission(open: Record<string, unknown>) {
   const body = record(record(record(methods).post).requestBody);
   return { path, schema: record(record(record(body.content)["application/json"]).schema) };
 }
+// fal's sync_mode returns the file inside the response and keeps no copy. API Hub stores only
+// the first part of a large result, so always ask for a link instead.
+const linked = (fields: Field[]) =>
+  fields.flatMap((f) =>
+    f.name !== "sync_mode"
+      ? [f]
+      : f.required || f.default === true
+        ? [{ ...f, required: true, enum: [false] }]
+        : [],
+  );
 export async function inspectFal(e: Endpoint, key?: string, priced = true) {
   const { row } = await request(
     "fal",
@@ -132,7 +146,7 @@ export async function inspectFal(e: Endpoint, key?: string, priced = true) {
   const fields = Object.keys(schema).length ? objectFields(schema, "body", open) : null;
   entry.detailed = true;
   entry.upstreamPath = post?.path;
-  entry.fields = fields ?? [];
+  entry.fields = linked(fields ?? []);
   if (!fields && !entry.unsupportedReason)
     Object.assign(entry, { supported: false, unsupportedReason: "inputs" });
   let pricing: FalPrice["published"] | null = null;

@@ -40,7 +40,7 @@ API Hub maintains one adapter per platform and no list of endpoints. Every endpo
 
 | Platform | Inputs | Price | Effect |
 | --- | --- | --- | --- |
-| fal | OpenAPI schema of the model | Account unit price | Generates output only |
+| fal | OpenAPI schema of the model | Account unit price | Reads, unless the model is named or listed as creating, uploading, cloning or training something |
 | Monid | JSON Schema from an authenticated inspection | Published price, if it is a single rate | HTTP method and name. A POST stays unknown |
 | treg | Input definitions in the catalog | Published cost | Tool kind, scope and HTTP method |
 
