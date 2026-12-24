@@ -290,6 +290,18 @@ test("a platform that was down is asked again for a synonym once it recovers", a
   expect(platforms(await find())).toEqual(["monid", "treg"]);
   expect(fetcher.mock.calls.length).toBe(before);
 });
+test("a synonym that narrows a lookup too far falls back to the known words", async () => {
+  const listing = { ...contract, endpoint: "/youtube-subtitles", description: "YouTube subtitles" };
+  // This catalog wants every word to match.
+  fetcher.mockImplementation(async (url: string) => {
+    const q = new URL(url).searchParams.get("q");
+    return Response.json({ items: q === "youtube" ? [listing] : [], cursor: null, results: [], models: [] });
+  });
+  const query = searchSchema.parse({ query: "youtube subtitles", filters: { gateway: "monid" } });
+  expect((await search(db(), query, decisions(db()))).results).toHaveLength(1);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect((await search(db(), query, decisions(db()))).results).toHaveLength(1);
+});
 test("an old synonym match does not stop a new lookup", async () => {
   const listing = (name: string) =>
     monid({ ...contract, endpoint: "/" + name, displayName: name, description: "Transcript" });
