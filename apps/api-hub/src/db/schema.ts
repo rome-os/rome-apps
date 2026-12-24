@@ -23,6 +23,13 @@ export const accounts = sqliteTable("api_hub__accounts", {
   encrypted: text("encrypted"),
   revision: text("revision").notNull(),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  // Identifies the last change of any kind. The revision above changes only with the key.
+  change: text("change"),
+});
+// Requests that the dashboard was told were never sent. They must stay that way if they arrive late.
+export const refusals = sqliteTable("api_hub__refusals", {
+  requestId: text("request_id").primaryKey(),
+  created: integer("created").notNull(),
 });
 export const sync = sqliteTable("api_hub__sync", {
   gateway: text("gateway").primaryKey().$type<Gateway>(),
@@ -60,7 +67,9 @@ export const runs = sqliteTable(
     monidCeilingLost: integer("monid_ceiling_lost", { mode: "boolean" }).notNull().default(false),
     monidGatewayMax: integer("monid_gateway_max").notNull().default(0),
     monidVendorMax: integer("monid_vendor_max").notNull().default(0),
-    monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" }).notNull().default(false),
+    monidWorkspaceMayCharge: integer("monid_workspace_may_charge", { mode: "boolean" })
+      .notNull()
+      .default(false),
     approval: text("approval"),
     output: text("output"),
   },

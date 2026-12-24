@@ -24,26 +24,30 @@ export function setAccount(
   gateway: Gateway,
   key: string | null | undefined,
   enabled: boolean,
-  // What the caller saw. A request that was delayed must not undo a newer change.
-  expected?: { revision: string | null; enabled: boolean },
+  // Names this change, and the last one the caller saw. A delayed request must not undo a newer change.
+  { id = randomUUID(), after }: { id?: string; after?: string | null } = {},
 ) {
   const values = {
     revision: randomUUID(),
     encrypted: key ? seal(masterKey(), gateway, key) : null,
     enabled,
+    change: id,
   };
   // A toggle must never write back a credential that another connection removed or rotated.
   const write = (to: Pick<DrizzleDb, "insert">) =>
     to
       .insert(accounts)
       .values({ gateway, ...values })
-      .onConflictDoUpdate({ target: accounts.gateway, set: key === undefined ? { enabled } : values })
+      .onConflictDoUpdate({
+        target: accounts.gateway,
+        set: key === undefined ? { enabled, change: id } : values,
+      })
       .run();
-  if (!expected) return void write(db);
+  if (after === undefined) return void write(db);
   db.transaction(
     (tx) => {
       const now = tx.select().from(accounts).where(eq(accounts.gateway, gateway)).get();
-      if ((now?.revision ?? null) !== expected.revision || (now?.enabled ?? true) !== expected.enabled)
+      if ((now?.change ?? null) !== after)
         throw new RequestError("This connection changed in the meantime. Review it and try again.", 409);
       write(tx);
     },

@@ -117,9 +117,11 @@ test("replacing the key needs a new look at the terms", async () => {
   expect(error).toMatchObject({ status: 409 });
   expect(refused(error)).toBe(true);
   expect(sent).toBe(0);
-  expect(await submitOrder(api, await order())).toMatchObject({ status: "ok" });
+  expect(await submitOrder(api, { ...(await order()), requestId: "order-2" })).toMatchObject({
+    status: "ok",
+  });
   // A stored run is still found after the key changed.
-  const stored = await order();
+  const stored = { ...(await order()), requestId: "order-2" };
   setAccount(db(), "treg", "third-provider-test-only", true);
   expect(await submitOrder(api, { ...stored })).toMatchObject({ status: "ok" });
   expect(sent).toBe(1);
@@ -504,4 +506,19 @@ test("inputs are the same in any order", () => {
   expect(sameInput({ a: 1, b: [2] }, { b: [2], a: 1 })).toBe(true);
   expect(sameInput({ a: 1 }, { a: 2 })).toBe(false);
   expect(sameInput({ a: 1 }, {})).toBe(false);
+});
+
+test("a request that was reported as unsent is refused if it arrives later", async () => {
+  const delayed = await order();
+  // The first delivery is stuck. The check is refused because the platform cannot be read.
+  onInspect = () => {
+    throw new Error("offline");
+  };
+  expect(refused(await submitOrder(api, delayed).catch((e: unknown) => e))).toBe(true);
+  onInspect = undefined;
+  expect(await submitOrder(api, { ...delayed, requestId: "order-2" })).toMatchObject({ status: "ok" });
+  const late = await api("call", { ...delayed, dryRun: false }).catch((e: unknown) => e);
+  expect(late).toMatchObject({ status: 409, unsent: true });
+  expect(sent).toBe(1);
+  expect(history(db()).recent).toHaveLength(1);
 });

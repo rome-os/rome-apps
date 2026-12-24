@@ -13,7 +13,7 @@ import {
   resolveApproval,
   retire,
   settle,
-  unsent,
+  refuse,
 } from "../lib/runs.js";
 import { waitingForRome } from "../lib/approvals.js";
 import { gateways } from "../lib/types.js";
@@ -63,7 +63,7 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
             try {
               return Response.json(await call(db, order, "ui"));
             } catch (e) {
-              if (!order.requestId || !unsent(db, order.requestId)) throw e;
+              if (order.dryRun || !order.requestId || !refuse(db, order.requestId)) throw e;
               const status = e instanceof RequestError ? e.status : 500;
               return Response.json({ error: message(e), unsent: true }, { status });
             }
@@ -76,12 +76,11 @@ export function createApiHandler(ctx: RomeAppContext): RomeAppApiHandler {
                 gateway,
                 key: secret.nullable().optional(),
                 enabled: z.boolean(),
-                expected: z
-                  .strictObject({ revision: z.string().nullable(), enabled: z.boolean() })
-                  .optional(),
+                id: id.optional(),
+                after: z.string().nullable().optional(),
               })
               .parse(args);
-            setAccount(db, v.gateway, v.key, v.enabled, v.expected);
+            setAccount(db, v.gateway, v.key, v.enabled, { id: v.id, after: v.after });
             if (v.key && v.enabled)
               await ctx.runAction("api-hub:sync", {}, { detached: true }).catch(() => undefined);
             break;

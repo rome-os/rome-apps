@@ -5,12 +5,12 @@ import { answered, change, type Change, type Write } from "../src/web/writes";
 type Row = Parameters<typeof answered>[1];
 // A dashboard with one connection. `server` is the truth, `shown` what the page last read.
 function page() {
-  const server = { gateway: "treg", configured: true, enabled: true, revision: "A" } as Row;
+  const server = { gateway: "treg", configured: true, enabled: true, revision: "A", change: "0" } as Row;
   let shown = { ...server },
     write: Write = { busy: false };
   const p = {
     server,
-    sent: [] as object[],
+    sent: [] as { id: string }[],
     offline: false,
     get write() {
       return write;
@@ -29,6 +29,7 @@ function page() {
         send: async (body) => {
           p.sent.push(body);
           send();
+          server.change = body.id;
         },
         read: p.read,
         t: (_, en) => en,
@@ -49,8 +50,28 @@ test("a toggle keeps the warning about an unconfirmed key", async () => {
   for (const enabled of [false, true]) await p.save({ enabled }, () => (p.server.enabled = enabled));
   expect(p.write.key?.error).toMatch(/key change/);
   expect(p.write.toggle).toBeUndefined();
+  await p.save({ key: "c", enabled: true }, () => undefined);
+  expect(p.write).toEqual({ busy: false });
+});
+
+test("a lost key is confirmed only by its own arrival", async () => {
+  const p = page();
+  await expect(p.save({ key: "b", enabled: true }, dropped)).rejects.toThrow(/key change/);
+  // The delayed B arrives just before C is sent and lost.
+  const lost = p.save({ key: "c", enabled: true }, () => {
+    p.server.change = p.sent[0]!.id;
+    p.server.revision = "B";
+    dropped();
+  });
+  await expect(lost).rejects.toThrow(/key change/);
+  expect(p.write.key?.error).toMatch(/key change/);
+});
+
+test("a delayed key that arrives after all clears its warning", async () => {
+  const p = page();
+  await expect(p.save({ key: "b", enabled: true }, dropped)).rejects.toThrow(/key change/);
   // The delayed request arrives after all.
-  p.server.revision = "B";
+  p.server.change = p.sent[0]!.id;
   await p.read();
   expect(p.write).toEqual({ busy: false });
 });
@@ -99,8 +120,7 @@ test("removing a key keeps the current enabled state, and each change says what 
   p.offline = false;
   // The page still shows the connection as enabled.
   await p.save({ key: null, enabled: true }, () => (p.server.revision = "B"));
-  expect(p.sent).toEqual([
-    { enabled: false, expected: { revision: "A", enabled: true } },
-    { key: null, enabled: false, expected: { revision: "A", enabled: false } },
-  ]);
+  const [first, second] = p.sent;
+  expect(first).toEqual({ enabled: false, id: expect.any(String), after: "0" });
+  expect(second).toEqual({ key: null, enabled: false, id: expect.any(String), after: first!.id });
 });
