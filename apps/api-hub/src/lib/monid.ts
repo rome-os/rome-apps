@@ -283,7 +283,12 @@ export async function inspectMonid(e: Endpoint, key: string, fresh = true) {
       /\bmetered usage\b|\bbilled for storage\b|\bbilled per (?:second|minute|hour) of\b|\brent a\b|\brenews monthly\b/i.test(
         about,
       ) ||
-      recurring.test(about));
+      recurring.test(about) ||
+      // Whatever it makes can keep costing money, unless the call says that it does not.
+      (/(?:^|[/_-])(?:create|provision|clone|register)(?:[/_-]|$)/i.test(entry.upstreamPath ?? "") &&
+        !/\bfree to hold\b|\bno (?:rent|ongoing|recurring|further) (?:charges?|costs?|fees?)\b/i.test(
+          texts,
+        )));
   // Or miss the whole resource, or its rates. The call's own texts can still say that it keeps costing.
   // A plain lookup only mentions such charges.
   const metered =

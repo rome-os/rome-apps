@@ -16,17 +16,21 @@ const basic = ["string", "integer", "number", "boolean"];
 const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 const describeLimit = 8000;
 
+// Only local references. Never fetch a schema address supplied by a listing.
+function referenced(ref: string, root: Record<string, unknown>) {
+  if (!ref.startsWith("#/")) return {};
+  let target: unknown = root;
+  for (const part of ref.slice(2).split("/"))
+    target = record(target)[part.replaceAll("~1", "/").replaceAll("~0", "~")];
+  return target;
+}
+
 function follow(raw: unknown, root: Record<string, unknown>, depth = 0): Record<string, unknown> {
   const spec = record(raw);
   if (depth > 5) return {};
   if (typeof spec.$ref === "string") {
-    // Only local references. Never fetch a schema address supplied by a listing.
-    if (!spec.$ref.startsWith("#/")) return {};
-    let target: unknown = root;
-    for (const part of spec.$ref.slice(2).split("/"))
-      target = record(target)[part.replaceAll("~1", "/").replaceAll("~0", "~")];
-    const { $ref: _ref, ...own } = spec;
-    return { ...follow(target, root, depth + 1), ...own };
+    const { $ref: ref, ...own } = spec;
+    return { ...follow(referenced(ref as string, root), root, depth + 1), ...own };
   }
   for (const key of ["anyOf", "oneOf", "allOf"]) {
     const options = Array.isArray(spec[key]) ? spec[key].filter((v) => record(v).type !== "null") : [];
@@ -59,7 +63,8 @@ export function expand(raw: unknown, root: Record<string, unknown>) {
 function allowsNull(raw: unknown, root: Record<string, unknown>, depth = 0): boolean {
   const spec = record(raw);
   if (depth > 5) return false;
-  if (typeof spec.$ref === "string") return allowsNull(follow({ $ref: spec.$ref }, root), root, depth + 1);
+  // Read the definition as published. Following it would leave out its null.
+  if (typeof spec.$ref === "string" && allowsNull(referenced(spec.$ref, root), root, depth + 1)) return true;
   const options = [spec.anyOf, spec.oneOf].flatMap((list) => (Array.isArray(list) ? list : []));
   return (
     spec.nullable === true ||
