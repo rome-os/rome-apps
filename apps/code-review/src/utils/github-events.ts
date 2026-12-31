@@ -94,8 +94,12 @@ export async function ensureRepoRoutines(ctx: RoutineContext, repo: string): Pro
     });
     if (result.status === "ok") continue;
     const error = result.error ?? `create_routine returned ${result.status}`;
-    // Someone else just made it, such as a save during a repair.
-    if (/routine with key .* already exists|UNIQUE constraint/i.test(error)) continue;
+    if (/routine with key .* already exists|UNIQUE constraint/i.test(error)) {
+      // Someone else just made it, such as a save during a repair.
+      if (hasOwnRoutine(await listGithubRoutines(ctx), repo, event)) continue;
+      // Or it is the disabled one, which Rome would not delete.
+      throw new Error(`Rome could not replace the disabled routine for ${event} events. Try again in a moment.`);
+    }
     // An older Rome does not know `service` and asks for the event's full name.
     if (/trigger\.eventName/.test(error)) {
       throw new Error("This version of Code Review needs Rome 1.1.291 or later. Update Rome, then try again.");

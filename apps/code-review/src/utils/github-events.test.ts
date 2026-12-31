@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fakeRoutines } from "../../test/fake-routines.js";
 import {
   CREATE_ROUTINE_ACTION,
+  DELETE_ROUTINE_ACTION,
   GITHUB_EVENTS,
   HANDLER_ACTION,
   ensureRepoRoutines,
@@ -61,7 +62,16 @@ describe("a repo's routines", () => {
   it("may have been made by a save at the same time", async () => {
     const rome = fakeRoutines();
     await ensureRepoRoutines(rome, "o/r");
-    await expect(ensureRepoRoutines({ ...rome, listRoutines: async () => [] }, "o/r")).resolves.toBeUndefined();
+    const listRoutines = vi.fn(rome.listRoutines).mockResolvedValueOnce([]);
+    await expect(ensureRepoRoutines({ ...rome, listRoutines }, "o/r")).resolves.toBeUndefined();
+  });
+
+  it("are not in place while Rome refuses to delete a disabled one", async () => {
+    const rome = fakeRoutines();
+    rome.add({ key: "code-review:github:o/r:issues", enabled: false, args: { githubEvent: "issues", repo: "o/r" } });
+    const runAction: typeof rome.runAction = async (name, args) =>
+      name === DELETE_ROUTINE_ACTION ? { status: "error", error: "a run is active" } : rome.runAction(name, args);
+    await expect(ensureRepoRoutines({ ...rome, runAction }, "o/r")).rejects.toThrow("could not replace the disabled routine");
   });
 });
 
