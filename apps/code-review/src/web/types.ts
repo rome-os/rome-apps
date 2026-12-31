@@ -36,15 +36,6 @@ export interface PRReviewData {
   completedAt: string | null;
 }
 
-export interface GithubRoutineStatus {
-  ready: boolean;
-  required: string[];
-  present: string[];
-  enabled: string[];
-  missing: string[];
-  disabled: string[];
-}
-
 export interface PRReviewSettingsData {
   id: string;
   repo: string;
@@ -67,14 +58,11 @@ export interface PRReviewSettingsData {
   webhookChannelUrl: string | null;
   githubWebhookId: string | null;
   guardianGithubLogin?: string | null;
-  /** GitHub hook exists for this repo; this is not enough for auto-review health. */
-  webhookConnected?: boolean;
-  /** Shared event-bus routines are present and enabled; null means the check failed. */
-  eventRoutinesReady?: boolean | null;
-  eventRoutineStatus?: GithubRoutineStatus | null;
-  /** True when webhook + event routines are ready for any enabled webhook-driven trigger. */
+  /** How many of the repo's GitHub events reach the app; null means the check failed. */
+  eventsStatus?: "ready" | "incomplete" | "none" | null;
+  /** True when every event arrives and an agent is active. */
   triggerWiringHealthy?: boolean;
-  /** True only when both the GitHub hook and event-bus routines are ready. */
+  /** Same as triggerWiringHealthy. */
   autoReviewHealthy?: boolean;
   createdAt: string;
   updatedAt: string;

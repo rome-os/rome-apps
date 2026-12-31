@@ -1,133 +1,90 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { fakeRoutines } from "../../test/fake-routines.js";
 import {
   CREATE_ROUTINE_ACTION,
   DELETE_ROUTINE_ACTION,
   GITHUB_EVENTS,
   HANDLER_ACTION,
-  LEGACY_HANDLER_ACTIONS,
-  SEARCH_ROUTINE_ACTION,
-  ensureGithubRoutines,
-  getGithubRoutineStatus,
+  ensureRepoRoutines,
+  hasOwnRoutine,
+  listGithubRoutines,
+  removeRepoRoutines,
+  removeSharedRoutines,
+  repoEventsStatus,
 } from "./github-events.js";
 
-type Call = { name: string; args: Record<string, unknown> };
+const followed = (repo: string) => GITHUB_EVENTS.map((event) => `${repo} ${event}`);
 
-/**
- * Build a fake runAction over an in-memory set of routines. Records every call
- * so tests can assert what ensureGithubRoutines did (create / delete / search).
- * Seeds default to the current fully-qualified handler action; pass `actionName`
- * to emulate a legacy bare-name routine occupying the same stable key.
- */
-function makeRunAction(
-  initial: Array<{ id: string; githubEvent: string; enabled: boolean; actionName?: string }>,
-) {
-  const routines = new Map(
-    initial.map((r) => [
-      r.id,
-      { id: r.id, actionName: r.actionName ?? HANDLER_ACTION, enabled: r.enabled, args: { githubEvent: r.githubEvent } },
-    ]),
-  );
-  const calls: Call[] = [];
-  let nextId = 100;
-  const runAction = async (name: string, args: Record<string, unknown>) => {
-    calls.push({ name, args });
-    if (name === SEARCH_ROUTINE_ACTION) {
-      return { status: "ok", data: { matches: [...routines.values()] } };
-    }
-    if (name === DELETE_ROUTINE_ACTION) {
-      routines.delete(String(args.routineId));
-      return { status: "ok" };
-    }
-    if (name === CREATE_ROUTINE_ACTION) {
-      const ev = String((args.args as Record<string, unknown>)?.githubEvent ?? "");
-      // Emulate the stable-key collision guard: refuse a second live routine.
-      const clash = [...routines.values()].some((r) => r.args.githubEvent === ev);
-      if (clash) return { status: "error", error: "routine key already in use" };
-      const id = `new-${nextId++}`;
-      routines.set(id, { id, actionName: HANDLER_ACTION, enabled: true, args: { githubEvent: ev } });
-      return { status: "ok", data: { id } };
-    }
-    return { status: "ok" };
-  };
-  return { runAction, calls, routines };
-}
-
-describe("ensureGithubRoutines", () => {
-  it("creates only the missing routine and leaves healthy ones untouched", async () => {
-    const { runAction, calls, routines } = makeRunAction([
-      { id: "a", githubEvent: "pull_request", enabled: true },
-      { id: "b", githubEvent: "issue_comment", enabled: true },
-      // `issues` missing — the exact scenario from the bug report.
-    ]);
-
-    await ensureGithubRoutines(runAction);
-
-    const created = calls.filter((c) => c.name === CREATE_ROUTINE_ACTION);
-    expect(created).toHaveLength(1);
-    expect((created[0].args.args as Record<string, unknown>).githubEvent).toBe("issues");
-    expect(calls.some((c) => c.name === DELETE_ROUTINE_ACTION)).toBe(false);
-
-    const status = await getGithubRoutineStatus(runAction);
-    expect(status.ready).toBe(true);
-    expect([...routines.values()].every((r) => r.enabled)).toBe(true);
+describe("a repo's routines", () => {
+  it("name the event's source, so Rome has GitHub send it", async () => {
+    const rome = fakeRoutines();
+    const runAction = vi.fn(rome.runAction);
+    await ensureRepoRoutines({ ...rome, runAction }, "Acme/Web");
+    expect(rome.following()).toEqual(followed("Acme/Web"));
+    expect(runAction).toHaveBeenCalledWith(CREATE_ROUTINE_ACTION, expect.objectContaining({
+      key: "code-review:github:acme/web:pull_request",
+      trigger: { type: "event-bus", service: "github", event: "pull_request", args: { repo: "Acme/Web" } },
+      actionName: HANDLER_ACTION,
+      args: { githubEvent: "pull_request", repo: "Acme/Web" },
+    }));
   });
 
-  it("heals a disabled routine by delete + recreate enabled", async () => {
-    const { runAction, calls, routines } = makeRunAction([
-      { id: "a", githubEvent: "pull_request", enabled: true },
-      { id: "b", githubEvent: "issue_comment", enabled: true },
-      { id: "c", githubEvent: "issues", enabled: false },
-    ]);
-
-    await ensureGithubRoutines(runAction);
-
-    expect(calls.some((c) => c.name === DELETE_ROUTINE_ACTION && c.args.routineId === "c")).toBe(true);
-    const created = calls.filter((c) => c.name === CREATE_ROUTINE_ACTION);
-    expect(created).toHaveLength(1);
-    expect((created[0].args.args as Record<string, unknown>).githubEvent).toBe("issues");
-
-    const status = await getGithubRoutineStatus(runAction);
-    expect(status.ready).toBe(true);
-    expect(status.disabled).toHaveLength(0);
-    expect([...routines.values()].every((r) => r.enabled)).toBe(true);
+  it("are left alone when healthy, in any case of the repo's name", async () => {
+    const rome = fakeRoutines();
+    await ensureRepoRoutines(rome, "Acme/Web");
+    const runAction = vi.fn(rome.runAction);
+    await ensureRepoRoutines({ ...rome, runAction }, "acme/web");
+    expect(runAction).not.toHaveBeenCalled();
   });
 
-  it("is a no-op when every required routine is present and enabled", async () => {
-    const { runAction, calls } = makeRunAction(
-      GITHUB_EVENTS.map((event, i) => ({ id: `r${i}`, githubEvent: event, enabled: true })),
-    );
-
-    await ensureGithubRoutines(runAction);
-
-    expect(calls.some((c) => c.name === CREATE_ROUTINE_ACTION)).toBe(false);
-    expect(calls.some((c) => c.name === DELETE_ROUTINE_ACTION)).toBe(false);
+  it("are made again when missing or disabled", async () => {
+    const rome = fakeRoutines();
+    const key = "code-review:github:o/r:issues";
+    rome.add({ key, enabled: false, args: { githubEvent: "issues", repo: "o/r" } });
+    await ensureRepoRoutines(rome, "o/r");
+    expect(rome.following()).toEqual(followed("o/r"));
   });
 
-  it("migrates a legacy bare-name routine to the fully-qualified handler", async () => {
-    // An upgraded deployment: every event is already wired, but under the OLD
-    // bare handler action. These occupy our stable keys yet don't match the new
-    // HANDLER_ACTION, so without a sweep the recreate would collide and stall.
-    const legacy = LEGACY_HANDLER_ACTIONS[0];
-    const { runAction, calls, routines } = makeRunAction(
-      GITHUB_EVENTS.map((event, i) => ({
-        id: `legacy-${i}`,
-        githubEvent: event,
-        enabled: true,
-        actionName: legacy,
-      })),
-    );
+  it("are deleted for that repo only", async () => {
+    const rome = fakeRoutines();
+    await ensureRepoRoutines(rome, "o/a");
+    await ensureRepoRoutines(rome, "o/b");
+    await removeRepoRoutines(rome, "o/a");
+    expect(rome.following()).toEqual(followed("o/b"));
+  });
 
-    await ensureGithubRoutines(runAction);
+  it("report GitHub's reason, also one that says something does not exist", async () => {
+    const rome = fakeRoutines();
+    rome.refuse = () => "The repository does not exist";
+    await expect(ensureRepoRoutines(rome, "o/r")).rejects.toThrow("The repository does not exist");
+  });
 
-    // Every legacy routine is deleted and recreated under the new handler name.
-    expect(calls.filter((c) => c.name === DELETE_ROUTINE_ACTION)).toHaveLength(GITHUB_EVENTS.length);
-    expect(calls.filter((c) => c.name === CREATE_ROUTINE_ACTION)).toHaveLength(GITHUB_EVENTS.length);
-    const live = [...routines.values()];
-    expect(live).toHaveLength(GITHUB_EVENTS.length);
-    expect(live.every((r) => r.actionName === HANDLER_ACTION)).toBe(true);
+  it("may have been made by a save at the same time", async () => {
+    const rome = fakeRoutines();
+    await ensureRepoRoutines(rome, "o/r");
+    const listRoutines = vi.fn(rome.listRoutines).mockResolvedValueOnce([]);
+    await expect(ensureRepoRoutines({ ...rome, listRoutines }, "o/r")).resolves.toBeUndefined();
+  });
 
-    // And the health check now reports ready.
-    const status = await getGithubRoutineStatus(runAction);
-    expect(status.ready).toBe(true);
+  it("are not in place while Rome refuses to delete a disabled one", async () => {
+    const rome = fakeRoutines();
+    rome.add({ key: "code-review:github:o/r:issues", enabled: false, args: { githubEvent: "issues", repo: "o/r" } });
+    const runAction: typeof rome.runAction = async (name, args) =>
+      name === DELETE_ROUTINE_ACTION ? { status: "error", error: "a run is active" } : rome.runAction(name, args);
+    await expect(ensureRepoRoutines({ ...rome, runAction }, "o/r")).rejects.toThrow("could not replace the disabled routine");
+  });
+});
+
+describe("the older shared routines", () => {
+  it.each([HANDLER_ACTION, "code-review_pr-webhook"])("serve every repo until deleted (%s)", async (actionName) => {
+    const rome = fakeRoutines();
+    rome.addShared(actionName);
+    expect(repoEventsStatus(await listGithubRoutines(rome), "o/r")).toBe("ready");
+    expect(hasOwnRoutine(await listGithubRoutines(rome), "o/r", "issues")).toBe(false);
+    await ensureRepoRoutines(rome, "o/r");
+    expect(hasOwnRoutine(await listGithubRoutines(rome), "O/R", "issues")).toBe(true);
+    await removeSharedRoutines(rome);
+    expect(rome.following()).toEqual(followed("o/r"));
+    expect(repoEventsStatus(await listGithubRoutines(rome), "o/other")).toBe("none");
   });
 });

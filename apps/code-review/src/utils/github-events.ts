@@ -1,259 +1,128 @@
 /**
- * GitHub event-bus integration constants and helpers.
+ * How GitHub's events reach this app.
  *
- * The code-review app reacts to GitHub PR activity by subscribing to Rome's
- * event bus instead of relaying webhooks through smee.io. The wiring is:
+ * Each followed repo has one routine per GitHub event. The routine names its
+ * source (service, event and repo), and Rome has GitHub send that event for as
+ * long as the routine is on. Deleting the routine ends it, so the app never
+ * subscribes or unsubscribes itself.
  *
- *   GitHub repo webhook  (registered by connector_github_subscribe)
- *     -> POST /api/app-api/connector/webhook   (HMAC verify + delivery dedup)
- *     -> publish_event  provider:event:github.<event>
- *     -> routine (event-bus trigger)
- *     -> code-review_pr-webhook action
- *     -> code-review_pr-review action
+ *   GitHub -> Rome -> routine -> code-review_pr-webhook -> code-review_pr-review
  *
- * The bus payload a routine delivers to the action is the *raw GitHub webhook
- * body* (e.g. `{ action, pull_request, repository, sender, ... }`) under
- * `__triggerPayload`. The GitHub event name itself is NOT in the body — it is
- * encoded in the topic — so each routine passes a static `githubEvent` arg so
- * the handler knows which event it is reacting to.
+ * A routine hands the action the raw webhook body as `__triggerPayload`. The body
+ * does not name its event, so the routine's `githubEvent` arg does.
+ *
+ * Before 0.44.0 one routine per event was shared by all repos and the app
+ * subscribed to each repo itself. Those shared routines carry no `repo` arg. They
+ * keep working until every followed repo has its own, then they are deleted.
  */
+import type { RomeAppContext } from "@rome-os/app-runtime";
 
 /**
- * GitHub event names we ask connector_github_subscribe to deliver.
- * `issues` is subscribed so new-issue activity reaches the bus (design doc §6
- * Phase 2); standalone issue events are not auto-actioned — issue *comments*
- * (delivered via `issue_comment`) drive the new flow.
+ * `issues` is followed so new-issue activity reaches the app (design doc §6
+ * Phase 2); standalone issue events are not auto-actioned. Issue *comments*
+ * (`issue_comment`) drive the new flow.
  */
 export const GITHUB_EVENTS = ["pull_request", "issue_comment", "issues"] as const;
 export type GithubEvent = (typeof GITHUB_EVENTS)[number];
 
-/** Bus topic format mirrors connector's `buildTopic("github", <event>)`. */
-function topicFor(event: GithubEvent): string {
-  return `provider:event:github.${event}`;
-}
-
-/** The action a routine fires when a GitHub event lands on the bus. */
+/** The action a routine fires when a GitHub event arrives. */
 export const HANDLER_ACTION = "code-review:code-review_pr-webhook";
+/** Its name before the `appId:name` convention, still on some shared routines. */
+const BARE_HANDLER_ACTION = "code-review_pr-webhook";
 
-/**
- * Bare, un-namespaced handler action name used before the `appId:name`
- * convention. Deployments upgraded from an older code-review still carry
- * routines wired to this name; they occupy our stable `key`s but no longer
- * match {@link HANDLER_ACTION}, so the repair path must sweep them before it
- * can recreate the routines under the fully-qualified name. Removable once no
- * live deployment has legacy routines left.
- */
-export const LEGACY_HANDLER_ACTIONS = ["code-review_pr-webhook"] as const;
-
-/** The connector actions that register / tear down Rome's own GitHub webhook. */
-export const SUBSCRIBE_ACTION = "connector:connector_github_subscribe";
-export const UNSUBSCRIBE_ACTION = "connector:connector_github_unsubscribe";
-
-/** The system actions that manage event-bus routines. */
 export const CREATE_ROUTINE_ACTION = "system:create_routine";
 export const DELETE_ROUTINE_ACTION = "system:delete_routine";
-export const SEARCH_ROUTINE_ACTION = "system:search_routine";
 
-/**
- * One routine per GitHub event type, shared by every subscribed repo. The
- * routine fans every delivery of its topic into the handler action, which does
- * the per-repo filtering against the app's own settings table. Using a stable
- * `key` makes creation idempotent (re-enabling another repo is a no-op) and
- * teardown precise.
- */
-export interface RoutineSpec {
-  key: string;
-  name: string;
-  eventName: string;
-  githubEvent: GithubEvent;
-}
+export type RoutineContext = Pick<RomeAppContext, "listRoutines"> & {
+  runAction(name: string, args: Record<string, unknown>): Promise<{ status: string; error?: string }>;
+};
 
-export const ROUTINE_SPECS: RoutineSpec[] = GITHUB_EVENTS.map((event) => ({
-  key: `code-review:github:${event}`,
-  name: `Code Review · GitHub ${event} events`,
-  eventName: topicFor(event),
-  githubEvent: event,
-}));
+/** Whether a repo's events reach the app: all of them, some, or none. */
+export type RepoEventsStatus = "ready" | "incomplete" | "none";
 
-export type RunAction = (
-  name: string,
-  args: Record<string, unknown>,
-) => Promise<unknown>;
-
-interface RoutineMatch {
+export interface GithubRoutine {
   id: string;
-  name?: string;
-  enabled?: boolean;
-  actionName?: string;
-  args?: Record<string, unknown>;
+  enabled: boolean;
+  event: GithubEvent;
+  /** Lower case. Absent on a routine shared by all repos. */
+  repo?: string;
 }
 
-export interface GithubRoutineStatus {
-  ready: boolean;
-  required: GithubEvent[];
-  present: GithubEvent[];
-  enabled: GithubEvent[];
-  missing: GithubEvent[];
-  disabled: GithubEvent[];
-}
-
-/** Unwrap an action result that may be a bare value or `{ status, data }`. */
-function unwrap(result: unknown): any {
-  if (result && typeof result === "object" && "data" in (result as any)) {
-    return (result as any).data ?? result;
-  }
-  return result;
-}
-
-/** True when an action result explicitly reports an error. */
-function resultError(result: unknown): string | undefined {
-  if (result && typeof result === "object" && (result as any).status === "error") {
-    return (result as any).error || "action error";
-  }
-  return undefined;
-}
-
-/**
- * Find this app's GitHub event-bus routines, keyed by the GitHub event they
- * react to. We can't search by routine `key` (search_routine doesn't return it),
- * so we match on our handler action plus the static `githubEvent` arg.
- */
-async function findOurRoutines(
-  runAction: RunAction,
-): Promise<Map<GithubEvent, RoutineMatch>> {
-  const found = new Map<GithubEvent, RoutineMatch>();
-  const res = unwrap(await runAction(SEARCH_ROUTINE_ACTION, { query: HANDLER_ACTION }));
-  const matches: RoutineMatch[] = res?.matches ?? res?.routines ?? [];
-  for (const m of matches) {
-    if (m.actionName !== HANDLER_ACTION) continue;
-    const ev = (m.args?.githubEvent as GithubEvent) ?? undefined;
-    if (ev && GITHUB_EVENTS.includes(ev)) found.set(ev, m);
-  }
-  return found;
-}
-
-/**
- * Find this app's legacy (pre-`appId:name`) GitHub routines — those still wired
- * to a bare handler action in {@link LEGACY_HANDLER_ACTIONS}. They hold our
- * stable `key`s but no longer match {@link HANDLER_ACTION}, so we must delete
- * them before recreating the routines under the fully-qualified name. The
- * `search_routine` query is a fuzzy substring match, so we filter with an exact
- * actionName equality to avoid catching the current fully-qualified routines.
- */
-async function findLegacyRoutines(runAction: RunAction): Promise<RoutineMatch[]> {
-  const legacy: RoutineMatch[] = [];
-  for (const action of LEGACY_HANDLER_ACTIONS) {
-    const res = unwrap(await runAction(SEARCH_ROUTINE_ACTION, { query: action }));
-    const matches: RoutineMatch[] = res?.matches ?? res?.routines ?? [];
-    for (const m of matches) {
-      if (m.actionName === action) legacy.push(m);
-    }
-  }
-  return legacy;
-}
-
-/**
- * Delete any legacy bare-name routines so their stable `key`s are freed for
- * recreation under {@link HANDLER_ACTION}. Best-effort: a delete refusal (e.g.
- * an in-flight run) is swallowed, leaving that key taken until the next repair.
- */
-async function sweepLegacyRoutines(runAction: RunAction): Promise<void> {
-  let legacy: RoutineMatch[];
-  try {
-    legacy = await findLegacyRoutines(runAction);
-  } catch {
-    return; // best-effort — never block the main wiring on legacy cleanup
-  }
-  for (const m of legacy) {
-    await runAction(DELETE_ROUTINE_ACTION, { routineId: m.id }).catch(() => {});
-  }
-}
-
-/**
- * Read-only health check for this app's shared GitHub event routines. This does
- * not create, enable, or delete anything; callers use it to distinguish the
- * GitHub webhook subscription from the separate event-bus routine wiring.
- */
-export async function getGithubRoutineStatus(
-  runAction: RunAction,
-): Promise<GithubRoutineStatus> {
-  const existing = await findOurRoutines(runAction);
-  const required = [...GITHUB_EVENTS];
-  const present = required.filter((event) => existing.has(event));
-  const enabled = required.filter((event) => existing.get(event)?.enabled === true);
-  const missing = required.filter((event) => !existing.has(event));
-  const disabled = required.filter((event) => {
-    const routine = existing.get(event);
-    return !!routine && routine.enabled !== true;
+/** This app's GitHub routines. */
+export async function listGithubRoutines(ctx: Pick<RoutineContext, "listRoutines">): Promise<GithubRoutine[]> {
+  return (await ctx.listRoutines()).flatMap(({ id, enabled, actionName, args }) => {
+    if (actionName !== HANDLER_ACTION && actionName !== BARE_HANDLER_ACTION) return [];
+    const event = GITHUB_EVENTS.find((name) => name === args?.githubEvent);
+    if (!event) return [];
+    return [{ id, enabled, event, ...(typeof args.repo === "string" ? { repo: args.repo.toLowerCase() } : {}) }];
   });
-  return {
-    ready: missing.length === 0 && disabled.length === 0,
-    required,
-    present,
-    enabled,
-    missing,
-    disabled,
-  };
+}
+
+/** Whether `repo` has its own routine for `event`, so a shared one must not act too. */
+export function hasOwnRoutine(routines: GithubRoutine[], repo: string, event: string): boolean {
+  return routines.some((r) => r.enabled && r.event === event && r.repo === repo.toLowerCase());
+}
+
+/** A shared routine counts: it serves a repo until the repo has its own. */
+export function repoEventsStatus(routines: GithubRoutine[], repo: string): RepoEventsStatus {
+  const reached = GITHUB_EVENTS.filter((event) =>
+    routines.some((r) => r.enabled && r.event === event && (!r.repo || r.repo === repo.toLowerCase())),
+  );
+  if (reached.length === GITHUB_EVENTS.length) return "ready";
+  return reached.length > 0 ? "incomplete" : "none";
 }
 
 /**
- * Idempotently ensure the per-event routines exist AND are enabled. Safe to call
- * on every enable / repair:
- *   - a missing routine is created (enabled);
- *   - a healthy (enabled) routine is left untouched;
- *   - a present-but-disabled routine is healed by delete + recreate, since the
- *     routine store exposes no update/enable action — only create/delete/search.
- * This makes the function converge both the "missing" and "disabled" states the
- * health check reports, so a single call fully repairs the event-bus wiring.
+ * Give `repo` an enabled routine for each event. Healthy routines are left alone,
+ * so it is safe to repeat. Throws the reason when GitHub's events cannot be had,
+ * such as when GitHub is not connected.
  */
-export async function ensureGithubRoutines(runAction: RunAction): Promise<void> {
-  // Sweep legacy bare-name routines first so their stable keys are free to be
-  // recreated under the fully-qualified handler action. A no-op on fresh
-  // installs (none exist) and idempotent once migrated.
-  await sweepLegacyRoutines(runAction);
-  const existing = await findOurRoutines(runAction);
-  for (const spec of ROUTINE_SPECS) {
-    const current = existing.get(spec.githubEvent);
-    if (current?.enabled === true) continue; // already healthy
-    if (current) {
-      // Present but disabled: no enable/update action exists, so drop it and
-      // recreate enabled below. Best-effort — a delete refusal (e.g. in-flight
-      // run) leaves the key taken, and the create below is swallowed as a
-      // benign key collision, so the routine simply stays as-is until retried.
-      await runAction(DELETE_ROUTINE_ACTION, { routineId: current.id }).catch(() => {});
-    }
-    const result = await runAction(CREATE_ROUTINE_ACTION, {
-      name: spec.name,
-      key: spec.key,
-      trigger: { type: "event-bus", eventName: spec.eventName },
+export async function ensureRepoRoutines(ctx: RoutineContext, repo: string): Promise<void> {
+  const own = (await listGithubRoutines(ctx)).filter((r) => r.repo === repo.toLowerCase());
+  for (const event of GITHUB_EVENTS) {
+    const current = own.find((r) => r.event === event);
+    if (current?.enabled) continue;
+    // No action turns a routine back on, so a disabled one is made again.
+    if (current) await deleteRoutine(ctx, current.id);
+    const result = await ctx.runAction(CREATE_ROUTINE_ACTION, {
+      name: `Code Review · ${repo} · ${event}`,
+      key: `code-review:github:${repo.toLowerCase()}:${event}`,
+      trigger: { type: "event-bus", service: "github", event, args: { repo } },
       actionName: HANDLER_ACTION,
-      args: { githubEvent: spec.githubEvent },
+      args: { githubEvent: event, repo },
       enabled: true,
     });
-    const err = resultError(result);
-    // A key collision means a concurrent enable already created it — fine.
-    if (err && !/key|exist|duplicate|in use/i.test(err)) {
-      throw new Error(`Failed to create routine ${spec.key}: ${err}`);
+    if (result.status === "ok") continue;
+    const error = result.error ?? `create_routine returned ${result.status}`;
+    if (/routine with key .* already exists|UNIQUE constraint/i.test(error)) {
+      // Someone else just made it, such as a save during a repair.
+      if (hasOwnRoutine(await listGithubRoutines(ctx), repo, event)) continue;
+      // Or it is the disabled one, which Rome would not delete.
+      throw new Error(`Rome could not replace the disabled routine for ${event} events. Try again in a moment.`);
     }
+    // An older Rome does not know `service` and asks for the event's full name.
+    if (/trigger\.eventName/.test(error)) {
+      throw new Error("This version of Code Review needs Rome 1.1.291 or later. Update Rome, then try again.");
+    }
+    throw new Error(error);
   }
 }
 
-/**
- * Remove the per-event routines. Called when no repo has auto-review enabled
- * anymore, so leftover routines don't fire as no-ops. Best-effort: a missing
- * routine (already gone) is success.
- */
-export async function removeGithubRoutines(runAction: RunAction): Promise<void> {
-  let existing: Map<GithubEvent, RoutineMatch>;
-  try {
-    existing = await findOurRoutines(runAction);
-  } catch {
-    return; // best-effort cleanup
+/** Stop following `repo`. */
+export async function removeRepoRoutines(ctx: RoutineContext, repo: string): Promise<void> {
+  for (const r of await listGithubRoutines(ctx)) {
+    if (r.repo === repo.toLowerCase()) await deleteRoutine(ctx, r.id);
   }
-  for (const match of existing.values()) {
-    await runAction(DELETE_ROUTINE_ACTION, { routineId: match.id }).catch(() => {});
+}
+
+/** Delete the shared routines, once no repo depends on them. */
+export async function removeSharedRoutines(ctx: RoutineContext): Promise<void> {
+  for (const r of await listGithubRoutines(ctx)) {
+    if (!r.repo) await deleteRoutine(ctx, r.id);
   }
-  // Also drop any legacy bare-name routines so an upgraded deployment doesn't
-  // leave orphaned wiring behind when auto-review is fully turned off.
-  await sweepLegacyRoutines(runAction);
+}
+
+/** Best effort: Rome refuses while a run is active, and the next repair tries again. */
+async function deleteRoutine(ctx: RoutineContext, routineId: string): Promise<void> {
+  await ctx.runAction(DELETE_ROUTINE_ACTION, { routineId }).catch(() => {});
 }

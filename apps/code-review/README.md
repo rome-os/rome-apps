@@ -80,9 +80,10 @@ Paths are under `/api/apps/code-review`, with guardian authentication.
 
 - `POST /pr-review-settings` saves per-repo settings, including
   `reviewerEnabled: { "security": true, "design-alternatives": false }`.
-  This is the single reviewer configuration write path: it subscribes the webhook
-  and ensures event routines for active agents, removes a repo's webhook when its
-  last agent is disabled, and removes shared routines when no repo needs them.
+  This is the single reviewer configuration write path. A repo with an active
+  agent gets one routine per GitHub event, and Rome has GitHub send those events
+  while the routines are on. Disabling the repo's last agent deletes them.
+  This needs Rome 1.1.291 or later.
 - `POST /pr-reviews` with `{ "repo": "owner/repo", "prNumber": 123 }` or
   `{ "prUrl": "https://github.com/owner/repo/pull/123" }` queues main + enabled
   reviewers; the 202 response includes main `reviewId` and all `reviewIds`.
