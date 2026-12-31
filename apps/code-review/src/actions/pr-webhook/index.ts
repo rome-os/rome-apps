@@ -17,6 +17,7 @@ import {
   type GitHubPullRequest,
 } from "./decision.js";
 
+import { hasOwnRoutine, listGithubRoutines } from "../../utils/github-events.js";
 import { queueReviews } from "../../lib/queue-reviews.js";
 
 const log = createAppLogger("code-review_pr-webhook");
@@ -81,6 +82,7 @@ export function createAction(
       type: "object",
       properties: {
         githubEvent: { type: "string", description: "Routine event-bus GitHub event type" },
+        repo: { type: "string", description: "The repo the routine follows, as owner/name. Absent on an older routine shared by all repos" },
         __triggerPayload: { type: "object", description: "Raw GitHub webhook payload injected by RoutineEngine" },
       },
       required: ["githubEvent", "__triggerPayload"],
@@ -114,6 +116,11 @@ export function createAction(
       }
 
       const repoSlug = repoFromPayload(payload);
+      // The repo's own routine fires for this event too, so the older shared one must not.
+      if (repoSlug && typeof input.repo !== "string"
+        && hasOwnRoutine(await listGithubRoutines(deps.appContext), repoSlug, event)) {
+        return { status: "ok", data: { skipped: true, reason: "handled_by_repo_routine", repo: repoSlug } };
+      }
       const settings = repoSlug ? db.getPRReviewSettings(repoSlug) : undefined;
       const lenses = repoSlug ? db.listReviewLenses(repoSlug) : [];
       const currentGitHubLogin = (settings?.agentSettings

@@ -368,8 +368,7 @@ export default function App({
     [loadDashboard],
   );
 
-  // Repair the GitHub connection: re-subscribe the webhook to the full event
-  // list and (re)create/enable the event-bus routines, then reload so the
+  // Repair the GitHub connection: make the missing event routines, then reload so the
   // Connection card reflects the healed state.
   const repairConnection = useCallback(async () => {
     setError(null);

@@ -32,6 +32,7 @@ function makeDeps() {
   return {
     appContext: {
       db: {},
+      listRoutines: vi.fn().mockResolvedValue([]),
       runAction: vi.fn().mockResolvedValue({ status: "ok", data: {} }),
     },
   } as any;
@@ -487,5 +488,22 @@ describe("pr-webhook lens fan-out", () => {
       lensId: "security", lensName: "Security", lensInstructions: "Audit",
     });
     expect(deps.appContext.runAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("reviews once when a shared routine and the repo's own both fire", async () => {
+    mocks.db.createQueuedPRReview.mockClear();
+    const { createAction } = await import("./index.js");
+    const deps = makeDeps();
+    deps.appContext.listRoutines.mockResolvedValue([{ id: "own", enabled: true,
+      actionName: "code-review:code-review_pr-webhook", args: { githubEvent: "pull_request", repo: "o/r" } }]);
+    const action = createAction(config, deps);
+    const __triggerPayload = { action: "opened", repository: { full_name: "O/R" }, sender: { login: "rome-bot" },
+      pull_request: { number: 7, user: { login: "rome-bot" }, head: { sha: "abc" } } };
+
+    const shared = await action.execute({ githubEvent: "pull_request", __triggerPayload });
+    expect(shared).toMatchObject({ status: "ok", data: { skipped: true, reason: "handled_by_repo_routine" } });
+    expect(mocks.db.createQueuedPRReview).not.toHaveBeenCalled();
+    const own = await action.execute({ githubEvent: "pull_request", repo: "o/r", __triggerPayload });
+    expect(own).toMatchObject({ status: "ok", data: { queued: true } });
   });
 });

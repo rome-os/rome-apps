@@ -313,6 +313,13 @@ const AGENT_TABS = [
   { id: "summary", name: "Summary", icon: FileText, description: "Recaps PR reviews and discussion and posts a comment prioritizing fixes by effort and value." },
 ] as const;
 type Tab = "project" | typeof AGENT_TABS[number]["id"];
+const EVENTS_STATUS = {
+  ready: "Connected",
+  incomplete: "Partly connected",
+  none: "Not connected",
+  unknown: "Unknown",
+} as const;
+
 const CATCH_ALL_HINTS = {
   off: "Unmatched comments are ignored.",
   assistant: "Replies to the comment as a question.",
@@ -443,7 +450,7 @@ function TriggerSettingsForm({ repo, settings, guardianLogin, onSave, onRepair, 
           <a href={repo.url} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">{repo.name}</a>
           <RepoVisibilityBadge visibility={repo.visibility} />
         </div></div>
-      <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Plug className="h-3.5 w-3.5" />{settings?.webhookConnected ? "GitHub connected" : "GitHub not subscribed"}</span>
+      <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Plug className="h-3.5 w-3.5" />{settings?.eventsStatus === "ready" ? "GitHub connected" : "GitHub not subscribed"}</span>
     </header>
     <div className="grid min-w-0 grid-cols-1 items-start gap-6 md:grid-cols-[200px_minmax(0,1fr)] md:gap-9">
       <nav aria-label="Settings sections" role="tablist" aria-orientation="vertical" className="flex min-w-0 flex-col gap-1 md:sticky md:top-4"
@@ -517,8 +524,7 @@ function TriggerSettingsForm({ repo, settings, guardianLogin, onSave, onRepair, 
           </Section>
           <Section title="Connection">
             <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
-              <dt className="text-muted-foreground">GitHub webhook</dt><dd>{settings?.webhookConnected ? "Connected" : "Not subscribed"}{settings?.githubWebhookId ? ` · #${settings.githubWebhookId}` : ""}</dd>
-              <dt className="text-muted-foreground">Event routines</dt><dd>{settings?.eventRoutinesReady === true ? "Ready" : settings?.eventRoutinesReady === false ? "Missing or disabled" : "Unknown"}</dd>
+              <dt className="text-muted-foreground">GitHub events</dt><dd>{EVENTS_STATUS[settings?.eventsStatus ?? "unknown"]}</dd>
             </dl>
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void perform(onRepair)}><Wrench className="h-4 w-4" />Repair connection</Button>
           </Section>

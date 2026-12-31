@@ -18,8 +18,8 @@ function deriveHealth(settings: PRReviewSettingsData | null | undefined): { tone
   const wiringEnabled = hasAgentTriggers(settings, settings.reviewers);
   if (!wiringEnabled) return { tone: "idle", label: "Manual" };
   if (settings.triggerWiringHealthy || settings.autoReviewHealthy) return { tone: "live", label: "Live" };
-  if (settings.webhookConnected && settings.eventRoutinesReady === false) return { tone: "repair", label: "Needs repair" };
-  if (settings.webhookConnected) return { tone: "warn", label: "Unknown" };
+  if (settings.eventsStatus === "incomplete") return { tone: "repair", label: "Needs repair" };
+  if (!settings.eventsStatus) return { tone: "warn", label: "Unknown" };
   return { tone: "warn", label: "Not subscribed" };
 }
 
