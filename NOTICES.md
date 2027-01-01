@@ -22,6 +22,14 @@ The skills are packaged for Rome and may differ from the current upstream versio
 
 The source material is adapted to the Rome App package layout.
 
+### Product research skills — MIT
+
+- **Used by:** `apps/competitor-research/src/skills/product-walkthrough`
+- **Sources and authors:** [alirezarezvani/claude-skills](https://github.com/alirezarezvani/claude-skills) (Copyright (c) 2025 Alireza Rezvani), [Owl-Listener/designer-skills](https://github.com/Owl-Listener/designer-skills) (Copyright (c) 2026 MC Dean), [rampstackco/claude-skills](https://github.com/rampstackco/claude-skills) (Copyright (c) 2026 RampStack Co.)
+- **License:** MIT; the notice is kept in `apps/competitor-research/ATTRIBUTION.md`
+
+The method is adapted and rewritten for this app.
+
 ## Fonts
 
 `apps/utility/skills/canvas-design/canvas-fonts/` includes fonts under the SIL Open Font License 1.1. Each font family retains an adjacent `*-OFL.txt` license file with its copyright and reserved-font-name terms.

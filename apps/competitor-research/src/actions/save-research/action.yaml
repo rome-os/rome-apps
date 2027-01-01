@@ -1,0 +1,14 @@
+name: save_research
+type: custom
+description: >-
+  Keep a competitor research in the Competitor Research app. Call it without an id and with a title to create the
+  research: it returns the id and the folder where the notes and screenshots go. Call it with the id and status
+  running or waiting (with a one-sentence statusLine) to show progress, or to say the user has to act. Call it with
+  status done, title, conclusion (one sentence), cover (a screenshot under shots/) and reportPath (the HTML report you
+  wrote in the folder) to save the finished report. Images are embedded in the report; a report with no screenshot
+  of its own is refused. A saved report can be overwritten by saving it again with status done.
+entry: ./index.ts
+complexity: simple
+speed: fast
+reliability: high
+sideEffects: write
